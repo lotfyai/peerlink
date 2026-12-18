@@ -494,7 +494,7 @@ describe("what the relay keeps", () => {
     const a = newClient();
     await register(a);
     const ac = await connect(a, "main");
-    const hook = ((await ac.req("create_hook", { name: "open", signing: "gitlab", signing_secret: "a-test-secret-of-32-characters-00" })).data as { url_path: string }).url_path;
+    const hook = ((await ac.req("create_hook", { name: "open", signing: "gitlab" })).data as { url_path: string }).url_path;
     await ac.req("create_invite", { payload: "p" });
     await ac.req("send", { env: peerEnvelope(a, a, "self", "closed") });
     expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);

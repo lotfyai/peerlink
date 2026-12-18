@@ -11,14 +11,14 @@
 import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
+import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, register, sig, type Client, type Conn } from "./helpers.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
 const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
 /** Words that only the people of this day know: none of them may be readable anywhere at the server. */
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY"];
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT"];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -75,7 +75,9 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "mailbox.seen_sigs": { h: "hash", exp: N },
   "mailbox.invites": { hash: "hash", expires: N },
   "mailbox.invites_used": { hash: "hash", code: "code", expires: N },
-  "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, header: S, ts_header: S, allow_text: N, extra_fields: "short|plain-json", enabled: N, created: N, last_event: N },
+  // A webhook: its name, a hash of its address, the session, the kind of the service, on or off, two times. No secret, no
+  // address, no rule, and nothing of an event. A column that is not here must be empty: a new one with content fails the test.
+  "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, enabled: N, created: N, last_event: N },
   "mailbox.mcp_doors": { hash: "hash", session: S, created: N },
   "mailbox.mcp_apps": { app: S, door: "hash", key_hash: "hash", created: N, last: N },
   "mailbox.mcp_new": { door: "hash", until: N, label: S },
@@ -182,6 +184,8 @@ const ok = async (c: Conn, name: string, args: Record<string, unknown>): Promise
 
 /** What Ali heard for his two messages. */
 const sent: { open?: string; closed?: string } = {};
+/** What the services heard for their events: for the open session, and for the closed one. */
+const hooked: { open?: number; file?: number; closed?: number } = {};
 /** Ali and Sara are contacts and share one session each; Omar is a stranger. Returns what a later test needs. */
 async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const [ali, sara, omar] = [newClient(), newClient(), newClient()];
@@ -197,8 +201,20 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   sent.open = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data as { status: string }).status;
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
   await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
-  // A webhook of Sara.
+  // Two webhooks of Sara: GitHub, and a script of her own that also sends files. Her helper has the signing secrets; an
+  // older helper would still send one to the server, and the server must not keep it.
   const hook = (await ok(sc, "create_hook", { name: "gh", signing: "github", signing_secret: SECRET })).url_path as string;
+  const own = (await ok(sc, "create_hook", { name: "report", signing: "hmac-sha256" })).url_path as string;
+  const github = async (): Promise<number> => {
+    const body = JSON.stringify({ action: "opened", repository: { full_name: "acme/shop", html_url: "https://github.com/acme/shop" }, sender: { login: "someone" }, pull_request: { number: 7, title: "DAY-HOOK-TITLE", body: "DAY-HOOK-BODY", author_association: "OWNER", html_url: "https://github.com/acme/shop/pull/7", head: { ref: "f" }, base: { ref: "main" } } });
+    return (await call(hook, { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": `day-hook-delivery-${crypto.randomUUID()}`, "x-hub-signature-256": `sha256=${await hmac(SECRET, body)}`, "user-agent": "GitHub-Hookshot/abc" } })).status;
+  };
+  // A GitHub event and a file for the open session: Sara's helper checks them (played here) and takes them.
+  sc.hook = "taken";
+  hooked.open = await github();
+  const report = utf8(`DAY-HOOK-FILE ${"x".repeat(700_000)}`);
+  const ts = String(Math.floor(Date.now() / 1000));
+  hooked.file = (await call(`${own}?file=report.md`, { method: "POST", body: report, headers: { "x-timestamp": ts, "x-signature": await hmac(SECRET, `${ts}.${new TextDecoder().decode(report)}`) } })).status;
   // Sara closes her session (her helper says goodbye). From here on nothing can be handed over.
   sc.ws.send(JSON.stringify({ t: "bye" }));
   await new Promise((r) => setTimeout(r, 50));
@@ -206,6 +222,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await new Promise((r) => setTimeout(r, 300));
   // A message to the closed session: Ali hears at once that it is closed.
   sent.closed = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") })).data as { status: string }).status;
+  // A hidden notice between the two helpers (a share, a rename) for the closed session: the server still keeps it, sealed.
+  await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-NOTICE-TEXT", CONTROL_SESSION) });
   // A message from a stranger.
   const oc = await connect(omar, "main", { auto: true });
   await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
@@ -217,9 +235,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
     expect((await call(`${upload}?part=1`, { method: "PUT", body: data, headers: { "content-length": String(data.length) } })).status).toBe(200);
     await ac.req("file_put_done", { id });
   }
-  // A GitHub event for the closed session.
-  const body = JSON.stringify({ action: "opened", repository: { full_name: "acme/shop", html_url: "https://github.com/acme/shop" }, sender: { login: "someone" }, pull_request: { number: 7, title: "DAY-HOOK-TITLE", body: "DAY-HOOK-BODY", author_association: "OWNER", html_url: "https://github.com/acme/shop/pull/7", head: { ref: "f" }, base: { ref: "main" } } });
-  await call(hook, { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": crypto.randomUUID(), "x-hub-signature-256": `sha256=${await hmac(SECRET, body)}`, "user-agent": "GitHub-Hookshot/abc" } });
+  // A GitHub event for the closed session: nothing is kept, and GitHub hears that it failed.
+  hooked.closed = await github();
   ac.close();
   oc.close();
   await new Promise((r) => setTimeout(r, 300));
@@ -229,14 +246,11 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "step 3: a message of a person is not kept any more (see the test below); a webhook event, a chat question and a notice of the server still are",
+  "mailbox.envelopes": "step 3: a message of a person is not kept any more (see the test below); a receipt, a hidden notice between helpers, a chat question and a notice of the server still are",
   "mailbox.requests": "step 3: a request of a stranger goes only to an open session",
   "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
   "mailbox.files_in": "step 4",
   "bucket.object": "step 4: the bucket and its code go away",
-  "mailbox.hooks.signing_secret": "step 6: the service's signing secret moves to the person's computer",
-  "mailbox.hooks.secret_sealed": "step 6: the address stays on the person's computer only",
-  "mailbox.hook_dedupe": "step 6: the helper knows which events came",
   "mailbox.invites.payload": "step 8: the words of an invite move into the secret part of the link",
 };
 
@@ -256,12 +270,51 @@ describe("what the server holds after a day", () => {
     expect(Object.fromEntries(all.finds.map((f) => [f.where, f.why]))).toEqual(Object.fromEntries(Object.keys(STILL_STORED).map((k) => [k, expect.any(String)])));
   });
 
+  // (The hidden notice of the day is a row still: its step comes.)
   it("a message between sessions leaves no row: not for the open session, and not for the closed one", async () => {
     let kept = 0;
     for (const id of await listDurableObjectIds(env.MAILBOX as unknown as DurableObjectNamespace))
-      kept += await runInDurableObject((env.MAILBOX as unknown as DurableObjectNamespace).get(id), (_i: unknown, state: DurableObjectState) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code IS NOT NULL").one().n);
+      kept += await runInDurableObject((env.MAILBOX as unknown as DurableObjectNamespace).get(id), (_i: unknown, state: DurableObjectState) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code IS NOT NULL AND body NOT LIKE ?", `%"session":"${CONTROL_SESSION}"%`).one().n);
     expect(kept).toBe(0);
     expect(sent).toMatchObject({ open: "delivered", closed: "closed" });
+  });
+
+  it("a webhook event leaves no row: not for the open session, not for the closed one, and not its file; the server has no signing secret and no address", async () => {
+    // GitHub heard 200 for the open session and 503 for the closed one (it shows the event as failed; a person can redeliver it).
+    expect(hooked).toEqual({ open: 200, file: 200, closed: 503 });
+    let events = 0;
+    const columns = new Set<string>();
+    for (const id of await listDurableObjectIds(env.MAILBOX as unknown as DurableObjectNamespace))
+      await runInDurableObject((env.MAILBOX as unknown as DurableObjectNamespace).get(id), (_i: unknown, state: DurableObjectState) => {
+        const sql = state.storage.sql;
+        events += sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE body LIKE '%\"kind\":\"hook\"%'").one().n;
+        expect(sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hook_dedupe'").toArray()).toHaveLength(0);
+        for (const r of sql.exec("SELECT * FROM hooks").toArray()) for (const k of Object.keys(r)) columns.add(k);
+      });
+    expect(events).toBe(0);
+    expect([...columns].sort()).toEqual(["created", "enabled", "hash", "last_event", "name", "prev_hash", "prev_until", "session", "signing"]);
+    for (const where of Object.keys(STILL_STORED)) expect(where, "a webhook entry is in the list of what is still stored").not.toMatch(/hook/);
+  });
+
+  it("the check itself: a signing secret, an address or a text in any column of a webhook is a find", async () => {
+    const c = newClient();
+    await register(c);
+    const conn = await connect(c, "main");
+    await ok(conn, "create_hook", { name: "gh", signing: "github" });
+    conn.close();
+    const stub = env.MAILBOX.getByName(c.code) as unknown as DurableObjectStub;
+    const id = (await listDurableObjectIds(env.MAILBOX as unknown as DurableObjectNamespace)).find((x) => x.equals(stub.id))!;
+    const finds = async () => (await readObject(env.MAILBOX as unknown as DurableObjectNamespace, id, "mailbox")).finds.map((f) => f.where).filter((w) => w.startsWith("mailbox.hooks"));
+    expect(await finds()).toEqual([]);
+    // A column that came back, with a secret in it.
+    await runInDurableObject(stub, (_i: unknown, state: DurableObjectState) => void state.storage.sql.exec("ALTER TABLE hooks ADD COLUMN signing_secret TEXT; UPDATE hooks SET signing_secret = ?", SECRET));
+    expect(await finds()).toEqual(["mailbox.hooks.signing_secret"]);
+    // Content in a column that may stay: a sealed text where the kind of the service belongs.
+    await runInDurableObject(stub, (_i: unknown, state: DurableObjectState) => void state.storage.sql.exec("UPDATE hooks SET signing_secret = NULL, signing = ?", toB64(randomBytes(200))));
+    expect(await finds()).toEqual(["mailbox.hooks.signing"]);
+    // A list of events that came.
+    await runInDurableObject(stub, (_i: unknown, state: DurableObjectState) => void state.storage.sql.exec("UPDATE hooks SET signing = 'github'; CREATE TABLE hook_dedupe (k TEXT PRIMARY KEY, exp INTEGER NOT NULL); INSERT INTO hook_dedupe VALUES ('gh:delivery-1', 1)"));
+    expect((await readObject(env.MAILBOX as unknown as DurableObjectNamespace, id, "mailbox")).finds.map((f) => f.where)).toContain("mailbox.hook_dedupe");
   });
 
   // The goal of "nothing stored on the server". It fails today; when the list above is empty, take the ".fails" away.

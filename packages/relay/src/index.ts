@@ -300,12 +300,14 @@ export default {
           if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           return json({ ok: true, message: "this webhook URL works; send events with POST" });
         }
-        // Also refused events count (a wrong signature is checked in the mailbox): whoever has the URL can send for ever.
+        // Every request counts, also a false one (the signature is checked on the person's computer, not here): whoever has the
+        // URL can send for ever. After the number of one day the mailbox is not asked, and nothing is passed on.
         if (countKey(env, ctx, "hook", hit.code, limits.hookRequestsPerDay)) return json({ ok: false, error: "rate_limited", message: "the webhooks of this person got too many requests today. They work again at 00:00 UTC" }, 429, { "retry-after": "3600" });
         countWorker(env, ctx, "outside");
+        // The size limit, before anything is passed on (an event: read above; a file is bigger, and read only for a webhook that exists).
         if (file) body = await readBodyLimited(req, limits.maxFileBytes + 64 * 1024);
-        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, url.origin, file);
-        return json(r.body, r.status, r.status === 429 ? { "retry-after": "60" } : {});
+        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, file);
+        return json(r.body, r.status, r.headers ?? {});
       }
 
       if (req.method === "GET" && p === "/stats") {

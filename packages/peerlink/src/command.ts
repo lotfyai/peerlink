@@ -803,7 +803,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
           : ep && !who.length
             ? step("share this session", `peerlink share with ${active.length === 1 ? short(active[0]!) : "<name>"}`)
             : null;
-  return { say: report(sessionHead(label, conn.connected, ep ? who : null), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning()] }) };
+  return { say: report(sessionHead(label, conn.connected, ep ? who : null), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning(), app.hookNote()] }) };
 }
 
 /**

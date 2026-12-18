@@ -123,7 +123,7 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **Secrets stay.** Secret files (`.env`, keys, cloud credentials) are never read for an answer, and a text with a secret is not sent.
 - **What you give up:** your agent answers and works by itself, so an answer can hold text from the project, and a person with access can change its files. Share a session only with a person whom you trust with that project, and look at changes before you run them.
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
-- Webhooks and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
+- Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; a chat question it seals to your key and stores only ciphertext. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
 
 peerlink had no review by an outside security company yet. The complete model, with its limits: [docs/SECURITY.md](docs/SECURITY.md). Did you find a hole? Please report it [in private](https://github.com/lotfyai/peerlink/security/advisories/new).
 

@@ -55,14 +55,17 @@ describe("what an action costs", () => {
     expect(login.rows, JSON.stringify(login.by)).toBeLessThanOrEqual(3); // with the end of the session before
     expect(login.requests).toBe(1);
 
-    const path = ((await again.req("create_hook", { name: "h", session: "main", signing: "gitlab", signing_secret: SECRET })).data as { url_path: string }).url_path;
+    // The helper takes each event (it checks the signature; the server only passes the request on).
+    again.hook = "taken";
+    const path = ((await again.req("create_hook", { name: "h", session: "main", signing: "gitlab" })).data as { url_path: string }).url_path;
     const event = (i: number) => call(path, { method: "POST", body: JSON.stringify({ i }), headers: { "x-gitlab-token": SECRET, "x-gitlab-event-uuid": `u${i}` } });
     await event(0);
     await meter(a.code);
     for (let i = 1; i <= 10; i++) expect((await event(i)).status).toBe(200);
     const hook = await cost(a.code);
-    expect(hook.rows / 10, JSON.stringify(hook.by)).toBeLessThanOrEqual(2);
-    expect(hook.requests).toBe(10);
+    // Nothing of an event is stored: no row for an event. One request, and the helper's answer (20 of those are billed as one request).
+    expect(hook.rows, JSON.stringify(hook.by)).toBeLessThanOrEqual(1);
+    expect([hook.requests, hook.frames]).toEqual([10, 10]);
     expect([await waiting(a), await waiting(b)]).toEqual([0, 0]);
     for (const c of [again, bc]) c.close();
   }, 40_000);

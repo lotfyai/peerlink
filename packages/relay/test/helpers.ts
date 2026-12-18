@@ -102,6 +102,8 @@ export class Conn {
   frozen = false;
   /** Confirms each message at once, as the real helper does. */
   auto = false;
+  /** Answers each webhook request that the relay passes on with this word ("taken", "false", ...), as the real helper does after its check. */
+  hook: string | null = null;
   probesSeen = 0;
   private rid = 0;
   constructor(
@@ -116,6 +118,10 @@ export class Conn {
       if (f.t === "probe") {
         this.probesSeen++;
         if (!this.frozen) ws.send(JSON.stringify({ t: "probe_ok", n: f.n }));
+        return;
+      }
+      if (this.hook && (f.t === "hook" || f.t === "hook_part")) {
+        if (f.t === "hook") ws.send(JSON.stringify({ t: "hook_ok", n: f.n, r: this.hook }));
         return;
       }
       this.frames.push(f);

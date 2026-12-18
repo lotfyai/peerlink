@@ -1,9 +1,10 @@
-// Public event URLs ("hooks") from the helper side.
+// Public event URLs ("hooks") from the helper side: making, listing and ending them. The signing secret of a service, the
+// address and every rule of a webhook stay on this computer (hook-local.ts); the server gets the name, the session and the
+// kind of the service, and passes events on without a check (hook-events.ts checks them here).
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { fromB64, fromUtf8, originOf, toHex } from "@peerlink/protocol";
-import { randomBuf, sealOpen } from "@peerlink/protocol/sodium";
-import { homeFile, readJson, updateJson } from "./fsutil.ts";
+import { originOf, toHex } from "@peerlink/protocol";
+import { randomBuf } from "@peerlink/protocol/sodium";
 import { allEndpoints, earlierHere, folderGone } from "./endpoints.ts";
 import { normalizeName } from "./names.ts";
 import { projectDir } from "./session-name.ts";
@@ -13,24 +14,9 @@ import { RelayCallError } from "./relay-client.ts";
 
 const run = promisify(execFile);
 
-export type Provider = "github" | "github-actions" | "stripe" | "gitlab" | "slack" | "linear" | "hmac-sha256";
-
-/** Providers that older peerlink servers do not know. */
-const NEW_PROVIDERS: Partial<Record<Provider, string>> = { gitlab: "GitLab", slack: "Slack", linear: "Linear", "github-actions": "GitHub Actions" };
-
-interface LocalHooks {
-  v: 1;
-  /**
-   * instruction: the owner's instruction. allowed_commands: exact shell commands that run without a
-   * question in a turn that handles this hook's events. Both never leave this machine: the relay
-   * could forge a sealed instruction, and a webhook body must never choose a command.
-   */
-  hooks: Record<string, { signing_secret: string | null; provider: Provider; instruction?: string; allowed_commands?: string[]; github_repo?: string; github_hook_id?: number; /** GitHub: events of a run that passed do not wake the session. */ only_failures?: boolean; /** The session (endpoint id) it wakes: an event in another session is dropped. */ session?: string }>;
-}
-
-type LocalHook = LocalHooks["hooks"][string];
-
-const loadLocal = async () => (await readJson<LocalHooks>(homeFile("hooks.json"))) ?? { v: 1 as const, hooks: {} };
+export type { Provider } from "./hook-local.ts";
+import { loadLocalHooks as loadLocal, setLocalHook as setLocal, type LocalHook, type Provider } from "./hook-local.ts";
+import { actionsRule } from "./hook-oidc.ts";
 
 export const DEFAULT_GITHUB_INSTRUCTION = "Tell me which workflow failed and on which branch, and ask me if you should find the cause.";
 export const DEFAULT_GITHUB_EVENTS = ["workflow_run"];
@@ -38,7 +24,7 @@ export const DEFAULT_GITHUB_EVENTS = ["workflow_run"];
 /** What to fill in at the service: one line for each field. */
 const rows = (all: ReadonlyArray<readonly [string, string | null]>): string => facts(all).map((l) => l.slice(2)).join("\n");
 
-function setupSteps(provider: Provider, url: string, secret: string | null): string[] {
+function setupSteps(provider: Provider, url: string, secret: string | null, key: string): string[] {
   switch (provider) {
     case "github":
       return [
@@ -55,13 +41,14 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
     case "linear":
       return ["In Linear, open Settings > API > Webhooks, and change the URL of the webhook:", rows([["URL", url]]), "Then save it."];
     case "github-actions":
-      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url), "GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it.", "To send a file too, for example a test report, take the step \"A file with an event\" from the guide: https://github.com/lotfyai/peerlink/blob/main/docs/GUIDE.md#webhooks"];
+      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url, key), "The step seals the event for your key on GitHub's computer, so the peerlink server cannot read it. GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it.", "To send a file too, for example a test report, add to the last line: --file report.xml"];
     default:
       return [
-        `POST JSON to ${url}`,
+        `From a script, peerlink seals the event on that computer, so the peerlink server cannot read it:\n${sendCommand(url, key, secret!)}`,
+        `To send a file too (text, code, picture or PDF, 10 MB), add: --file <path>`,
+        `Or sign with curl. Then the server sees the text for a moment, and stores nothing: POST JSON to ${url}`,
         `Header X-Timestamp: the current Unix time in seconds. Header X-Signature: hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret ${secret}`,
-        "The peerlink server refuses a timestamp more than 5 minutes from its clock, and the same timestamp and body a second time.",
-        `To send a file (text, code, picture or PDF, 10 MB): POST the file itself to ${url}?file=<its name>, with the signature over "<timestamp>.<the file>".`,
+        "This computer refuses a timestamp more than 5 minutes from its clock, and the same timestamp and body a second time.",
         "Keep this URL and the secret private: anyone who has both can send events.",
         `Test it now in a terminal:\n${hmacTestCommand(url, secret!)}`,
       ];
@@ -69,10 +56,12 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
 }
 
 /**
- * The step for a GitHub Actions workflow. GitHub gives the run a token that says which repository it is, made for this
- * one URL (docs.github.com/actions/reference/security/oidc). Values go in through env, never into the shell text.
+ * The step for a GitHub Actions workflow. It runs peerlink's own sender (`peerlink hook send`): GitHub gives the run a
+ * token that says which repository it is, made for this one URL and this one event
+ * (docs.github.com/actions/reference/security/oidc), and the event is sealed for `key` before it leaves the runner.
+ * Values go in through env, never into the shell text, so the step is the same in bash and in PowerShell.
  */
-export function actionsYaml(url: string): string {
+export function actionsYaml(url: string, key: string): string {
   return `permissions:            # in the job (add "contents: read" when it checks out code)
   id-token: write
 
@@ -80,14 +69,17 @@ steps:
   # ... your steps, then:
   - name: Tell my coding session
     if: always()
+    continue-on-error: true
     env:
-      URL: ${url}
-      STATUS: \${{ job.status }}
-    run: |
-      TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\
-        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$URL" | jq -r .value)
-      curl -sS --fail-with-body -X POST "$URL" -H "Authorization: Bearer $TOKEN" \\
-        -H "Content-Type: application/json" -d "{\\"status\\":\\"$STATUS\\"}"`;
+      PEERLINK_HOOK_URL: ${url}
+      PEERLINK_HOOK_KEY: ${key}
+      PEERLINK_HOOK_STATUS: \${{ job.status }}
+    run: npx -y peerlink-cli hook send --wait 300`;
+}
+
+/** Shell lines that send one sealed event from a script (macOS, Linux, Git Bash). The secret goes in through env, not as an argument. */
+export function sendCommand(url: string, key: string, secret: string): string {
+  return [`export PEERLINK_HOOK_URL='${url}'`, `export PEERLINK_HOOK_KEY='${key}'`, `export PEERLINK_HOOK_SECRET='${secret}'`, `npx -y peerlink-cli hook send --data '{"event":"test"}'`].join("\n");
 }
 
 /** The GitHub repository of this folder ("owner/name"), from git, else from the GitHub CLI. */
@@ -153,13 +145,6 @@ async function serverHooks(app: PeerApp): Promise<Array<Record<string, unknown>>
   return ((await app.conn!.request("list_hooks")) as { hooks: Array<Record<string, unknown>> }).hooks;
 }
 
-async function setLocal(name: string, entry: LocalHook | undefined): Promise<void> {
-  await updateJson<LocalHooks>("hooks", () => ({ v: 1, hooks: {} }), (h) => {
-    if (entry) h.hooks[name] = entry;
-    else delete h.hooks[name];
-  });
-}
-
 /** Webhooks are tied to a session's id; people say its name. */
 async function ownSessionId(words: string, self: string): Promise<string> {
   if (words === self) return self;
@@ -196,6 +181,9 @@ export async function createHook(
   const repository = provider === "github-actions" ? (a.repository ?? (await repoHere())) : undefined;
   if (provider === "github-actions" && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository ?? ""))
     throw new UserError("Which GitHub repository? This folder has none that peerlink can see. Nothing was made. Type: peerlink webhook start github-actions <owner>/<name>");
+  // Which runs may send: checked on this computer, with GitHub's own token of each run.
+  const rule = provider === "github-actions" ? actionsRule({ repository, branch: a.branch, workflow: a.workflow }) : null;
+  if (provider === "github-actions" && !rule) throw new UserError("The branch or the workflow file is not valid: a branch name, and a file name that ends with .yml or .yaml. Nothing was made.");
   const instruction = (a.instruction?.trim() || (provider === "github" ? DEFAULT_GITHUB_INSTRUCTION : "Tell me in one sentence what happened.")).slice(0, 2000);
   const allowed = checkAllowedCommands(a.allowed_commands);
   const session = a.session ? await ownSessionId(a.session, app.session) : app.session;
@@ -206,7 +194,19 @@ export async function createHook(
     throw new UserError(`This is a further window in this folder, and its session "${ends.name}" ends when you close it, so a webhook cannot stay here. Nothing was made.\nMake the webhook in the first window of this folder${first ? ` (session "${first.name}")` : ""}.`);
   }
   // The default GitHub instruction is about failures only: a run that passed wakes nobody.
-  const local: LocalHook = { signing_secret: secret, provider, instruction, allowed_commands: allowed, session, ...(provider === "github" && !a.instruction?.trim() ? { only_failures: true } : {}) };
+  const local: LocalHook = {
+    signing_secret: secret,
+    provider,
+    instruction,
+    allowed_commands: allowed,
+    session,
+    ...(provider === "github" && !a.instruction?.trim() ? { only_failures: true } : {}),
+    // hmac-sha256 always signs a timestamp (default headers X-Signature and X-Timestamp).
+    ...(provider === "hmac-sha256" ? { header: (a.header ?? "X-Signature").slice(0, 100), ts_header: (a.timestamp_header || "X-Timestamp").slice(0, 100) } : {}),
+    ...(a.allow_text ? { allow_text: true } : {}),
+    ...(Array.isArray(a.extra_fields) && a.extra_fields.length ? { extra_fields: a.extra_fields.filter((x) => typeof x === "string").slice(0, 20) } : {}),
+    ...(rule ? { actions: rule } : {}),
+  };
   // The same name again would stop the old URL at once and replace its instruction. Only a webhook that
   // the server turned off is made again under its name.
   const same = (await serverHooks(app)).find((h) => h.name === name);
@@ -217,27 +217,28 @@ export async function createHook(
   const before = (await loadLocal()).hooks[name];
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, local);
-  let r: { url_path: string; session: string };
+  let r: { url_path: string; session: string; passes?: unknown };
   try {
-    r = (await conn.request("create_hook", {
-      name,
-      session,
-      signing: provider,
-      signing_secret: secret,
-      header: a.header ?? (provider === "hmac-sha256" ? "X-Signature" : undefined),
-      timestamp_header: a.timestamp_header,
-      allow_text: a.allow_text ?? false,
-      extra_fields: a.extra_fields,
-      ...(repository ? { repository, branch: a.branch, workflow: a.workflow } : {}),
-    })) as typeof r;
+    // The server hears the name, the session and the kind of the service. Never the signing secret, and no rule.
+    r = (await conn.request("create_hook", { name, session, signing: provider })) as typeof r;
   } catch (e) {
     await setLocal(name, before);
-    if (NEW_PROVIDERS[provider] && e instanceof RelayCallError && e.code === "bad_request")
-      throw new UserError(`This peerlink server cannot check events from ${NEW_PROVIDERS[provider]} yet. Nothing was made. It can check GitHub, Stripe and hmac-sha256.`);
+    // A server before 0.3.0 wants the signing secret, to check events itself.
+    if (e instanceof RelayCallError && e.code === "bad_request" && /signing secret/.test(e.message)) throw new UserError(OLD_SERVER);
     throw e;
+  }
+  if (r.passes !== true) {
+    // A server before 0.3.0 made a webhook that it would check itself: end it, so that no address stays open.
+    await conn.request("revoke_hook", { name }).catch(() => {});
+    await setLocal(name, before);
+    throw new UserError(OLD_SERVER);
   }
   if (before?.github_repo) await removeGithubWebhook(before);
   const url = `${originOf(app.identity.relay)}${r.url_path}`;
+  // The address stays here: the server told it this one time and did not keep it.
+  const saved: LocalHook = { ...local, url };
+  await setLocal(name, saved);
+  const key = app.identity.publicKeysB64.box_pk;
   const out: Record<string, unknown> = {
     name,
     url,
@@ -253,15 +254,17 @@ export async function createHook(
     if (repo) {
       const id = await createGithubWebhook(repo, url, secret!, a.events ?? DEFAULT_GITHUB_EVENTS).catch(() => null);
       if (id !== null) {
-        await setLocal(name, { ...local, github_repo: repo, github_hook_id: id });
+        await setLocal(name, { ...saved, github_repo: repo, github_hook_id: id });
         return { ...out, github: `Webhook created in ${repo} for ${(a.events ?? DEFAULT_GITHUB_EVENTS).join(", ")}.` };
       }
       // The URL exists: the user can still add it by hand (the steps and the secret follow).
       out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: add it by hand with the steps in "setup".`;
     }
   }
-  return { ...out, ...(secret ? { signing_secret: secret } : {}), setup: setupSteps(provider, url, secret) };
+  return { ...out, ...(secret ? { signing_secret: secret } : {}), ...(provider === "hmac-sha256" || provider === "github-actions" ? { key } : {}), setup: setupSteps(provider, url, secret, key) };
 }
+
+const OLD_SERVER = "This peerlink server is older than this peerlink: it wants to keep the signing secret of a webhook. Nothing was made. The person who runs the server must update it.";
 
 /** One GitHub API call through gh. The body goes through stdin: other users of this computer can read a command's arguments. */
 async function ghApi(method: string, apiPath: string, body?: unknown): Promise<string> {
@@ -294,15 +297,14 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
   const hooks = await serverHooks(app);
   const local = await loadLocal();
   return hooks.map((h) => {
-    // Sealed to the key of the day it was made: after a key change, an older key opens it (kept 7 days).
-    let sec: Uint8Array | null = null;
-    for (const kp of app.identity.boxKeyPairs) sec ??= sealOpen(fromB64(String(h.secret_sealed)), kp.pk, kp.sk);
-    const { secret_sealed: _s, ...rest } = h;
-    const mine = local.hooks[String(h.name)];
     const name = String(h.name);
+    const mine = Object.hasOwn(local.hooks, name) ? local.hooks[name] : undefined;
+    // (A server before 0.3.0 still sends the address, sealed: not used.)
+    const { secret_sealed: _old, ...rest } = h;
     return {
       ...rest,
-      url: sec ? `${originOf(app.identity.relay!)}/h/${fromUtf8(sec)}` : `(not readable: your keys changed after this URL was made. It still works. For a new URL, ask: rotate the webhook ${name})`,
+      // The address is only on the computer where the webhook was made.
+      url: mine?.url ?? `(not on this computer: the address of a webhook is kept only where it was made. It still works. For a new address, type: peerlink webhook rotate ${name})`,
       instruction: mine?.instruction ?? "(not on this device)",
       allowed_commands: mine?.allowed_commands ?? [],
       ...(mine?.github_repo ? { github_repo: mine.github_repo } : {}),
@@ -357,6 +359,8 @@ export async function rotateHook(app: PeerApp, words: string): Promise<Record<st
   const r = (await app.conn.request("rotate_hook", { name })) as { url_path: string; old_url_valid_until: number };
   const url = `${originOf(app.identity.relay!)}${r.url_path}`;
   const local = (await loadLocal()).hooks[name];
+  // The new address is saved here; the old one is still known for its 24 hours (GitHub Actions: a token names the address).
+  if (local) await setLocal(name, { ...local, url, ...(local.url ? { prev_url: local.url, prev_until: r.old_url_valid_until } : {}) });
   let github: string | undefined;
   if (local?.github_repo && local.github_hook_id) {
     try {

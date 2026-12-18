@@ -242,7 +242,8 @@ describe("the chat link and the webhooks of an earlier conversation", () => {
       const sig = createHmac("sha256", String(made.data.signing_secret)).update(`${ts}.${body}`).digest("hex");
       return (await fetch(String(made.data.url), { method: "POST", body, headers: { "content-type": "application/json", "x-timestamp": ts, "x-signature": sig } })).status;
     };
-    expect(await post(1)).toBeLessThan(300);
+    // The session of the webhook is the closed conversation: nothing is kept for it, and the sender hears 503.
+    expect(await post(1)).toBe(503);
     await new Promise((r) => setTimeout(r, 1200));
     expect(b.events.filter((e) => e.meta.kind === "hook")).toEqual([]);
     expect(String((await cmd(b, "webhook start deploy")).data.say)).toMatch(/^✓ The webhook deploy comes to this session now\n\n {2}The URL is the same\./);

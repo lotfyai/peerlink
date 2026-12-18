@@ -147,8 +147,9 @@ describe("one code cannot use up the relay's quota", () => {
     await setLimit(c.code, { hookEventsPerMinuteTotal: 3 });
     await earlyInMinute();
     const conn = await connect(c, "main");
+    conn.hook = "taken";
     const paths: string[] = [];
-    for (const name of ["a", "b"]) paths.push(((await conn.req("create_hook", { name, signing: "gitlab", signing_secret: "a-test-secret-of-32-characters-00" })).data as { url_path: string }).url_path);
+    for (const name of ["a", "b"]) paths.push(((await conn.req("create_hook", { name, signing: "gitlab" })).data as { url_path: string }).url_path);
     const status: number[] = [];
     for (let i = 0; i < 4; i++) status.push((await call(paths[i % 2]!, { method: "POST", body: JSON.stringify({ i }), headers: { "cf-connecting-ip": "192.0.2.90", "x-gitlab-token": "a-test-secret-of-32-characters-00" } })).status);
     expect(status).toEqual([200, 200, 200, 429]);

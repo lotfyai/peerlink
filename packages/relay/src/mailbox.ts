@@ -2,7 +2,8 @@
 // Holds the WebSockets of that code's sessions (Hibernation API), stores
 // ciphertext envelopes until the session acks them, and pushes new ones
 // immediately. The Mailbox never sees plaintext of peer messages. It creates
-// hook and system envelopes itself and seals them to the owner's key at once.
+// system envelopes itself and seals them to the owner's key at once. A webhook request is passed on to the open session
+// and never stored (hooks.ts).
 import { DurableObject } from "cloudflare:workers";
 import {
   CONTROL_SESSION,
@@ -22,7 +23,6 @@ import {
   randomToken,
   rotateMessage,
   sealBox,
-  sealOutsideFile,
   splitTarget,
   toB64,
   ulid,
@@ -38,30 +38,10 @@ import {
 import { RelayError, isYoung, limitsFromEnv, netFactor, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import { EmailDesk, type EmailState } from "./email.ts";
 import { again, codes, global, keys as addresses, names, nets as networks, stats } from "./shards.ts";
-import {
-  SIGNING_KINDS,
-  dedupeKeys,
-  hmacTimestampHeader,
-  visibleDeliveryId,
-  eventType,
-  parseHookBody,
-  githubNoise,
-  refusalKind,
-  summarizePayload,
-  urlChallenge,
-  verifyHookSignature,
-  type HookHeaders,
-  type HookFile,
-  FILE_SIGNING,
-  readHookFile,
-  quarantine,
-  type SigningKind,
-} from "./hooks.ts";
-import { actionsFields, actionsRule, checkActionsToken, type ActionsClaims, type ActionsRule } from "./oidc.ts";
+import { FILE_SIGNING, HookPass, SIGNING_KINDS, answerMs, closedAnswer, helperAnswer, noAnswer, type HookAnswer, type HookHeaders, type SigningKind } from "./hooks.ts";
 import { FileLinks, type LinkInfo } from "./file-links.ts";
 import { McpDoor, type AppAuth, type DoorInfo, type ReadResult } from "./mcp-door.ts";
 import { ALL, FILES, LESS_FOR_ONE, NEW_PEOPLE, STRANGERS, learn, levelNow, modeOf, sentence, stepNow, type Level, type Step } from "./month.ts";
-import type { HookPlain } from "@peerlink/protocol";
 
 export interface Attachment {
   state: "auth" | "ok";
@@ -112,10 +92,8 @@ export interface SessionInfo {
 
 export type DeliverResult = SendResult & { choices?: SessionInfo[] };
 
-export interface HookResult {
-  status: number;
-  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean; ignored?: boolean; challenge?: string; /** Of a file for a closed session. */ file_until?: string };
-}
+/** What the service hears for one request to a webhook address. */
+export type HookResult = HookAnswer;
 
 export interface DeliverOpts {
   /** The sender reached its daily limit of new contact requests. */
@@ -201,9 +179,9 @@ const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort(
 
 
 /** What one code may do in one UTC day (limits.ts): one row in this mailbox. */
-type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks" | "calls";
+type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks" | "hookBytes" | "calls";
 const DAY_WORDS: Record<DayKind, string> = {
-  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events", calls: "requests to other people",
+  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events", hookBytes: "data in webhook events", calls: "requests to other people",
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
@@ -286,10 +264,7 @@ export class MailboxBase extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS invites_used (hash TEXT PRIMARY KEY, code TEXT NOT NULL, payload TEXT NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS hooks (
         name TEXT PRIMARY KEY, hash TEXT NOT NULL, prev_hash TEXT, prev_until INTEGER, session TEXT NOT NULL,
-        signing TEXT NOT NULL, signing_secret TEXT, header TEXT, ts_header TEXT, instruction_sealed TEXT,
-        allow_text INTEGER NOT NULL DEFAULT 0, extra_fields TEXT, secret_sealed TEXT NOT NULL,
-        enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_event INTEGER) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS hook_dedupe (k TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
+        signing TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_event INTEGER) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS files_out (
         id TEXT PRIMARY KEY, to_code TEXT NOT NULL, to_session TEXT NOT NULL, obj TEXT NOT NULL, upload_id TEXT NOT NULL,
         size INTEGER NOT NULL, parts TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL, from_session TEXT,
@@ -306,6 +281,18 @@ export class MailboxBase extends DurableObject<Env> {
         id INTEGER PRIMARY KEY, exact TEXT NOT NULL, base TEXT NOT NULL, hash TEXT NOT NULL, tries INTEGER NOT NULL,
         until INTEGER NOT NULL, sent INTEGER NOT NULL, old_enc TEXT);
     `);
+    this.forgetHookSecrets();
+  }
+
+  /**
+   * A mailbox from before 0.3.0 held, for each webhook, the signing secret of the service, the webhook's address sealed for
+   * its owner, and a list of the events that came. Nothing of that is stored any more: the columns and the list go, one time.
+   * (The secret and the address are on the owner's computer, where they were from the start.)
+   */
+  private forgetHookSecrets(): void {
+    const made = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hooks'").toArray()[0]?.sql ?? "";
+    for (const column of ["signing_secret", "secret_sealed", "instruction_sealed", "header", "ts_header", "allow_text", "extra_fields"]) if (new RegExp(`\\b${column}\\b`).test(made)) this.sql.exec(`ALTER TABLE hooks DROP COLUMN ${column}`);
+    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hook_dedupe'").toArray().length) this.sql.exec("DROP TABLE hook_dedupe; DELETE FROM meta WHERE k LIKE 'hook_refused:%'");
   }
 
   /** Rows written since this object is in memory (what a request costs; the tests measure it). */
@@ -681,6 +668,8 @@ export class MailboxBase extends DurableObject<Env> {
       const done = this.probes.get(String(f.n));
       if (done) return done(true);
     }
+    // (The same for the answer to a webhook request that this relay passed on.)
+    if (f.t === "hook_ok") return this.hookPass.answer(ws, f);
     // One code must not use up the relay's daily quota with frames after login.
     const minute = Math.floor(Date.now() / 60_000);
     if (minute !== this.frames.minute) this.frames = { minute, n: 0 };
@@ -872,6 +861,7 @@ export class MailboxBase extends DurableObject<Env> {
   protected async sessionGone(ws: WebSocket, att: Attachment, code: number): Promise<void> {
     ws.serializeAttachment({ ...att, state: "auth", at: 0 });
     for (const done of [...(this.waitingOn.get(ws) ?? [])]) done(false);
+    this.hookPass.gone(ws);
     if (this.open) {
       if (!this.day && att.day) [this.day, this.dayNew] = [att.day, 1];
       this.saveDay();
@@ -1525,68 +1515,49 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   // ---------------------------------------------------------------- public webhooks
+  //
+  // The server knows of a webhook: its name, a hash of its address, the session it wakes, the kind of the service, on or off,
+  // and two times. It has no signing secret, and it stores nothing of an event: a request is passed on to the open session
+  // (hooks.ts), where the helper checks the signature.
 
-  private hookRate = new Map<string, { bucket: number; count: number; overSince: number | null; lastBucketOver: boolean }>();
+  /** Requests of one webhook in the current minute: all that were passed on, and those that the helper took as real. */
+  private hookRate = new Map<string, { bucket: number; count: number; real: number; overSince: number | null }>();
   private hookTotal = { minute: 0, n: 0 };
+  private hookPass = new HookPass();
 
-  private async createHook(args: Record<string, unknown>, att: Attachment | null): Promise<{ url_path: string; name: string; session: string; signing: string }> {
+  private async createHook(args: Record<string, unknown>, att: Attachment | null): Promise<{ url_path: string; name: string; session: string; signing: string; passes: true }> {
     const me = this.requireKeys();
     const name = str(args.name, "name", 40);
     if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) throw new RelayError(400, "bad_request", "hook name: lowercase letters, digits, - and _");
     const session = typeof args.session === "string" && isSessionName(args.session) ? args.session : att?.session;
     if (!session) throw new RelayError(400, "bad_request", "session is required");
-    // (There is no kind without a check: an event that nobody signed never enters.)
+    // The kind of the service: it chooses the answer for a closed session (hooks.ts). The check itself is the helper's.
     const signing = String(args.signing ?? "") as SigningKind;
     if (!SIGNING_KINDS.includes(signing)) throw new RelayError(400, "bad_request", `signing must be one of: ${SIGNING_KINDS.join(", ")}`);
-    // GitHub Actions: no secret, but a rule (which repository, and maybe which branch and workflow).
-    const rule = signing === "github-actions" ? actionsRule(args) : null;
-    if (signing === "github-actions" && !rule) throw new RelayError(400, "bad_request", "repository is required (owner/name), with an optional branch and workflow file");
-    const signingSecret = rule ? JSON.stringify(rule) : typeof args.signing_secret === "string" ? args.signing_secret : null;
-    // Providers that sign deliveries need a secret: the URL is only a routing id.
-    if (!signingSecret || signingSecret.length < 16) throw new RelayError(400, "bad_request", "a signing secret of at least 16 characters is required");
     const count = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM hooks").one().n;
     if (count >= 20 && !this.sql.exec("SELECT 1 FROM hooks WHERE name = ?", name).toArray().length) throw new RelayError(429, "rate_limited", "max 20 hooks per code");
     const old = this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks WHERE name = ?", name).toArray()[0];
     const secret = randomToken(128);
     const hash = await sha256Hex(secret);
-    const secretSealed = toB64(await sealBox(utf8(secret), fromB64(me.box_pk)));
     if (old) await this.forgetHooks(old.hash, old.prev_hash);
     await again(async () => addresses(this.env, hash).putHook(hash, me.code));
     this.sql.exec(
-      `INSERT INTO hooks (name, hash, session, signing, signing_secret, header, ts_header, instruction_sealed, allow_text, extra_fields, secret_sealed, enabled, created)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-       ON CONFLICT(name) DO UPDATE SET hash = excluded.hash, prev_hash = NULL, prev_until = NULL, session = excluded.session, signing = excluded.signing,
-         signing_secret = excluded.signing_secret, header = excluded.header, ts_header = excluded.ts_header, instruction_sealed = excluded.instruction_sealed,
-         allow_text = excluded.allow_text, extra_fields = excluded.extra_fields, secret_sealed = excluded.secret_sealed, enabled = 1, created = excluded.created, last_event = NULL`,
+      `INSERT INTO hooks (name, hash, session, signing, enabled, created) VALUES (?, ?, ?, ?, 1, ?)
+       ON CONFLICT(name) DO UPDATE SET hash = excluded.hash, prev_hash = NULL, prev_until = NULL, session = excluded.session, signing = excluded.signing, enabled = 1, created = excluded.created, last_event = NULL`,
       name,
       hash,
       session,
       signing,
-      signingSecret,
-      typeof args.header === "string" ? args.header.slice(0, 100) : null,
-      // hmac-sha256 always signs a timestamp (default header X-Timestamp).
-      typeof args.timestamp_header === "string" && args.timestamp_header ? args.timestamp_header.slice(0, 100) : signing === "hmac-sha256" ? hmacTimestampHeader(null) : null,
-      // The owner's instruction stays on the owner's machine (a sealed box from here would have no sender).
-      null,
-      args.allow_text === true ? 1 : 0,
-      Array.isArray(args.extra_fields) ? JSON.stringify((args.extra_fields as unknown[]).filter((x) => typeof x === "string").slice(0, 20)) : null,
-      secretSealed,
       Date.now(),
     );
-    this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${name}`);
-    return {
-      url_path: `/h/${secret}`,
-      name,
-      session,
-      signing,
-    };
+    this.hookRate.delete(name);
+    // The address is told one time, here: it is not kept, sealed or not. `passes`: this server passes events on and checks none.
+    return { url_path: `/h/${secret}`, name, session, signing, passes: true };
   }
 
   private listHooks(): { hooks: Array<Record<string, unknown>> } {
     const rows = this.sql
-      .exec<{ name: string; session: string; signing: string; enabled: number; created: number; last_event: number | null; secret_sealed: string; prev_until: number | null; allow_text: number }>(
-        "SELECT name, session, signing, enabled, created, last_event, secret_sealed, prev_until, allow_text FROM hooks ORDER BY name",
-      )
+      .exec<{ name: string; session: string; signing: string; enabled: number; created: number; last_event: number | null; prev_until: number | null }>("SELECT name, session, signing, enabled, created, last_event, prev_until FROM hooks ORDER BY name")
       .toArray();
     return {
       hooks: rows.map((r) => ({
@@ -1596,30 +1567,9 @@ export class MailboxBase extends DurableObject<Env> {
         enabled: r.enabled === 1,
         created: r.created,
         last_event: r.last_event,
-        allow_text: r.allow_text === 1,
-        secret_sealed: r.secret_sealed,
         ...(r.prev_until && r.prev_until > Date.now() ? { old_url_valid_until: r.prev_until } : {}),
-        ...this.refusedInfo(r.name),
       })),
     };
-  }
-
-  /** The refused event the owner was told about, until a good event comes: { refused_at, refused_why }. */
-  private refusedInfo(name: string): { refused_at: number; refused_why: string } | null {
-    const v = this.getMeta(`hook_refused:${name}`);
-    return v ? (JSON.parse(v) as { refused_at: number; refused_why: string }) : null;
-  }
-
-  /**
-   * An event failed its signature check, almost always a wrong secret at the sender. The owner hears it
-   * once, and again after a day or after a good event; more refused events write nothing.
-   */
-  private async hookRefused(name: string, session: string, why: string, headers: HookHeaders, now: number): Promise<void> {
-    const last = this.refusedInfo(name);
-    if (last && now - last.refused_at < DAY_MS) return;
-    const kind = refusalKind(why, headers);
-    this.setMeta(`hook_refused:${name}`, JSON.stringify({ refused_at: now, refused_why: kind }));
-    await this.notify("hook_refused", `The webhook "${name}" refused an event (${kind}). Check the signing secret at the sender.`, { hook_name: name, reason: kind }, session);
   }
 
   /** These URLs lead nowhere from now on. */
@@ -1632,7 +1582,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (!row) throw new RelayError(404, "not_found", `no hook named ${name}`);
     await this.forgetHooks(row.hash, row.prev_hash);
     this.sql.exec("DELETE FROM hooks WHERE name = ?", name);
-    this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${name}`);
+    this.hookRate.delete(name);
     return { revoked: true };
   }
 
@@ -1646,160 +1596,123 @@ export class MailboxBase extends DurableObject<Env> {
     await this.forgetHooks(row.prev_hash);
     await again(async () => addresses(this.env, hash).putHook(hash, me.code));
     const until = Date.now() + 24 * 3600 * 1000;
-    const secretSealed = toB64(await sealBox(utf8(secret), fromB64(me.box_pk)));
-    this.sql.exec("UPDATE hooks SET prev_hash = hash, prev_until = ?, hash = ?, secret_sealed = ?, enabled = 1 WHERE name = ?", until, hash, secretSealed, name);
+    this.sql.exec("UPDATE hooks SET prev_hash = hash, prev_until = ?, hash = ?, enabled = 1 WHERE name = ?", until, hash, name);
+    this.hookRate.delete(name);
     return { url_path: `/h/${secret}`, old_url_valid_until: until };
   }
 
+  /** Since when no connection of this session is here (ms). Infinity: it was never open, or its row is gone. */
+  private closedFor(session: string, now: number): number {
+    const r = this.sql.exec<{ last_seen: number }>("SELECT last_seen FROM sessions WHERE name = ?", session).toArray()[0];
+    return r ? Math.max(0, now - r.last_seen) : Infinity;
+  }
+
+  /** Files from webhooks today: of this webhook, and of this person (with the files of chat apps); then the same for files that the session did not take. */
+  private hookFileKeys(name: string): [string, string, string, string] {
+    return [`outside:hook:${name}:${utcDay()}`, `outside:${utcDay()}`, `outside-no:hook:${name}:${utcDay()}`, `outside-no:${utcDay()}`];
+  }
+
+  private hookSocket(session: string): { ws: WebSocket; a: Attachment } | null {
+    return newestOf(this.sockets().filter((x) => x.a.session === session));
+  }
+
+  /** Did this session's connection end with no goodbye in the last 10 seconds? */
+  private brokeJustNow(session: string, now: number): boolean {
+    const r = this.sql.exec<{ state: string | null; last_seen: number }>("SELECT state, last_seen FROM sessions WHERE name = ?", session).toArray()[0];
+    return r !== undefined && r.state === "lost" && now - r.last_seen < 10_000;
+  }
+
   /**
-   * POST /h/<secret>: verify the signature before anything else, then rate
-   * limit, dedupe, summarize, seal to the owner, and queue for the bound session.
+   * POST /h/<secret>: the limits first, then the request goes to the open session as it came, and the answer of its helper
+   * goes back to the service. Nothing is stored: no body, no header, no id of the event. When the session is not open, the
+   * service hears the answer of closedAnswer(), and nothing waits anywhere.
    */
-  async hookIn(hash: string, headers: HookHeaders, body: ArrayBuffer | Uint8Array, origin = "", file: { name: string | null } | null = null): Promise<HookResult> {
+  async hookIn(hash: string, headers: HookHeaders, body: ArrayBuffer | Uint8Array, file: { name: string | null } | null = null): Promise<HookResult> {
     this.req();
-    const me = this.keys();
-    if (!me) return { status: 404, body: { ok: false, error: "not_found" } };
+    if (!this.keys()) return { status: 404, body: { ok: false, error: "not_found" } };
     const now = Date.now();
     const row = this.sql
-      .exec<{
-        name: string; hash: string; prev_hash: string | null; prev_until: number | null; session: string; signing: string; signing_secret: string | null;
-        header: string | null; ts_header: string | null; instruction_sealed: string | null; allow_text: number; extra_fields: string | null; enabled: number; last_event: number | null;
-      }>("SELECT * FROM hooks WHERE hash = ? OR (prev_hash = ? AND prev_until > ?)", hash, hash, now)
+      .exec<{ name: string; session: string; signing: string; enabled: number; last_event: number | null }>("SELECT name, session, signing, enabled, last_event FROM hooks WHERE hash = ? OR (prev_hash = ? AND prev_until > ?)", hash, hash, now)
       .toArray()[0];
     if (!row) {
       // A rotated URL past its 24 hours: forget it in the Directory too.
       await this.forgetHooks(hash);
       return { status: 404, body: { ok: false, error: "not_found" } };
     }
-    const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
-    if (file && !FILE_SIGNING.includes(row.signing as SigningKind)) return { status: 415, body: { ok: false, error: "no_files", message: "this webhook takes no files. Files work with a webhook of the kind github-actions or hmac-sha256" } };
-    let claims: ActionsClaims | null = null;
-    let sent: HookFile | string | null = null;
-    const readFile = async () => (file ? readHookFile(file.name, headers["content-type"] ?? "", bytes, this.limits.maxFileBytes) : null);
-    let bad: string | null;
-    if (row.signing === "github-actions") {
-      const rule = JSON.parse(row.signing_secret ?? "{}") as ActionsRule;
-      // GitHub's token covers no body: for a file it must name the file's hash.
-      sent = await readFile();
-      const got = await checkActionsToken(headers.authorization, rule, hash, origin, now, sent && typeof sent !== "string" ? await sha256Hex(sent.bytes) : null);
-      if (typeof got === "string") bad = got;
-      else {
-        [claims, bad] = [got, null];
-        if (!rule.repo_id) this.sql.exec("UPDATE hooks SET signing_secret = ? WHERE name = ?", JSON.stringify({ ...rule, repo_id: got.repository_id }), row.name);
-      }
-    } else bad = await verifyHookSignature({ kind: row.signing as SigningKind, secret: row.signing_secret, header: row.header, tsHeader: row.ts_header }, headers, bytes, now);
-    if (bad) {
-      if (row.enabled) await this.hookRefused(row.name, row.session, bad, headers, now);
-      return { status: 401, body: { ok: false, error: "unauthorized", message: bad } };
-    }
     if (!row.enabled) return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
-    sent ??= await readFile();
-    if (typeof sent === "string") return { status: 400, body: { ok: false, error: "bad_file", message: `${sent}. Nothing was delivered` } };
+    const kind = row.signing as SigningKind;
+    if (file && !FILE_SIGNING.includes(kind)) return { status: 415, body: { ok: false, error: "no_files", message: "this webhook takes no files. Files work with a webhook of the kind github-actions or hmac-sha256" } };
+    const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
 
-    // A repeat (a provider retry, or a replay of a captured request) is answered before any limit
-    // counts it, and is never delivered twice.
-    const parsed = sent ? sent.fields : parseHookBody(headers, bytes);
-    this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${row.name}`);
-    const challenge = sent ? null : urlChallenge(parsed);
-    if (challenge !== null) return { status: 200, body: { ok: true, challenge } };
-    if (!claims && githubNoise(headers, parsed)) return { status: 200, body: { ok: true, ignored: true, message: "only finished checks and workflows are delivered" } };
-    const keys = (claims ? [{ k: `oidc:${claims.jti}`, ttlMs: DAY_MS }] : await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
-    this.sql.exec("DELETE FROM hook_dedupe WHERE exp < ?", now);
-    for (const x of keys) {
-      if (this.sql.exec("SELECT 1 FROM hook_dedupe WHERE k = ?", x.k).toArray().length) {
-        return { status: 200, body: { ok: true, duplicate: true, message: "this event came before, so it was not delivered again" } };
-      }
-    }
-
-    // All hooks of this code together: per minute (in memory; a soft limit), per day (stored: this object
-    // leaves memory between events), and the mailbox: webhook events may fill at most half of it, so a
-    // closed session's events never stop messages from people.
+    // All hooks of this code together: per minute (in memory; a soft limit) and per day (stored: this object leaves memory
+    // between events). Every request counts, also a false one: the server cannot tell them apart.
     const minute = Math.floor(now / 60_000);
     if (this.hookTotal.minute !== minute) this.hookTotal = { minute, n: 0 };
     const today = this.today().n.hooks ?? 0;
     if (this.hookTotal.n >= this.limits.hookEventsPerMinuteTotal || today >= this.limits.hookEventsPerDay / (stepNow() >= LESS_FOR_ONE ? 4 : 1)) {
-      return { status: 429, body: { ok: false, error: "rate_limited" } };
+      return { status: 429, body: { ok: false, error: "rate_limited" }, headers: { "retry-after": "60" } };
     }
-    const queued = this.queuedCount();
-    const half = this.limits.maxQueued / 2;
-    if (queued >= this.limits.maxQueued || (queued >= half && this.queuedHooks() >= half)) return { status: 429, body: { ok: false, error: "rate_limited", message: "mailbox full" } };
-    this.hookTotal.n += 1;
-    this.spend("hooks", 1, Infinity);
-
-    // 60 per minute; auto-disable after 10 minutes above the limit.
-    const r = this.hookRate.get(row.name) ?? { bucket: 0, count: 0, overSince: null, lastBucketOver: false };
-    const bucket = Math.floor(now / 60_000);
-    if (bucket !== r.bucket) {
-      const prevOver = r.count > this.limits.hookPerMinute && bucket - r.bucket === 1;
-      if (!prevOver) r.overSince = null;
-      r.bucket = bucket;
-      r.count = 0;
+    // One webhook: 60 a minute are passed on. It is turned off after 10 minutes above that, but only by events that the
+    // helper took as real: somebody who has the address and not the secret cannot turn a webhook off.
+    const r = this.hookRate.get(row.name) ?? { bucket: 0, count: 0, real: 0, overSince: null };
+    if (minute !== r.bucket) {
+      if (!(r.count > this.limits.hookPerMinute && r.real >= this.limits.hookPerMinute && minute - r.bucket === 1)) r.overSince = null;
+      [r.bucket, r.count, r.real] = [minute, 0, 0];
     }
     r.count++;
     this.hookRate.set(row.name, r);
     if (r.count > this.limits.hookPerMinute) {
-      r.overSince ??= bucket * 60_000;
-      if (now - r.overSince >= this.limits.hookDisableAfterMinutes * 60_000) {
-        this.sql.exec("UPDATE hooks SET enabled = 0 WHERE name = ?", row.name);
-        await this.notify(
-          "hook_disabled",
-          `The event URL "${row.name}" was turned off: it received more than ${this.limits.hookPerMinute} events a minute for ${this.limits.hookDisableAfterMinutes} minutes. Ask me for a new event URL to turn it on again.`,
-          { hook_name: row.name },
-          row.session,
-        );
-        return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
+      if (r.real >= this.limits.hookPerMinute) {
+        r.overSince ??= minute * 60_000;
+        if (now - r.overSince >= this.limits.hookDisableAfterMinutes * 60_000) {
+          this.sql.exec("UPDATE hooks SET enabled = 0 WHERE name = ?", row.name);
+          await this.notify(
+            "hook_disabled",
+            `The event URL "${row.name}" was turned off: it received more than ${this.limits.hookPerMinute} events a minute for ${this.limits.hookDisableAfterMinutes} minutes. Ask me for a new event URL to turn it on again.`,
+            { hook_name: row.name },
+            row.session,
+          );
+          return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
+        }
       }
-      return { status: 429, body: { ok: false, error: "rate_limited" } };
+      return { status: 429, body: { ok: false, error: "rate_limited" }, headers: { "retry-after": "60" } };
     }
-
-    const event = claims ? `github-actions:${claims.event_name}` : eventType(headers, parsed);
-    for (const x of keys) this.sql.exec("INSERT OR IGNORE INTO hook_dedupe (k, exp) VALUES (?, ?)", x.k, now + x.ttlMs);
-    const did = visibleDeliveryId(keys);
-
-    const aboutFile = sent ? { file: sent.name, size: sent.bytes.length } : {};
-    const { summary, truncated } = sent && !claims ? { summary: JSON.stringify(quarantine({ ...sent.fields, ...aboutFile }), null, 1).slice(0, this.limits.hookSummaryBytes), truncated: false } : claims ? { summary: JSON.stringify(quarantine({ ...actionsFields(claims, parsed), ...aboutFile }), null, 1), truncated: false } : summarizePayload(event, parsed, bytes, this.limits.hookSummaryBytes, {
-      allowText: row.allow_text === 1,
-      extraFields: row.extra_fields ? (JSON.parse(row.extra_fields) as string[]) : [],
-    });
-    const id = ulid();
-    // The file first, sealed at once: the event says only what is stored.
-    const fileId = sent ? ulid() : null;
-    if (sent && fileId) {
-      try {
-        const sealed = await sealOutsideFile({ name: sent.name, bytes: sent.bytes }, fromB64(me.box_pk), fileId);
-        const obj = await this.outsideReserve(`hook:${row.name}`, row.session, sealed.length, fileId);
-        await this.bucket().put(obj, sealed);
-        this.outsideReady(fileId);
-      } catch (e) {
-        await this.outsideDrop(fileId);
-        // It was not delivered: the same signed request may come again.
-        for (const x of keys) this.sql.exec("DELETE FROM hook_dedupe WHERE k = ?", x.k);
-        throw e;
-      }
+    // What goes to a person's computer in a day has an end, also when every event is false (the server cannot know).
+    // Files: a number for one webhook and one person in a day (limits.ts): those that the session took, and as many that it did not.
+    const counts = file ? this.hookFileKeys(row.name) : null;
+    const n = (k: string) => this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", k).toArray()[0]?.n ?? 0;
+    if (counts) {
+      await this.month(FILES, "new files");
+      if (counts.some((k, i) => n(k) >= (i % 2 ? this.limits.outsideFilesPerPersonDay : this.limits.outsideFilesPerDay)))
+        return { status: 429, body: { ok: false, error: "files_limit", message: `too many files today; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)` } };
+    } else if ((this.today().n.hookBytes ?? 0) + bytes.length > this.limits.hookBytesPerDay) {
+      return { status: 429, body: { ok: false, error: "rate_limited", message: "the webhooks of this person got too much data today. They work again at 00:00 UTC" }, headers: { "retry-after": "3600" } };
     }
-    const plain: HookPlain = {
-      t: "hook",
-      id,
-      to: me.code,
-      hook: row.name,
-      event,
-      delivery: did,
-      received_at: now,
-      summary,
-      truncated,
-      ...(fileId ? { file: fileId } : {}),
-      instruction_sealed: null,
-    };
-    // Plaintext is sealed at once; only ciphertext is stored.
-    const ct = await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk));
-    const env: Envelope = { v: 1, id, kind: "hook", from: `hook:${row.name}`, to: me.code, session: row.session, hop: 0, ts: now, ciphertext: toB64(ct) };
-    const m = this.sockets().filter((x) => x.a.session === row.session);
-    await this.put(env, row.session, newestOf(m));
-    // (The list shows minutes.)
-    if (now - (row.last_event ?? 0) >= 60_000) this.sql.exec("UPDATE hooks SET last_event = ? WHERE name = ?", now, row.name);
-    // The sender must know: an event waits longer than its file.
-    if (fileId && !m.length) return { status: 200, body: { ok: true, message: "the session is closed: the file waits 24 hours for it and is then deleted. Send it again if the session opens later", file_until: new Date(now + this.limits.fileTtlMs).toISOString() } };
-    return { status: 200, body: { ok: true } };
+    this.hookTotal.n += 1;
+    this.spend("hooks", 1, Infinity);
+
+    let sock = this.hookSocket(row.session);
+    // A short break of the connection (no goodbye, some seconds ago): the helper is back in a moment, and the request waits for it.
+    if (!sock && this.brokeJustNow(row.session, now)) for (const end = now + Math.min(2000, this.limits.hookAnswerMs / 2); !sock && Date.now() < end; sock = this.hookSocket(row.session)) await new Promise((r) => setTimeout(r, 100));
+    if (!sock) return closedAnswer(kind, this.closedFor(row.session, now));
+    if (!counts) this.spend("hookBytes", bytes.length, Infinity);
+    const got = await this.hookPass.pass(sock.ws, randomToken(96), { hook: row.name, at: now, headers, file }, bytes, answerMs(kind, file !== null, this.limits.hookAnswerMs));
+    const answer = got && helperAnswer(got);
+    if (!answer) {
+      // (Is that helper still there? One that answers nothing is closed as "lost", so the next event hears "closed" at once.)
+      const there = sock;
+      if (!got && this.sockets().some((x) => x.ws === there.ws)) this.onUnconfirmed(there.ws, there.a);
+      if (counts) for (const k of counts.slice(2)) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, now + 2 * DAY_MS);
+      return noAnswer(kind);
+    }
+    if (got!.r === "taken" || got!.r === "duplicate" || got!.r === "ignored") {
+      r.real++;
+      // (The list shows minutes.)
+      if (now - (row.last_event ?? 0) >= 60_000) this.sql.exec("UPDATE hooks SET last_event = ? WHERE name = ?", now, row.name);
+    }
+    // (A file that was passed on counts, taken or not: its bytes went to the person's computer.)
+    if (counts) for (const k of got!.r === "taken" ? counts.slice(0, 2) : counts.slice(2)) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, now + 2 * DAY_MS);
+    return answer;
   }
 
   protected contactState(code: string): "allowed" | "blocked" | null {
@@ -1826,11 +1739,6 @@ export class MailboxBase extends DurableObject<Env> {
   /** Envelopes waiting in this mailbox (all sessions). */
   protected queuedCount(): number {
     return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n;
-  }
-
-  /** Webhook events among them (the kind stands at the start of the stored envelope). */
-  private queuedHooks(): number {
-    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code IS NULL AND substr(body, 1, 80) LIKE '%\"kind\":\"hook\"%'").one().n;
   }
 
   private async listSessionsOf(code: string): Promise<{ sessions: SessionInfo[] }> {

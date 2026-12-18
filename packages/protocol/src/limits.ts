@@ -9,8 +9,10 @@ export interface Limits {
   confirmMs: number;
   maxPendingRequests: number;
   maxRequestsPerSender: number;
+  /** A webhook event is at most this long. Checked before anything is passed on to a session. */
   maxHookBodyBytes: number;
-  hookSummaryBytes: number;
+  /** The request of a service waits at most this long for the answer of the session's helper (Slack: half, Linear: four fifths; a file: 6 times). */
+  hookAnswerMs: number;
   /** Proof-of-work bits for a NEW code (about 1 s on a laptop at 20). */
   powBits: number;
   /** Open sessions (WebSocket logins) of one person at the same time. */
@@ -54,6 +56,8 @@ export interface Limits {
   /** Webhook events per code (all hooks together): per minute and per day. */
   hookEventsPerMinuteTotal: number;
   hookEventsPerDay: number;
+  /** Bytes of webhook events (not files) that the server passes on to the sessions of one code in a day. The server cannot tell a false event from a real one, so this is what somebody with a webhook address can send to that person's computer at most. */
+  hookBytesPerDay: number;
   /** Envelopes waiting in one mailbox. */
   maxQueued: number;
   /** End-to-end encrypted receipts one code can send per minute. */
@@ -124,7 +128,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxPendingRequests: 100,
   maxRequestsPerSender: 1,
   maxHookBodyBytes: 1024 * 1024,
-  hookSummaryBytes: 8 * 1024,
+  hookAnswerMs: 5000,
   powBits: 20,
   maxSessions: 10,
   maxFileBytes: 10_000_000,
@@ -149,6 +153,7 @@ export const DEFAULT_LIMITS: Limits = {
   invitesPerDay: 50,
   hookEventsPerMinuteTotal: 120,
   hookEventsPerDay: 2000,
+  hookBytesPerDay: 200_000_000,
   maxQueued: 2000,
   receiptsPerMinute: 600,
   messagesPerDay: 2000,

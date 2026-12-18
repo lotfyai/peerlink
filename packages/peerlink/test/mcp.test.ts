@@ -286,10 +286,12 @@ describe("pure parts", () => {
   });
 
   it("the GitHub Actions step puts nothing from the run into the shell text", () => {
-    const y = actionsYaml("https://relay.test/h/abc");
-    const run = y.slice(y.indexOf("run: |"));
-    expect(run).not.toContain("${{");
+    const y = actionsYaml("https://relay.test/h/abc", "PUBLIC-KEY");
+    // The run's values go in through env; the command line itself is one fixed line, the same in bash and in PowerShell.
+    const run = y.slice(y.indexOf("run: "));
+    expect(run).toBe("run: npx -y peerlink-cli hook send --wait 300");
     expect(y).toContain("id-token: write");
-    expect(run).toContain('-d "{\\"status\\":\\"$STATUS\\"}"');
+    expect(y).toContain("PEERLINK_HOOK_STATUS: ${{ job.status }}");
+    expect(y).toContain("PEERLINK_HOOK_KEY: PUBLIC-KEY");
   });
 });

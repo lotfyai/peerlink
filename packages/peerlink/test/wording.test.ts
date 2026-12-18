@@ -35,6 +35,6 @@ describe("wording", () => {
       expect(t, f).not.toMatch(/webhooks?[^.\n]{0,60}\bare end-to-end encrypted/i);
     }
     expect(read("README.md")).toContain("Messages between sessions are end-to-end encrypted. The relay cannot read them.");
-    expect(read("README.md")).toContain("the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext");
+    expect(read("README.md")).toContain("the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session");
   });
 });

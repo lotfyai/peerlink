@@ -96,7 +96,7 @@ describe("from one object to many", () => {
     const a = await person();
     expect((await claim(a, "both-places")).data?.username).toBe("both-places");
     const ac = await connect(a, "main");
-    const url = ((await ac.req("create_hook", { name: "m", signing: "gitlab", signing_secret: "a-test-secret-of-32-characters-00" })).data as { url_path: string }).url_path;
+    const url = ((await ac.req("create_hook", { name: "m", signing: "gitlab" })).data as { url_path: string }).url_path;
     await vi.waitFor(async () => {
       expect(await old("SELECT code, state FROM usernames WHERE name = 'both-places'")).toEqual([{ code: a.code, state: "active" }]);
       expect(await old("SELECT code FROM hooks WHERE hash = ?", await sha256Hex(url.slice(3)))).toEqual([{ code: a.code }]);

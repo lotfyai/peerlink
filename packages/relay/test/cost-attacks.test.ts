@@ -96,18 +96,23 @@ describe("the pass", () => {
 });
 
 describe("a webhook URL that exists", () => {
-  it("events with a wrong signature: after the number of one day the mailbox is not asked", async () => {
+  it("false events: after the number of one day the mailbox is not asked, and nothing more is passed on to the helper", async () => {
     const a = await person();
     const ac = await connect(a, "main");
-    const made = await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", signing_secret: "s".repeat(32), secret_sealed: "x" });
+    // The helper checks each event and says "false" (the server cannot know: it has no secret).
+    ac.hook = "false";
+    let passed = 0;
+    ac.ws.addEventListener("message", (ev) => void (passed += (JSON.parse(ev.data as string) as { t: string }).t === "hook" ? 1 : 0));
+    const made = await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256" });
     expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
     const url = (made.data as { url_path: string }).url_path;
     const r = relay({ hookRequestsPerDay: 10 });
     const status: number[] = [];
     for (let i = 0; i < 15; i++) status.push((await r.call(url, { method: "POST", body: "{}" })).status);
-    expect(status.slice(0, 10)).not.toContain(429);
+    expect(status.slice(0, 10)).toEqual(Array(10).fill(401));
     expect(status.slice(10)).toEqual([429, 429, 429, 429, 429]);
     expect(r.asked).toHaveLength(10);
+    expect(passed).toBe(10);
     ac.close();
   });
 });

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The peerlink server keeps nothing of a webhook event.** An event goes to its session when that session is open, and the server stores no event, no sealed copy, no file and no list of the events that came. A closed session gets nothing: the service hears an answer that peerlink chooses for each service, so that the service does not turn your webhook off. GitHub does not send a failed event again by itself: open the session, then press "Redeliver" at GitHub. The table for every service, with the links to their own pages: [docs/GUIDE.md](docs/GUIDE.md#when-the-session-is-closed).
+- **The signing secret of a service is only on your computer.** Your session's helper checks each signature there, before the agent sees anything. An event with a wrong signature is dropped silently; after 5 in one day, `peerlink status` says one line with the cause. The server has no secret and no webhook address any more; a server that had them deletes them at its first start with this version.
+- **`peerlink hook send`: your script's events are end-to-end encrypted.** The command seals an event (and a file) for your public key before it leaves the sender's computer, so the server passes sealed bytes on and cannot read them. `peerlink webhook start other` shows the lines to copy. Signing with curl still works; then the server sees the text for the moment of the request.
+- **The step for GitHub Actions changed: copy it again** (`peerlink webhook start github-actions`). It runs `peerlink hook send`, which seals the event on GitHub's computer, and GitHub's token now names the event that it belongs to. The old step (curl with the token in a header) is refused. A `github-actions` webhook from an older version must be made again: its repository rule was on the server.
+- A file with a webhook event arrives byte for byte, and with `peerlink hook send` the helper checks the sender's SHA-256 before it saves the file.
+- The address of a webhook is shown only on the computer where you made it: the server cannot show it again.
+
 ## 0.3.0-rc.17
 
 - **You choose the person one time.** After `peerlink message sara/payments: ...`, a plain `peerlink message <text>` goes to the same person and session. It holds for this conversation; a new one starts with nobody chosen.

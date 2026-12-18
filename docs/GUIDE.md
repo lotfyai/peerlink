@@ -164,13 +164,42 @@ In a session, `peerlink webhook` shows its webhooks, `peerlink webhook start` ma
 
 Your agent asks one question: what to do when an event arrives (default: *"Tell me which workflow failed and on which branch, and ask me if you should find the cause."*), and which exact commands may run without asking you in those turns (for example `npm test`, `npm run lint`; none by default). If the GitHub CLI is logged in and the folder is a GitHub repository, the agent can create the webhook for you; otherwise it shows the URL, the signing secret and the setup steps.
 
-A GitHub webhook listens to one event by default, `workflow_run`. With the default instruction, only runs that did not pass wake the session. With your own instruction, every finished run does. A peerlink server newer than 0.2.6 also keeps back GitHub's first ping and every run that only starts.
+A GitHub webhook listens to one event by default, `workflow_run`. With the default instruction, only runs that did not pass wake the session. With your own instruction, every finished run does. peerlink also keeps back GitHub's first ping and every run that only starts.
 
-peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. Stripe, Slack and Linear make the signing secret themselves: get it first, then give it to the agent. For Stripe: make the endpoint in Stripe with any https URL, copy its secret (`whsec_...`), ask for the webhook with that secret, then change the endpoint's URL to the one you get. An event without a correct signature never enters. (GitLab, Slack and Linear need a peerlink server newer than 0.2.6.)
+peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. **The check runs on your own computer**, in the helper of the session: the signing secret is saved there (`~/.peerlink/hooks.json`) and nowhere else. The peerlink server has no secret. It passes each request on to your open session and stores nothing of it. Stripe, Slack and Linear make the signing secret themselves: get it first, then give it to the agent. For Stripe: make the endpoint in Stripe with any https URL, copy its secret (`whsec_...`), ask for the webhook with that secret, then change the endpoint's URL to the one you get. An event without a correct signature never reaches the agent: the helper drops it and counts it, and the sender hears `401`.
 
-**GitHub Actions, with no secret.** `peerlink webhook start github-actions` gives you a step for a workflow. GitHub signs an identity token for each run (OpenID Connect), and the server checks that it comes from your repository and was made for this URL. So the URL may be public, and nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send `status` and `text`; a pull request from a fork gets no token from GitHub, so nothing arrives for it.
+**GitHub Actions, with no secret.** `peerlink webhook start github-actions` gives you a step for a workflow:
 
-The URL looks like `https://relay.peerlink-cli.com/h/<secret>` (22 random characters). Any program can call it. Ask for an `hmac-sha256` URL, then sign the timestamp and the body:
+```yaml
+permissions:            # in the job (add "contents: read" when it checks out code)
+  id-token: write
+
+steps:
+  # ... your steps, then:
+  - name: Tell my coding session
+    if: always()
+    continue-on-error: true
+    env:
+      PEERLINK_HOOK_URL: https://relay.peerlink-cli.com/h/<secret>
+      PEERLINK_HOOK_KEY: <your public key>
+      PEERLINK_HOOK_STATUS: ${{ job.status }}
+    run: npx -y peerlink-cli hook send --wait 300
+```
+
+The step runs peerlink's own sender. It seals the event for your public key on GitHub's computer, so the peerlink server cannot read it. GitHub signs an identity token for each run ([OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)), and your helper checks that it comes from your repository and was made for this URL and this one event. So the URL may be public, and nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send a status (`PEERLINK_HOOK_STATUS`) and a short text (`PEERLINK_HOOK_TEXT`); a pull request from a fork gets no token from GitHub, so nothing arrives for it. To send a file too, for example a test report, add `--file report.xml` to the last line. `continue-on-error` keeps your job green when the session is closed.
+
+**Your own script.** `peerlink webhook start other` gives you a URL, a signing secret and your public key. `peerlink hook send` sends an event from any computer with Node.js. It needs no peerlink account there. It seals the event before it leaves that computer, so the peerlink server cannot read it:
+
+```bash
+export PEERLINK_HOOK_URL='https://relay.peerlink-cli.com/h/<secret>'
+export PEERLINK_HOOK_KEY='<your public key>'
+export PEERLINK_HOOK_SECRET='<signing secret>'
+npx -y peerlink-cli hook send --data '{"event":"deploy","status":"failed","service":"api"}'
+```
+
+In PowerShell, set the three values with `$env:PEERLINK_HOOK_URL = '...'`; the last line is the same. The command prints `Sent: the session has the event.` and ends with code 0, or it prints why not and ends with code 1. With `--wait 300` it tries again for 5 minutes when the session is closed. With `--file report.md` it sends a file too.
+
+A program without Node.js can sign with curl. Then the server sees the text for the moment of the request (and stores nothing). The URL looks like `https://relay.peerlink-cli.com/h/<secret>` (22 random characters). Sign the timestamp and the body:
 
 ```bash
 URL='https://relay.peerlink-cli.com/h/<secret>'
@@ -182,9 +211,9 @@ curl -sS -X POST "$URL" -H 'content-type: application/json' -H 'X-Event-Type: de
   -H "X-Timestamp: $TS" -H "X-Signature: $SIG" --data "$BODY"
 ```
 
-The relay refuses a timestamp more than 5 minutes off, and the same timestamp and body a second time. The session wakes up with your instruction, followed by the body marked as untrusted data.
+Your helper refuses a timestamp more than 5 minutes off, and the same timestamp and body a second time. The session wakes up with your instruction, followed by the body marked as untrusted data.
 
-**A file with an event.** A program can send a test report, a log or a picture (text, code, PNG, JPEG, WebP, GIF, PDF, 10 MB). The session gets one line with the name of the file, and your instruction decides what happens with it, for example: "Read the report, and tell me the first test that failed." The file goes to the folder of received files, where nothing opens or runs, and its content is data. With an `hmac-sha256` URL, sign the file in the same way and put its name at the end:
+**A file with an event.** A program can send a test report, a log or a picture (text, code, PNG, JPEG, WebP, GIF, PDF, 10 MB). The session gets one line with the name of the file, and your instruction decides what happens with it, for example: "Read the report, and tell me the first test that failed." The file goes to the folder of received files, where nothing opens or runs, and its content is data. It arrives byte for byte: peerlink changes nothing in it. With `peerlink hook send --file <path>` (also in the GitHub Actions step) the file is sealed with its name, and your helper checks the sender's SHA-256 before it saves the file. With curl, sign the file in the same way as a body and put its name at the end:
 
 ```bash
 FILE=report.md; TS=$(date +%s)
@@ -192,42 +221,36 @@ SIG=$( (printf '%s.' "$TS"; cat "$FILE") | openssl dgst -sha256 -hmac "$SECRET" 
 curl -sS --data-binary "@$FILE" "$URL?file=$FILE" -H "X-Timestamp: $TS" -H "X-Signature: $SIG"
 ```
 
-With a `github-actions` URL, this step sends a report. GitHub's token names the hash of the file, so nobody can put another file beside it:
-
-```yaml
-permissions:
-  id-token: write
-  contents: read
-
-steps:
-  # ... your tests write report.xml, then:
-  - name: Send the report to my coding session
-    if: always()
-    env:
-      URL: https://relay.peerlink-cli.com/h/<secret>
-      FILE: report.xml
-      STATUS: ${{ job.status }}
-    run: |
-      SUM=$(sha256sum "$FILE" | cut -d' ' -f1)
-      TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$URL?sha256=$SUM" | jq -r .value)
-      curl -sS --fail-with-body "$URL" -H "Authorization: Bearer $TOKEN" \
-        --form-string "status=$STATUS" -F "file=@$FILE"
-```
-
 A program can also send a form (`multipart/form-data`) with one file and short text fields; then the signature covers the whole form. GitHub, Stripe, GitLab, Slack and Linear webhooks send events only, no files.
+
+### When the session is closed
+
+The peerlink server keeps no event. An event goes to the session when that session is open in this moment. When it is closed, the event is not saved anywhere, and the service gets an answer. peerlink chooses that answer for each service, so that the service does not turn your webhook off. The facts are from each service's own page (read on 2026-12-18):
+
+| Service | What the service does by itself (its own page) | What it hears for a closed session | What it means for you |
+| --- | --- | --- | --- |
+| GitHub | It does not send a failed event again. A person can send it again for 3 days. Its pages name no rule that turns a failing webhook off. ([failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries), [redelivering](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)) | `503` | The event shows as failed in the webhook's "Recent deliveries". Open the session, then press **Redeliver** there. |
+| GitHub Actions (peerlink's step) | It is peerlink's own sender. | `503` | The step tries for 5 minutes (`--wait 300`). Then the log of the run says `Not sent`, and the job stays green. |
+| Your own script | It is your sender. | `503`, with `Retry-After: 300` | `peerlink hook send` says `Not sent` and ends with code 1. Send again when the session is open. |
+| Stripe | It tries again for up to 3 days (live mode; in a sandbox 3 times in a few hours). An endpoint that answers with errors "for several days" is turned off. A person can press **Resend** for 15 days. ([webhooks](https://docs.stripe.com/webhooks#automatic-retries), [support page](https://support.stripe.com/questions/why-is-stripe-trying-to-reach-my-webhook-endpoints)) | `503` in the first 24 hours that the session is closed, then `200` with `"accepted": false` | Open the session in 24 hours: Stripe's next try brings the event. After that the events are lost, and the endpoint stays on. |
+| GitLab | Its page names no second try by itself. 4 failures in a row turn a webhook off for a time, 40 until a person turns it on. A person can select **Resend Request** for 2 days. ([webhooks](https://docs.gitlab.com/user/project/integrations/webhooks/)) | `200` with `"accepted": false` | The event is lost. Open the session, then select **Resend Request** at GitLab. |
+| Slack | It tries 3 more times: at once, after 1 minute, after 5 minutes. Failures count for turning event subscriptions off (above 95% in 60 minutes, for apps with 1,000 events an hour or more). ([Events API](https://docs.slack.dev/apis/events-api/)) | `503` in the first 2 minutes, then `200` with `"accepted": false` | The event is lost, except after a short break. |
+| Linear | It tries 3 more times: after 1 minute, 1 hour and 6 hours. A URL that stays unresponsive "might be disabled". ([webhooks](https://linear.app/developers/webhooks)) | `503` in the first 2 minutes, then `200` with `"accepted": false` | The event is lost, except after a short break. |
+
+Each answer has a `message` that says the same in one sentence, for the service's own list of deliveries. If the session is open and its helper does not answer in 5 seconds, the service hears `503` (GitLab: `200` with `"accepted": false`), and it is not known if the session has the event; the same event again arrives one time.
 
 Good to know:
 
 - Claude Code in VS Code cannot be woken: there the events show at your next prompt.
-- One webhook wakes its session at most 20 times an hour and 100 times a day. More events are kept, and peerlink tells you once.
-- If the session is closed, its events wait at the server (at most 7 days) and arrive when you open it. A file waits 24 hours only: the answer to the sender says so.
-- An event that came before is never delivered twice. So "Redeliver" in GitHub answers `"duplicate": true` and does not wake the session again.
-- If an event is refused because its signature is wrong, peerlink tells you in the session once (at most once a day for each webhook) and says what to correct.
+- One webhook wakes its session at most 20 times an hour and 100 times a day. More events are kept on your computer, and peerlink tells you once.
+- An event that came before is not delivered twice: the helper remembers the newest 5,000 events, in memory. So "Redeliver" in GitHub for an event that arrived answers `"duplicate": true` and does not wake the session again. After you close and open the session, the helper starts with an empty list.
+- An event with a wrong signature is dropped, and the agent never sees it. After 5 in one day, `peerlink status` and `peerlink webhook` say one line with the cause and what to correct.
 - A webhook keeps its name. In a session, type `peerlink webhook list` to see your webhooks, `peerlink webhook rotate deploy` for a new URL (the old one works for 24 more hours), and `peerlink webhook off deploy` to stop it. Your own words work too.
 - A webhook wakes the session where you made it. To make it for another session, type it there.
+- The URL and the signing secret of a webhook are only on the computer where you made it. The server cannot show them again.
 - A new signing secret at the service: type `peerlink webhook off <name>`, then ask for the webhook again with the new secret. The URL changes too.
-- More than 60 events a minute for 10 minutes turns a webhook off, and peerlink tells you. Make it again with the same name.
+- More than 60 events a minute for 10 minutes turns a webhook off, and peerlink tells you. Make it again with the same name. Events with a wrong signature never turn a webhook off.
+- New keys (`rotate_keys`): a sender that seals for your old public key works for 7 more days. Then give it the new key: start the webhook again.
 
 ## Commands
 

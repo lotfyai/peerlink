@@ -371,6 +371,11 @@ async function main(): Promise<void> {
       const { anywhereHookMain } = await import("./anywhere.ts");
       return anywhereHookMain(rest);
     }
+    case "hook": {
+      // "peerlink hook send": one sealed event for a webhook, from a script or a step of GitHub Actions. It needs no account.
+      process.exitCode = await (await import("./hook-send.ts")).hookSendMain(rest);
+      return;
+    }
     case "uninstall":
       return runUninstall(rest);
     case "opencode": {
