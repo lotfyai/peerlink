@@ -525,7 +525,7 @@ describe("three people, one shared session", () => {
     // A row of that list by its number (the agent says "type peerlink 2"): no row of it is given by a number, the agent
     // made the list (SEL-007). The answer names the words of each row.
     await stop(shop);
-    expect(await types(shop, "2")).toBe("Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n    peerlink share sara ask first\n    peerlink share sara always allow\n    peerlink share sara it's me");
+    expect(await types(shop, "2")).toBe("Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n    peerlink share sara ask first\n    peerlink share sara always allow\n    peerlink share sara it's me\n    peerlink not now share");
     expect(await types(shop, "1")).toMatch(/^Your agent made the newest list/);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // The owner's own sentence: the share happens, as "Ask first". A strong row needs its words in the sentence.

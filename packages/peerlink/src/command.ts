@@ -39,7 +39,7 @@ import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts"
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
-import { NUMBER, fromNumber, recipients } from "./pick.ts";
+import { NUMBER, fromNumber, notNowAnswer, recipients } from "./pick.ts";
 import { hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
@@ -926,7 +926,7 @@ function notNow(what: string): Record<string, unknown> {
   const save = /^save\s+(.+)$/i.exec(what);
   if (save) return { say: answer("Nothing was saved", { notes: ["The file waits in your received files."], next: step("save it later", `peerlink save ${save[1]}`) }) };
   if (/^inbox$/i.test(what)) return { say: answer("Nothing was changed", { notes: ["The request still waits for your answer."], next: step("answer it later", "peerlink inbox") }) };
-  return { say: answer("Nothing was done", { notes: ["You chose to change nothing."] }) };
+  return { say: notNowAnswer([]) };
 }
 
 /** An old word that folded into another one: its answer, and one last line with the new name. */

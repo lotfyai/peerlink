@@ -248,9 +248,13 @@ describe("contacts vs session access", () => {
     // It never entered a session.
     for (const p of [payments, frontend, private_]) expect(p.events.filter((e) => /asks to reach|access/i.test(e.content))).toEqual([]);
     const req = await cmd(frontend, "requests");
+    // (ux-rows SEL-009, SEL-018: a request is one list, and its rows are the answers: the rows of a share, No and Not now.)
     expect(req.data.choose.options.map((o: { label: string; then: string }) => [o.label, o.then])).toEqual([
-      ["Allow", "allow omar"],
-      ["Deny", "deny omar"],
+      ["Ask first: you see each message and say yes or no.", "share omar ask first"],
+      ["Always allow: Omar may give work. Done at once, commands too.", "share omar always allow"],
+      ["It's me: this is my own account. Runs as my prompt.", "share omar it's me"],
+      ["No: do not share", "deny omar"],
+      ["Not now", "not now inbox"],
     ]);
     const allow = await cmd(frontend, "allow omar always allow");
     expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  Its answers can hold what it saw in this conversation.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");
@@ -266,7 +270,7 @@ describe("contacts vs session access", () => {
     await until(() => statusOf(omarApp), (s) => /You asked: +Sara: denied/.test(s));
     // "share" answers an open request too (this one is silent: it came soon after a deny).
     await cmd(omarApp, "ask sara");
-    await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("allow omar"));
+    await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("share omar ask first"));
     expect((await cmd(payments, "share with omar always allow")).data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  Its answers can hold what it saw in this conversation.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");
     expect(await bar(sara)).not.toContain("asks");
     await until(() => statusOf(omarApp), (s) => /You can write to: .*sara\/payments/.test(s));

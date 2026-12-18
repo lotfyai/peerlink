@@ -87,7 +87,7 @@ describe("hook and helper", () => {
   });
 
   it("both agents give the prompt hook more time than peerlink takes", () => {
-    const own = Number(/request\(helper, \{ \.\.\.req, [^}]*\}, (\d+)/.exec(readFileSync(path.join(hooksDir, "signal.mjs"), "utf8"))![1]);
+    const own = Number(/request\(helper, \{ \.\.\.req, [^}]*\}, (?:\(process\.env\.VITEST[^|]*\|\| )?(\d+)/.exec(readFileSync(path.join(hooksDir, "signal.mjs"), "utf8"))![1]);
     // (The timeout of the prompt filter in Codex's hooks.json; waking a helper takes up to 4 s of it.)
     const s = Number(/const HOOK_TIMEOUT_S = (\d+)/.exec(readFileSync(new URL("../src/anywhere.ts", import.meta.url), "utf8"))![1]);
     expect(s * 1000).toBeGreaterThan(own + 4000);

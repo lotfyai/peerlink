@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { findPictures, hasPicture, type FoundPicture } from "./pictures.ts";
-import { NUMBER, OPEN_QUESTION, closePicks, fromNumber, savePicks, withNumbers } from "./pick.ts";
+import { NUMBER, OPEN_QUESTION, closePicks, fromNumber, notNowAnswer, personListOpen, savePicks, withNumbers } from "./pick.ts";
 import { addQuestion, withAnswers } from "./yesno.ts";
 import { envNumber, testNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
@@ -429,8 +429,11 @@ export class SessionApp extends PeerApp {
       this.asks.hide();
       return this.asks.screen(name, false, 0, "type: peerlink inbox")?.say ?? null;
     }
-    // (Its rows for the list of Claude Code's module, yesno.ts; with the module here, the hint of that list.)
-    return terminal ? sc.say : ((await withAnswers(this, {}, sc.say, false, this.agentNow === "claude-code" && this.rootHere() !== "peerlink")) ?? sc.say);
+    // (Its rows for the list of Claude Code's module, yesno.ts; with the module here, the hint of that list. At its arrival,
+    // when the person did not ask for it, the screen leaves a list of rows that the person has open: their number is for
+    // that list, and the message keeps its own words (slash-commands "a number, a yes and a message that waits never meet").)
+    if (terminal || (!whole && (await personListOpen(this.session)))) return sc.say;
+    return (await withAnswers(this, {}, sc.say, false, this.agentNow === "claude-code" && this.rootHere() !== "peerlink")) ?? sc.say;
   }
 
   /**
@@ -2490,7 +2493,11 @@ export class SessionApp extends PeerApp {
     await this.processKnown;
     if (this.printMode) return { handled: false };
     // "Not now", the last row of a question that would send (whichSession): nothing is done, in every state of the turn.
-    if (opts.prefixed && NUMBER.test(a) && (await fromNumber(this, a).catch(() => null)) === NOT_NOW) return { handled: true, say: answer(failed("Not sent"), { notes: ['You chose "Not now".'] }) };
+    // (The answer fits the list: "Not sent" for a list that sends, "Nothing was done" for every other one: pick.ts.)
+    if (opts.prefixed && NUMBER.test(a)) {
+      const rows = (await loadState()).picks?.[this.session]?.then ?? [];
+      if ((await fromNumber(this, a).catch(() => null)) === NOT_NOW) return { handled: true, say: notNowAnswer(rows) };
+    }
     // A turn runs (every state that is not idle, also while the agent waits for a permission). Its state is never
     // replaced and never cleared by a typed line: another person's text may be in it, and its guard must stay.
     //  - A line that takes access away runs at once (below), and touches no state of the turn.

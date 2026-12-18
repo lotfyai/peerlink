@@ -78,7 +78,8 @@ describe("a notice for a person who is closed arrives when both are online", () 
     expect(ask.data.say).toContain("is asked for access");
     // Sara opens a session the next time: the request is there, and it never entered the session.
     payments = await open(sara, "payments", no);
-    const req = await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("allow ali"));
+    // (The request's rows are the answers: ux-rows SEL-009, SEL-018.)
+    const req = await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("share ali ask first"));
     expect(req).toContain("deny ali");
     expect(payments.events.filter((e) => /access/i.test(e.content))).toEqual([]);
     // Her answer goes the same way while Ali is closed: he reads it when both are online.

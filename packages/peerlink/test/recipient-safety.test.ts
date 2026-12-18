@@ -102,8 +102,8 @@ describe("no guessing", () => {
     await sara.p.waitEvent((e) => e.content === "typed to sara");
     await quiet(400);
     expect(sarah.p.events.filter((e) => e.content.includes("typed to"))).toHaveLength(0);
-    // A name that only looks like one: nothing is sent, and the sentence names the contacts.
-    expect((await typed("message sarra: hi")).say).toMatch(/Nothing was done/);
+    // A name that only looks like one: nothing is sent; the contacts that it could mean are rows (ux-rows SEL-020).
+    expect((await typed("message sarra: hi")).say).toMatch(/^"sarra" could mean more than one contact\. Which one\?/);
     // (A word before the colon that names nobody: nothing goes out on a guess. The rows, and the fact.)
     const z = String((await typed("message zainab: hi")).say);
     expect(z).toBe('✗ Not sent\n\n  No contact is named "zainab".\n  To connect with a person: peerlink invite');

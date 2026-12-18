@@ -355,6 +355,14 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     }
     await until(() => ali.call("command", { args: "status" }).then((r) => String(r.data.say)), (x) => /You can write to: +nogli\/session, nogli\/session-codex, nogli\/nogli\n/.test(x));
     await s.session!.close();
+    // "Not now" first, while none of item 7's rules gives a session (no last target, nobody wrote, several open): nothing
+    // goes. (After a choice this conversation has a last target, and peerlink sends there by itself: ux-owner item 7.)
+    await ownTurn();
+    expect(await typed("/peer message nogli: not this one")).toMatch(/^Which of nogli's sessions should get it\?/);
+    expect(await typed("/peer 4")).toBe('✗ Not sent\n\n  You chose "Not now".');
+    await stop();
+    await new Promise((r) => setTimeout(r, 600));
+    for (const p of [s["session-codex"]!, s.nogli!]) expect(p.events.some((e) => e.content === "not this one")).toBe(false);
     await ownTurn();
     const q = await typed("/peer message nogli: which one gets this?");
     const lines = q.split("\n");
@@ -367,13 +375,6 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     expect(await typed(`/peer ${pick}`)).toBe("✓ Kept: it goes to nogli/session-codex when this turn ends\n\n  Nothing more to do.");
     await stop();
     await s["session-codex"]!.waitEvent((e) => e.content === "which one gets this?", 15_000);
-    // "Not now": nothing goes.
-    await ownTurn();
-    expect(await typed("/peer message nogli: not this one")).toMatch(/^Which of nogli's sessions should get it\?/);
-    expect(await typed("/peer 4")).toBe('✗ Not sent\n\n  You chose "Not now".');
-    await stop();
-    await new Promise((r) => setTimeout(r, 600));
-    for (const p of [s["session-codex"]!, s.nogli!]) expect(p.events.some((e) => e.content === "not this one")).toBe(false);
   }, 120_000);
 });
 

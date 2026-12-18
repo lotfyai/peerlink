@@ -40,7 +40,8 @@ async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 15_000
   }
 }
 /** The lines of a list: "    1  sara" and so on. */
-const rows = (screen: string): string[] => screen.split("\n").filter((l) => /^ +\d{1,2} {2}/.test(l)).map((l) => l.replace(/^ +\d+ {2}/, ""));
+// (A row of an open session ends with "● open" (ux-busy's session choice): the row's name is the part before it.)
+const rows = (screen: string): string[] => screen.split("\n").filter((l) => /^ +\d{1,2} {2}/.test(l)).map((l) => l.replace(/^ +\d+ {2}/, "").replace(/ {2,}● open$/, ""));
 const NONE = "Nothing was done\n\n  You chose to change nothing.";
 const HINT = /\n\n {2}(?:Type the number: (?:peerlink|\/peer) 1|[^\n]*\b(?:arrow|list)\b[^\n]*)$/;
 
@@ -134,10 +135,10 @@ describe("SEL-020: words that can mean more than one contact", () => {
     const code = (n: string) => contacts.find((c) => c.name === n)!.code;
     const screen = await typed(anna, "/peer message sar: hello there");
     expect(screen.replace(HINT, "")).toBe(`"sar" could mean more than one contact. Which one?\n\n    1  sara   ${code("sara")}, shares web, api\n    2  sarah   ${code("sarah")}\n    3  None of them`.replace("shares web, api", rows(screen)[0]!.includes("api, web") ? "shares api, web" : "shares web, api"));
-    // sara has two sessions: the next list has the same text in each row.
+    // sara has two sessions, and this conversation wrote to one of them before (SEL-024 above): peerlink sends there by
+    // itself (ux-owner item 7). The row ran the same line: the text is not typed again.
     const which = await typed(anna, "/peer 1");
-    expect(rows(which).sort()).toEqual(["sara/api", "sara/web"]);
-    expect(await typed(anna, "/peer 2")).toMatch(/^✓ /);
+    expect(which).toMatch(/^✓ Sent to sara\/(?:api|web)/);
     // The last row does nothing.
     await typed(anna, "/peer block sar");
     expect(await typed(anna, "/peer 3")).toBe(NONE);

@@ -44,6 +44,12 @@ export async function savePicks(session: string, rows: string[], _byAgent = true
 /** A short id for each list: a number is an answer only to the list that it was shown with. */
 const listId = (): string => randomBytes(6).toString("base64url");
 
+/** A list of rows that the person has open in this session now (not the agent's, not a yes/no question's words). */
+export async function personListOpen(session: string): Promise<boolean> {
+  const p = (await loadState()).picks?.[session];
+  return Boolean(p && !p.agent && !p.words && Date.now() - p.at < OPEN_MS);
+}
+
 /**
  * An answer of the person's own line that is no list (a result, a question with yes or no, a refusal): the list of this
  * session closes. One open question at a time: a number never answers an older list under a newer question.
@@ -147,6 +153,16 @@ const oneLine = (t: string): string => {
 };
 
 export const NUMBER = /^(\d{1,2})\s*(?::\s*([\s\S]*))?$/;
+
+/**
+ * The answer to the row "Not now" of a list, one function for every way in: a list whose rows send something says "Not
+ * sent" (ux-busy, whichSession); every other list (block, remove, a choice of who) says that nothing was done (ux-rows).
+ */
+export function notNowAnswer(rows: readonly string[]): string {
+  return rows.some((r) => /^(?:message|msg|tell|reply|send|file|files)\b/i.test(r.trim()))
+    ? answer(failed("Not sent"), { notes: ['You chose "Not now".'] })
+    : answer("Nothing was done", { notes: ["You chose to change nothing."] });
+}
 
 /** The words that show a list again, from its first row ("message sara/payments:" is "message"). */
 function showOf(row: string): string {

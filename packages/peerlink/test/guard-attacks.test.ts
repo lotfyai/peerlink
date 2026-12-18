@@ -464,7 +464,7 @@ describe("peerlink's plugin files", () => {
     const hooks = JSON.parse(readFileSync(path.join(HOOKS, "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ timeout: number }> }>> };
     const signal = readFileSync(path.join(HOOKS, "signal.mjs"), "utf8");
     const guard = readFileSync(path.join(HOOKS, "guard.mjs"), "utf8");
-    const waits = Number(/request\(helper, \{ \.\.\.req, [^}]*\}, (\d+), "timeout"\)/.exec(signal)![1]);
+    const waits = Number(/request\(helper, \{ \.\.\.req, [^}]*\}, (?:\(process\.env\.VITEST[^|]*\|\| )?(\d+), "timeout"\)/.exec(signal)![1]);
     expect(hooks.hooks.UserPromptSubmit![0]!.hooks[0]!.timeout * 1000).toBeGreaterThan(waits + 2000);
     const limit = Number(/CLAUDE_GUARD_LIMIT_MS = (\d+)/.exec(guard)![1]);
     expect(hooks.hooks.PreToolUse![0]!.hooks[0]!.timeout * 1000).toBeGreaterThan(limit);

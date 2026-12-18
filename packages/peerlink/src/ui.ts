@@ -67,7 +67,9 @@ export function wrap(s: string, max = 76): string[] {
   let cur = "";
   // A command is never cut after its first word: "peerlink" and the word after it stay on one line, so the person reads
   // it whole, and a terminal shows it with the short name "peer" where setup made one (root.mjs sees "peerlink <word>").
-  for (const w of s.replace(/\bpeerlink (?=\S)/g, "peerlink\u0001").split(/\s+/).filter(Boolean)) {
+  // (Only the word peerlink of a command: at the start or after a space, and a command word after it. The end of a path,
+  // ".../bin/peerlink (an npm install)", wraps as words do.)
+  for (const w of s.replace(/(?<=^|\s)peerlink (?=[a-z])/g, "peerlink\u0001").split(/\s+/).filter(Boolean)) {
     if (cur && cur.length + 1 + w.length > width) {
       lines.push(cur);
       cur = w;
