@@ -435,7 +435,9 @@ let waitingId = "";
 
 describe("three people, one shared session", () => {
   beforeAll(async () => {
-    relay = await startRelay();
+    // (These tests send more than 30 messages and notices a minute from one person, more than a person does: the relay's
+    // limit for that is raised here. Each line that changes access runs again, also within 30 seconds, and tells.)
+    relay = await startRelay({ limits: { peerPerMinute: 120 } });
     omar = await person("omar", "Omar");
     sara = await person("sara", "Sara");
     eve = await person("eve", "Eve");
@@ -668,7 +670,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-003, 013, 040, 044, 046, 047, 052: Always allow: everything from that sender is done at once, also what their agent writes; the hard rule holds", async () => {
     shop.events.length = 0;
     const before = Date.now();
-    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Your agent does at once what comes from Sara. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare sara");
+    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Your agent does at once what comes from Sara. Commands too.\n  Its answers can hold what it saw in this conversation.\n  It holds until this session ends.\n  To stop it: peerlink unshare sara");
     const ep = await endpoint(omar, "shop");
     expect(ep.rows![sara.code]).toMatchObject({ row: "always" });
     expect(ep.rows![sara.code]!.since).toBeGreaterThanOrEqual(before);

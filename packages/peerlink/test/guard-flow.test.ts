@@ -187,6 +187,8 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     const home = homes[0]!;
     const s = await alice.reply(started.get(alice), "one more thing");
     expect(s.data.status, s.text).toBe("delivered");
+    // (The person's own turn ends first: a text from outside never joins it, design section 20.)
+    stop(home, "");
     await me.waitEvent((e) => e.meta.kind === "peer" && e.content === "one more thing");
     // No UserPromptSubmit ran: the helper wrote the guard file itself when it pushed the message, so
     // the guard's first (shell) step already finds it.

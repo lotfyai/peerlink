@@ -2962,8 +2962,11 @@ export class PeerApp {
         if (c.verified === "unverified")
           throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} was added by a code, so nobody checked their keys.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect with a link", `peerlink invite ${shortName(c)}`) }));
       }
+    // (The same line again changes nothing for a person who has it already: they get no second notice.)
+    const same = new Set<string>();
     const ep = await updateEndpoint(endpointId, (e) => {
       for (const c of contacts) {
+        if (e.shares.includes(c.code) && (row === "ask" ? !e.rows?.[c.code] : e.rows?.[c.code]?.row === row && e.rows[c.code]!.by === process.pid && e.rows[c.code]!.key === keyMark(c))) same.add(c.code);
         if (!e.shares.includes(c.code)) e.shares.push(c.code);
         delete e.unshared?.[c.code];
         if (row !== "ask") e.rows = { ...e.rows, [c.code]: { row, since: Date.now(), key: keyMark(c), by: process.pid } };
@@ -2973,7 +2976,7 @@ export class PeerApp {
     if (!ep) throw this.notASession(`peerlink share with ${contacts[0] ? shortName(contacts[0]) : "<name>"}`);
     this.noticeWaits = false;
     await this.sayShares([ep.id]);
-    await Promise.all(contacts.map((c) => this.tellContact(c, "share", { endpoint: ep.id, name: ep.name, ...(row !== "ask" ? { access: row } : {}) })));
+    await Promise.all(contacts.filter((c) => !same.has(c.code)).map((c) => this.tellContact(c, "share", { endpoint: ep.id, name: ep.name, ...(row !== "ask" ? { access: row } : {}) })));
     return contacts.map((c) => c.name);
   }
 
@@ -3010,7 +3013,8 @@ export class PeerApp {
     if (!ep) throw this.notASession(`peerlink unshare ${shortName(c)}`);
     this.noticeWaits = false;
     await this.sayShares([ep.id]);
-    if (!c.blocked) await this.tellContact(c, "unshare", { endpoint: ep.id });
+    // (The same line again: they were told already, and nothing changed.)
+    if (!c.blocked && had) await this.tellContact(c, "unshare", { endpoint: ep.id });
     return had;
   }
 

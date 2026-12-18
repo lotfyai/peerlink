@@ -25,7 +25,8 @@ async function personNotices(helper) {
   if (!helper) return [];
   const r = await request(helper, { event: "TakeNotices" }, 1000);
   const list = r && typeof r === "object" && Array.isArray(r.notices) ? r.notices : [];
-  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 600)}`));
+  // (Claude Code: up to 4000 signs, so a line that the person typed and that did not go out comes back whole: session-app.ts unsent.)
+  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 4000)}`));
 }
 
 /** The RunCommand request: big text (a paste) goes in a private file in the run folder, not in the socket line. */

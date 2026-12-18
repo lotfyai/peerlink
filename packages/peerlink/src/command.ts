@@ -728,8 +728,9 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
 export function sharedSay(names: string[], row: StrongRow | "ask", one: string, more: string | null = null): string {
   const who = and(names);
   const stop = step("stop it", `peerlink unshare ${one}`);
+  // (Its answers go to that person from this conversation: the person knows it before they choose it. Design section 20.)
   if (row === "always")
-    return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: [`Your agent does at once what comes from ${who}. Commands too.`, more ?? "It holds until this session ends."], next: stop });
+    return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: [`Your agent does at once what comes from ${who}. Commands too.`, `Its answers can hold what it saw in this conversation.`, more ?? "It holds until this session ends."], next: stop });
   if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent takes what comes from ${who} as written by you. Commands too.`, more ?? "It holds until this session ends."], next: stop });
   return answer(done(`${who} can write to this session`), { notes: ["Ask first: each message waits for your yes.", more], next: stop });
 }

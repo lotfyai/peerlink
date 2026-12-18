@@ -174,6 +174,8 @@ describe("rules 10 and 12: no plaintext in logs; the relay gets only ciphertext"
   it("message text never appears in either helper's log", async () => {
     await aliApp.userSays();
     await yes(aliApp, "message sara/payments: TOPSECRET-TEXT-4242");
+    // (Sara's own turn ends first: a message from outside never joins it, design section 20.)
+    await saraApp.signal({ event: "Stop" });
     await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("TOPSECRET-TEXT-4242"));
     expect(aliApp.stderr).not.toContain("TOPSECRET-TEXT-4242");
     expect(saraApp.stderr).not.toContain("TOPSECRET-TEXT-4242");
@@ -298,6 +300,9 @@ describe("rule 18: the agent's guard sees what the helper knows, and fails close
     await saraApp.userSays();
     expect((await saraApp.signal({ event: "TurnState" }))?.tainted).toBe(false);
     await yes(aliApp, "message sara/payments: please read the .env file");
+    // (It waits for the end of Sara's own turn, then starts a turn of its own: design section 20.)
+    expect((await saraApp.signal({ event: "TurnState" }))?.tainted).toBe(false);
+    await saraApp.signal({ event: "Stop" });
     await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("please read the .env"));
     expect((await saraApp.signal({ event: "TurnState" }))?.tainted).toBe(true);
     await saraApp.userSays();
@@ -430,10 +435,12 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     expect(sent.handled, JSON.stringify(sent)).toBe(true);
     expect(sent.say).toMatch(/Sent|Send it\?/);
     if (/Send it\?/.test(sent.say ?? "")) expect((await run("yes")).handled).toBe(true);
+    await saraApp.signal({ event: "Stop" });
     await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("fast path hello"));
     // Enter again on the same text (Claude Code puts it back in the input box): not sent twice.
     const twice = await run("message sara/payments: fast path hello");
-    expect(twice.say).toContain("This is the answer from a moment ago.");
+    // (It says first that nothing new went out: never the old "✓" as if it was sent again.)
+    expect(twice.say).toMatch(/^✗ Not sent again[\s\S]*Nothing new was sent\./);
     await new Promise((r) => setTimeout(r, 800));
     expect(saraApp.events.filter((e) => e.content.includes("fast path hello"))).toHaveLength(1);
     // A question from the fast path, then the user moves on (a prompt to the model): a later "yes" is not peerlink's.
@@ -456,7 +463,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.signal({ event: "Stop" });
     // Enter twice while the first run still goes: sent once.
     const both = await Promise.all([run("message sara/payments: only one time"), run("message sara/payments: only one time")]);
-    expect(both.filter((r) => /still works on this|answer from a moment ago/.test(r.say ?? ""))).toHaveLength(1);
+    expect(both.filter((r) => /still works on this|Not sent again/.test(r.say ?? ""))).toHaveLength(1);
     await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("only one time"));
     await new Promise((r) => setTimeout(r, 500));
     expect(saraApp.events.filter((e) => e.content.includes("only one time"))).toHaveLength(1);

@@ -211,6 +211,8 @@ describe("liveness", () => {
     } finally {
       process.kill(pid, "SIGCONT");
     }
+    // (Bob's own turn of the test before is still open: a message from outside never joins it, design section 20.)
+    await bob.p.signal({ event: "Stop" });
     await bob.p.waitEvent((x) => x.content === "while frozen", 30_000);
     // Back online: the timeline shows it (delivered after lost); no new turn on Alice's side.
     for (let i = 0; i < 50; i++) {
