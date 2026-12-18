@@ -4,8 +4,7 @@ This page is the whole truth about the public peerlink server (`relay.peerlink-c
 chat Worker (`chat.peerlink-cli.com`, code in `packages/chat`). It is made from the code and the settings files in this
 repository, table by table. Where the server sees something, the page says so.
 
-**It describes the code of this branch: version 0.3.0-rc.17 plus the first parts of the change "nothing stored on the
-server".** Each part of that change turns one "stores" line below into "nothing", and this page changes with it. Done so
+**It describes version 0.3.0-rc.19: every part of the change "nothing stored on the server" is in.** Done so
 far: a message between two sessions, what a closed session's helper keeps (nothing), a contact request, a file between two sessions, everything of a chat app (its questions, its answers, its files), a share or an unshare, a receipt or a notice between two helpers (the small mark), an invite and its accept, webhooks, and an org join. A test plays a day and then reads every table of
 every object, the bucket and the KV store (`packages/relay/test/day-storage.test.ts`). It holds the list of what may stay,
 column by column, and the list of what is still stored today with the step that removes each entry; anything else fails
