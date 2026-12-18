@@ -72,6 +72,8 @@ const SENT = /^(?:delivered|queued|waiting_connection|request_sent|already_sent|
 const UNSENT_SHOWN = 3000;
 /** A line that sends something (a message, a reply, a task, a file): Enter again on it must not send it twice. */
 const SENDS = /^(?:(?:message|tell|task)\s+\S|reply\b[\s\S]*?\S|send\s+\S|file\s+\S)/i;
+/** The last row of a question that would send: nothing is done (whichSession). */
+const NOT_NOW = "not now";
 
 /** The words of a send, and for a file send each named file's content: the same line with a changed file is a new send. */
 function sendKey(words: string, dir = projectDir()): string {
@@ -2268,8 +2270,8 @@ export class SessionApp extends PeerApp {
     if (this.afterTurn.some((x) => x.typed === typed)) return { handled: true, say: `${head("Already kept")}${why}` };
     // What the same line would answer now when no turn ran (nobody shares a session with you, a name that is no contact):
     // it is said now. (A session can still close before the turn ends: the answer at the end says it.)
-    const cannot = to && !replyTo && /^(?:message|tell|send|file)\b/i.test(a) ? await this.cannotSendTo(to).catch(() => null) : null;
-    if (cannot) return { handled: true, say: `${cannot}\n\n  Your text is still in the input box.` };
+    const cannot = to && !replyTo && /^(?:message|tell|send|file)\b/i.test(a) ? await this.cannotSendTo(to, raw).catch(() => null) : null;
+    if (cannot) return { handled: true, say: OPEN_QUESTION.test(cannot) ? cannot : `${cannot}\n\n  Your text is still in the input box.` };
     // A text with no name goes to the one that the answer names.
     const m = noName && to ? /^(message|tell)\s+([\s\S]+)$/i.exec(unwrapPastes(raw.trim()).pastes ? "" : raw.trim().replace(/^peerlink\s+/i, "")) : null;
     const fixed = m ? `${(await this.lastWasReply()) ? "reply" : "message"} ${to}: ${m[2]}` : raw;
@@ -2290,7 +2292,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** "✗ Not sent ..." when a message to these words cannot go (as the same line answers when no turn runs), else null. */
-  private async cannotSendTo(to: string): Promise<string | null> {
+  private async cannotSendTo(to: string, line?: string): Promise<string | null> {
     const [who = "", where] = to.split("/", 2).map((x) => x.trim());
     const found = (await this.findContact(who)) as { exact: Array<{ contact_id: string }> };
     if (found.exact.length !== 1) {
@@ -2304,9 +2306,33 @@ export class SessionApp extends PeerApp {
     const t = await this.reachableTarget(c, where || null);
     if (!("result" in t)) return null;
     const r = t.result as { status?: string; say?: string; choose?: { options?: Array<{ label: string }> } };
-    // (A list cannot be answered when the turn has ended: the person names the session.)
-    if (r.status === "needs_session_choice") return answer(failed("Not sent"), { notes: [`${c.name} shares more than one session with you: ${(r.choose?.options ?? []).map((o) => o.label).join(", ")}.`, `Name one: peerlink message ${typedName(c)}/<session>: <text>`] });
+    if (r.status === "needs_session_choice") return line ? this.whichSession(c, line) : answer(failed("Not sent"), { notes: [`${c.name} shares more than one session with you: ${(r.choose?.options ?? []).map((o) => o.label).join(", ")}.`, `Name one: peerlink message ${typedName(c)}/<session>: <text>`] });
     return typeof r.say === "string" ? r.say : null;
+  }
+
+  /**
+   * A person shares more than one session, and the typed line names none: a question with a row for each session (the
+   * open ones first), and "Not now". The typed text stays in each row: the number alone sends it (in a turn: when the turn
+   * ends, as every kept line). SEL-017.
+   */
+  private async whichSession(c: Contact, line: string): Promise<string> {
+    const lower = typedName(c);
+    const sessions = ((await loadState()).reachable ?? []).filter((x) => isPerson(x, c.code)).map((x) => x.name);
+    const states = await this.sessionsStatus(c).catch(() => [] as Array<Record<string, unknown>>);
+    const open = new Set(states.filter((x) => /^(?:online|working)/.test(String(x.status))).map((x) => String(x.session).toLowerCase()));
+    const rows = [...sessions.filter((x) => open.has(x.toLowerCase())), ...sessions.filter((x) => !open.has(x.toLowerCase()))];
+    const wide = Math.max(...rows.map((x) => `${lower}/${x}`.length)) + 3;
+    // The typed line with the session named: "message nogli: hi" -> "message nogli/desk: hi".
+    const words = line.trim().replace(/^peerlink\s+/i, "");
+    const named = (where: string): string => {
+      const m = /^(message|tell|file)\s+[^:\n]{1,80}?\s*:\s*([\s\S]*)$/i.exec(words);
+      if (m) return `${m[1]!.toLowerCase()} ${lower}/${where}: ${m[2]}`;
+      const f = /^send\s+\S{1,40}\s+(the\s+files?\s+[\s\S]+)$/i.exec(words);
+      return f ? `send ${lower}/${where} ${f[1]}` : `message ${lower}/${where}: ${words.replace(/^(?:message|tell)\s+/i, "")}`;
+    };
+    const options = [...rows.map((x) => ({ label: open.has(x.toLowerCase()) ? `${`${lower}/${x}`.padEnd(wide)}● open` : `${lower}/${x}`, then: named(x) })), { label: "Not now", then: NOT_NOW }];
+    const head = `Which of ${lower}'s sessions should get it?\n\n  Your text is kept with this list: its number sends it.`;
+    return (await withNumbers(this, { choose: { options } }, head, false, null)).say;
   }
 
   /**
@@ -2431,6 +2457,8 @@ export class SessionApp extends PeerApp {
     // Never in a session without a screen (claude -p): nobody typed it; the model handles it. (Known a moment after the start.)
     await this.processKnown;
     if (this.printMode) return { handled: false };
+    // "Not now", the last row of a question that would send (whichSession): nothing is done, in every state of the turn.
+    if (opts.prefixed && NUMBER.test(a) && (await fromNumber(this, a).catch(() => null)) === NOT_NOW) return { handled: true, say: answer(failed("Not sent"), { notes: ['You chose "Not now".'] }) };
     // A turn runs (every state that is not idle, also while the agent waits for a permission). Its state is never
     // replaced and never cleared by a typed line: another person's text may be in it, and its guard must stay.
     //  - A line that takes access away runs at once (below), and touches no state of the turn.

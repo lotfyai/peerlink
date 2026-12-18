@@ -120,8 +120,9 @@ beforeAll(async () => {
   await ali.signal({ event: "Stop" });
 }, 180_000);
 
+const more: Peer[] = [];
 afterAll(async () => {
-  for (const p of [ali, nogli]) await p?.close().catch(() => {});
+  for (const p of [ali, nogli, ...more]) await p?.close().catch(() => {});
   await relay?.dispose();
   for (const h of homes) {
     await fs.rm(h, { recursive: true, force: true });
@@ -334,4 +335,40 @@ describe("a notice of another topic", () => {
       await fs.rm(home, { recursive: true, force: true });
     }
   });
+});
+
+describe("SEL-017: the person shares several sessions, and the line names none", () => {
+  it("the owner's three sessions: a question with a row for each (the open ones first), and Not now; the number sends the typed text", async () => {
+    // Nogli's sessions: nogli/session (closed by now), nogli/session-codex and nogli/nogli. ("desk" is not shared any more.)
+    expect(String((await nogli.call("command", { args: "unshare ali" })).data.say)).toMatch(/cannot write to this session any more/);
+    const s: Record<string, Peer> = {};
+    for (const name of ["session", "session-codex", "nogli"]) {
+      const dir = path.join(`${nogli.home}-projects`, name);
+      await fs.mkdir(dir, { recursive: true });
+      s[name] = await startPeer(nogli.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
+      more.push(s[name]!);
+      await shareBoth(ali, "nogli", s[name]!, "ali");
+    }
+    await until(() => ali.call("command", { args: "status" }).then((r) => String(r.data.say)), (x) => /You can write to: +nogli\/session, nogli\/session-codex, nogli\/nogli\n/.test(x));
+    await s.session!.close();
+    await ownTurn();
+    const q = await typed("/peer message nogli: which one gets this?");
+    const lines = q.split("\n");
+    expect(lines.slice(0, 3)).toEqual(["Which of nogli's sessions should get it?", "", "  Your text is kept with this list: its number sends it."]);
+    const rows = lines.filter((l) => /^ {4}\d  /.test(l)).map((l) => l.trim().replace(/ {2,}/g, " | "));
+    expect(rows.slice(0, 2).map((r) => r.replace(/^\d \| /, "")).sort()).toEqual(["nogli/nogli | ● open", "nogli/session-codex | ● open"]);
+    expect(rows.slice(2)).toEqual(["3 | nogli/session", "4 | Not now"]);
+    expect(lines.at(-1)).toMatch(/^ {2}Type the number: (?:\/peer|peerlink) 1$/);
+    const pick = rows.findIndex((r) => r.includes("nogli/session-codex")) + 1;
+    expect(await typed(`/peer ${pick}`)).toBe("✓ Kept: it goes to nogli/session-codex when this turn ends\n\n  Nothing more to do.");
+    await stop();
+    await s["session-codex"]!.waitEvent((e) => e.content === "which one gets this?", 15_000);
+    // "Not now": nothing goes.
+    await ownTurn();
+    expect(await typed("/peer message nogli: not this one")).toMatch(/^Which of nogli's sessions should get it\?/);
+    expect(await typed("/peer 4")).toBe('✗ Not sent\n\n  You chose "Not now".');
+    await stop();
+    await new Promise((r) => setTimeout(r, 600));
+    for (const p of [s["session-codex"]!, s.nogli!]) expect(p.events.some((e) => e.content === "not this one")).toBe(false);
+  }, 120_000);
 });
