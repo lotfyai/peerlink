@@ -264,6 +264,8 @@ async function toolRuns(input: Rec): Promise<void> {
 
 async function main(): Promise<void> {
   const event = process.argv[2] ?? "";
+  // Tests only (inside the test runner): a hook that is too slow, so that its own answer after 8 s comes first (AGY-014).
+  if (process.env.VITEST && process.env.PEERLINK_TEST_AGY_SLOW_MS) await new Promise((r) => setTimeout(r, Number(process.env.PEERLINK_TEST_AGY_SLOW_MS)));
   const input = (await readInput(3000)) ?? {};
   const agy = agyAbove();
   if (!agy) {
