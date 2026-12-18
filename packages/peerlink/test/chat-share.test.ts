@@ -631,7 +631,9 @@ describe("more than one chat app, and the end", () => {
   });
 
   it("stop with no name", async () => {
-    expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected\n\n  Type the line of the one to disconnect:\n    peerlink mcp stop claude chat\n    peerlink mcp stop chatgpt chat\n\n  Nothing was changed.");
+    // Rows to choose from (SEL-019); the first one changes nothing.
+    expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected. Disconnect which one?\n\n    1  None: keep them all\n    2  Disconnect claude chat\n    3  Disconnect chatgpt chat\n\n  Type the number: peerlink 1");
+    expect(await typed(shop, "1")).toBe("Nothing was done\n\n  You chose to change nothing.");
     expect(await connected()).toHaveLength(2);
   });
 
@@ -642,7 +644,9 @@ describe("more than one chat app, and the end", () => {
 
   it("stop one app", async () => {
     // From any session: the app is disconnected everywhere, and its address does not work any more.
-    expect(await typed(payments, "mcp stop chatgpt chat")).toBe("✓ chatgpt chat is disconnected\n\n  It reached shop. Its address does not work any more.\n  To connect a chat app again: peerlink mcp start");
+    // (Its row of the list "mcp stop": the same line.)
+    expect(await typed(payments, "mcp stop")).toMatch(/\n {4}3 {2}Disconnect chatgpt chat\n/);
+    expect(await typed(payments, "3")).toBe("✓ chatgpt chat is disconnected\n\n  It reached shop. Its address does not work any more.\n  To connect a chat app again: peerlink mcp start");
     expect((await connected()).map((a) => a.name)).toEqual(["claude chat"]);
     expect((await endpoint("shop")).chats).toHaveLength(1);
     const r = await askSession(gpt, "shop", "hello?");
