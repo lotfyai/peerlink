@@ -4,19 +4,18 @@
 // each session start). For Claude Code it does NOT install a plugin into Claude Code's settings: the
 // `peerlink` command starts `claude --plugin-dir <app>/claude-plugin --settings <app>/claude-settings.json`,
 // so only sessions started with `peerlink` load it. Other sessions get no helper, no hooks and no
-// connection. The same holds for the other agents: `peerlink opencode` loads
-// peerlink for that run only. (Antigravity CLI: antigravity-plugin.ts.) `uninstall` removes every file, the keychain item
-// and the identity at the server.
+// connection. OpenCode: setup puts peerlink's plugin in OpenCode's own plugins folder (connectOpenCode in setup.ts), and it
+// sleeps in each project folder until the person types a peerlink command there (opencode-plugin.ts). (Antigravity CLI:
+// antigravity-plugin.ts.) `uninstall` removes every file, the keychain item and the identity at the server.
 import { LAUNCHER_MARKER, processInfo, terminalRootChanged } from "../../../plugin/hooks/lib.mjs";
-import { spawn } from "node:child_process";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic } from "./fsutil.ts";
 import { USER_SHIM_JS, USER_SHIM_SH } from "./codex-sleeper.ts";
-import { programVersion, runProgram as run, startable, whichBin } from "./program.ts";
+import { programVersion, runProgram as run, whichBin } from "./program.ts";
 
 export { pidAlive, whichBin };
 
@@ -99,6 +98,10 @@ export interface InstallRecord {
   opencode_command?: string | null;
   /** peerlink 0.2.6 and older: a global OpenCode plugin (peerlink-cli), loaded in every OpenCode session. */
   opencode_plugin?: boolean;
+  /** peerlink's plugin folder in OpenCode's plugins folder (<OpenCode config>/plugins/peerlink), which setup wrote. */
+  opencode_dir?: string | null;
+  /** Folders that setup created for it (OpenCode's config folder, its plugins folder): uninstall removes them when empty. */
+  opencode_made?: string[];
   /** The Codex profile file that setup wrote. */
   codex_profile?: string | null;
   /** peerlink 0.3.0 test versions and older: the Gemini CLI extension that setup installed (removed now). */
@@ -480,8 +483,6 @@ export async function installApp(version: string): Promise<string> {
     const statusLine = { type: "command", command: win ? shimCommand("status-line.mjs") : `${sh(node)} ${sh(path.join(dst, "claude-plugin", "hooks", "status-line.mjs"))}`, padding: 0, refreshInterval: 5 };
     await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() }, statusLine }, null, 2)}\n`);
   }
-  // The settings of one `peerlink opencode` run (the launcher calls it).
-  await fs.writeFile(path.join(tmp, "agent-config.mjs"), AGENT_CONFIG_SCRIPT);
   // Swap by rename: the new copy takes its name in one step. (Deleting first left a moment, and with a slow
   // delete a long one, in which a running session found no files.)
   const old = `${dst}.old-${process.pid}`;
@@ -776,84 +777,25 @@ export async function checkLauncherSlot(file: string): Promise<void> {
   if (!isOwnLauncher(text)) throw new InstallError(`${file} already exists and is not peerlink's own launcher, so setup did not change it.`, fix());
 }
 
-/**
- * The settings of one `peerlink opencode` run: peerlink's plugin (this app copy) and the /peer command.
- * OpenCode reads them from OPENCODE_CONFIG_CONTENT. The plugin then adds the peerlink helper to that run.
- * The plugin is the app folder: OpenCode finds its parts through that folder's package.json (a copy of this
- * package's), "exports"["./server"] for the server part.
- * Not built yet: a command "peer" of the person's own (a file in OpenCode's commands folder, or in their config) is not
- * looked for. For this one run peerlink's "/peer" takes its place (OpenCode: "Later sources replace earlier commands with
- * the same name"); their own command is not changed and works again in a plain `opencode` session.
- */
-export function opencodeRunConfig(app: string): { plugins: string[]; commands: Record<string, { description: string; template: string }> } {
-  return { plugins: [app], commands: { peer: { description: OPENCODE_COMMAND_DESCRIPTION, template: OPENCODE_COMMAND_TEMPLATE } } };
-}
-
 export function launcherScript(app: string): string {
   const q = shq;
   const node = q(process.execPath);
   const home = process.env.PEERLINK_HOME ? `export PEERLINK_HOME=${q(process.env.PEERLINK_HOME)}\n` : "";
-  // OpenCode 2 runs one shared background server for all sessions, and that server does not take a
-  // client's OPENCODE_CONFIG* variables. --standalone starts a private server for this run only, and it
-  // reads OPENCODE_CONFIG_CONTENT; plugin lists from all config sources are combined, so the user's own
-  // plugins and settings stay. Sources: https://opencode.ai/docs/cli/ (--standalone, the shared server),
-  // https://opencode.ai/docs/plugins/ ("Plugin arrays from applicable config files are applied from lowest
-  // to highest precedence instead of replacing one another"), https://opencode.ai/v1/docs/config/
-  // (OPENCODE_CONFIG_CONTENT), OpenCode 2 source packages/core/src/config.ts (the "OPENCODE_CONFIG_CONTENT"
-  // source, loaded above the project config) and packages/core/src/config/plugin/source.ts (an absolute
-  // directory path is a plugin). A user value of OPENCODE_CONFIG_CONTENT is kept: agent-config.mjs adds
-  // peerlink to it.
-  const ocConfig = q(JSON.stringify(opencodeRunConfig(app)));
-  const opencode = `if [ -n "\${OPENCODE_CONFIG_CONTENT:-}" ]; then OPENCODE_CONFIG_CONTENT=$(${node} "$APP/agent-config.mjs" opencode ${ocConfig}) || exit 1; else OPENCODE_CONFIG_CONTENT=${ocConfig}; fi; export OPENCODE_CONFIG_CONTENT; exec ${q(whichBin(opencodeBin()))} --standalone "$@"`;
-  // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode, for now, here. (OpenCode has no
-  // wake (wake.ts CAN_WAKE, decision W-04): no run waits here, and the service is not told of its end.)
-  const start = {
-    opencode: `tty_or_stop "$@"; ${opencode}`,
-  };
   return `#!/bin/sh
 # ${LAUNCHER_MARKER}
 # peerlink: the peerlink command line (peerlink status, peerlink invite, peerlink doctor, ...).
-# Claude Code and Codex start as usual: the first peerlink command in a project turns peerlink on there.
-#   peerlink opencode  OpenCode (for now)
+# Claude Code, Codex, Antigravity CLI and OpenCode start as usual: the first peerlink command in a session turns peerlink on.
 ${home}
 APP=${q(app)}
 NODE=${node}
 # An update or a version switch can remove that Node.js.
 [ -x "$NODE" ] || { echo "peerlink: the Node.js that setup used is gone ($NODE). Run: npx -y peerlink-cli setup" >&2; exit 1; }
 [ -f "$APP/dist/cli.js" ] || { echo "peerlink: its files are gone ($APP). Run: npx -y peerlink-cli setup" >&2; exit 1; }
-# A coding session needs a terminal: another program (for example an agent's shell) gets a short answer.
-tty_or_stop() {
-  # Scripts may run the agent without a session screen: claude -p/--print, codex exec, opencode run.
-  for a in "$@"; do case "$a" in -p|--print|exec|e|run) return 0 ;; esac; done
-  if [ ! -t 0 ] || [ ! -t 1 ]; then
-    echo "peerlink starts a coding session, so it needs a terminal. In a session, ask in plain words (invite, message <name>: <text>). Terminal commands: peerlink help" >&2
-    exit 2
-  fi
-}
 case "$1" in
-  opencode) shift; ${start.opencode} ;;
   "") exec ${node} "$APP/dist/cli.js" help ;;
 esac
 exec ${node} "$APP/dist/cli.js" "$@"
 `;
-}
-
-/**
- * Windows: "peerlink opencode" (the launcher script does it on macOS and Linux, see launcherScript for the reason of the
- * setting). The exit code of OpenCode, or a sentence that says why it did not start.
- */
-export async function startOnWindows(args: string[], app = packageRoot()): Promise<number | string> {
-  const script = args.some((a) => /^(?:-p|--print|exec|e|run)$/.test(a));
-  if (!script && !(process.stdin.isTTY && process.stdout.isTTY)) return "peerlink starts a coding session, so it needs a terminal. Terminal commands: peerlink help";
-  const env = { ...process.env };
-  const own = JSON.stringify(opencodeRunConfig(app));
-  env.OPENCODE_CONFIG_CONTENT = env.OPENCODE_CONFIG_CONTENT ? (await run(process.execPath, [path.join(app, "agent-config.mjs"), "opencode", own])).stdout.trim() : own;
-  const s = startable(opencodeBin(), ["--standalone", ...args]);
-  return new Promise((resolve) => {
-    spawn(s.file, s.args, { stdio: "inherit", env })
-      .on("error", (e) => resolve(`OpenCode did not start (${e.message}).`))
-      .on("close", (code) => resolve(code ?? 1));
-  });
 }
 
 /**
@@ -1074,8 +1016,141 @@ export async function removeOldClaudePlugin(): Promise<boolean> {
 
 // ------------------------------------------------------------------ OpenCode
 
-/** OpenCode's global config folder ($XDG_CONFIG_HOME/opencode or ~/.config/opencode). */
-export const opencodeConfigDir = (): string => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "opencode");
+/**
+ * OpenCode's global config folder: OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode (the same
+ * rule as OpenCode 2's own, packages/util/src/global.ts). Its plugins folder is loaded in every OpenCode session.
+ */
+export const opencodeConfigDir = (): string => process.env.OPENCODE_CONFIG_DIR || path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "opencode");
+
+/** peerlink's folder in OpenCode's plugins folder: OpenCode loads its server.js in its server, and its tui.js in each window. */
+export const opencodePluginDir = (): string => path.join(opencodeConfigDir(), "plugins", "peerlink");
+
+/** The first line of each file that setup writes in that folder: setup replaces, and uninstall deletes, only such files. */
+export const OPENCODE_PART_MARKER = "// peerlink: written by \"peerlink setup\"; \"peerlink uninstall\" deletes this folder.";
+
+/** Is this text a file of peerlink's OpenCode plugin folder (any version)? */
+export const isOwnOpencodePart = (text: string): boolean => text.startsWith(`${OPENCODE_PART_MARKER}\n`);
+
+const jsString = (v: string): string => JSON.stringify(v);
+
+/**
+ * server.js: OpenCode's server loads it, in every project folder. It only hands over to this app copy's plugin, which sleeps
+ * there until the person types a peerlink command (opencode-plugin.ts plainPlugin). `home`: the peerlink folder of this setup.
+ */
+export function opencodeServerPart(app: string, home: string): string {
+  const plugin = pathToFileURL(path.join(app, "dist", "opencode-plugin.js")).href;
+  return `${OPENCODE_PART_MARKER}
+// OpenCode loads it in every session. peerlink sleeps in each project folder until you type a peerlink command there
+// (/peer status, or peerlink status): until then it starts nothing, opens no connection, and nobody can reach the folder.
+import { plainPlugin } from ${jsString(plugin)};
+
+export default plainPlugin({ home: ${jsString(home)} });
+`;
+}
+
+/**
+ * tui.js: each OpenCode window loads it. It writes one small file while the window is open (its process id and folder), so
+ * that the plugin in OpenCode's server knows that a person can see this folder: peerlink never sends a prompt into a
+ * folder that no window shows (OpenCode's shared server keeps a folder for up to an hour after its window closed).
+ */
+export function opencodeTuiPart(home: string): string {
+  return `${OPENCODE_PART_MARKER}
+// An OpenCode window is open in this folder, while this process runs. (No connection, no other file.)
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const RUN = ${jsString(path.join(home, "run"))};
+
+export default {
+  id: "peerlink",
+  setup(ctx) {
+    const file = path.join(RUN, \`ocw-\${process.pid}.json\`);
+    const dir = typeof ctx?.location?.directory === "string" ? ctx.location.directory : process.cwd();
+    try {
+      mkdirSync(RUN, { recursive: true, mode: 0o700 });
+      const tmp = \`\${file}.\${Date.now()}.tmp\`;
+      writeFileSync(tmp, JSON.stringify({ pid: process.pid, dir, at: Date.now() }), { mode: 0o600 });
+      renameSync(tmp, file);
+    } catch {}
+    const gone = () => {
+      try {
+        rmSync(file, { force: true });
+      } catch {}
+    };
+    process.once("exit", gone);
+    return gone;
+  },
+};
+`;
+}
+
+/** The files of peerlink's OpenCode plugin folder. */
+const OPENCODE_PARTS = ["server.js", "tui.js"] as const;
+
+/**
+ * The reason why setup cannot use `dir` for peerlink's OpenCode plugin (another program's folder or file with that name,
+ * a link, a file in it that peerlink did not write), or null.
+ */
+async function opencodeSlotProblem(dir: string): Promise<string | null> {
+  const st = await fs.lstat(dir).catch(() => null);
+  if (!st) return null;
+  if (st.isSymbolicLink() || !st.isDirectory()) return `${dir} is there already and is not peerlink's plugin folder, so setup did not change it.`;
+  for (const f of await fs.readdir(dir)) {
+    if (/\.tmp$/.test(f)) continue;
+    const text = (OPENCODE_PARTS as readonly string[]).includes(f) ? await fs.readFile(path.join(dir, f), "utf8").catch(() => "") : "";
+    if (!isOwnOpencodePart(text)) return `${dir} holds files that peerlink did not write (${f}), so setup did not change it.`;
+  }
+  return null;
+}
+
+/**
+ * Put peerlink's plugin in OpenCode's plugins folder: every OpenCode session loads it, and it sleeps in each project folder
+ * until a peerlink command there. Only this one folder is written; OpenCode's config files are never changed. The folder,
+ * and every folder that setup creates for it, is recorded in install.json first. A problem (another program's folder with
+ * this name): its sentence, and nothing is changed.
+ */
+export async function installOpencodePlugin(app: string, home = peerlinkHome()): Promise<string | null> {
+  const dir = opencodePluginDir();
+  const problem = await opencodeSlotProblem(dir);
+  if (problem) return problem;
+  const kept = (await readRecord())?.opencode_made;
+  const before = Array.isArray(kept) ? kept.filter((d): d is string => typeof d === "string") : [];
+  const made = [opencodeConfigDir(), path.dirname(dir)].filter((d) => !existsSync(d));
+  await updateRecord({ opencode_dir: dir, opencode_made: [...new Set([...before, ...made])] });
+  await fs.mkdir(dir, { recursive: true });
+  // The window's part first: a server part without it holds every message back (no window is known), never the other way.
+  await writeFileAtomic(path.join(dir, "tui.js"), opencodeTuiPart(home), { mode: 0o644 });
+  await writeFileAtomic(path.join(dir, "server.js"), opencodeServerPart(app, home), { mode: 0o644 });
+  return null;
+}
+
+/**
+ * Take peerlink's plugin out of OpenCode's plugins folder: only files that peerlink wrote, then the folder and the folders
+ * that setup created for it, each only when it is empty. true: something of peerlink was there. A file that is not
+ * peerlink's stays, and `notes` says so.
+ */
+export async function removeOpencodePlugin(rec: InstallRecord | null, notes: string[] = []): Promise<boolean> {
+  let found = false;
+  const dirs = [...new Set([rec?.opencode_dir, opencodePluginDir()].filter((d): d is string => typeof d === "string" && path.basename(d) === "peerlink"))];
+  for (const dir of dirs) {
+    const st = await fs.lstat(dir).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    for (const f of await fs.readdir(dir)) {
+      const file = path.join(dir, f);
+      const ours = (OPENCODE_PARTS as readonly string[]).includes(f) && isOwnOpencodePart(await fs.readFile(file, "utf8").catch(() => ""));
+      if (ours) {
+        await fs.rm(file, { force: true });
+        found = true;
+      } else if (/^(?:server|tui)\.js\.\d+\.[0-9a-f]+\.tmp$/.test(f)) await fs.rm(file, { force: true });
+    }
+    if (found && !(await fs.rmdir(dir).then(() => true, () => false))) notes.push(`${dir} holds files that peerlink did not write, so that folder stays.`);
+  }
+  // (Deepest first: the plugins folder, then OpenCode's config folder; only these two, and only when empty.)
+  const made = Array.isArray(rec?.opencode_made) ? rec.opencode_made : [];
+  const near = new Set(dirs.flatMap((d) => [path.dirname(d), path.dirname(path.dirname(d))]));
+  for (const d of made.filter((x): x is string => typeof x === "string" && near.has(x)).sort((a, b) => b.length - a.length)) await fs.rmdir(d).catch(() => {});
+  return found;
+}
 
 /** peerlink 0.2.6 and older wrote a /peerlink command file here (every OpenCode session saw it). */
 export const opencodeCommandPath = (): string => path.join(opencodeConfigDir(), "commands", "peerlink.md");
@@ -1126,68 +1201,3 @@ export async function removeOldGeminiExtension(): Promise<boolean> {
   }
   return true;
 }
-
-/**
- * <app>/agent-config.mjs: the settings of one `peerlink opencode` run. Plain
- * JavaScript with no imports from peerlink, so the launcher can run it with one short Node.js start.
- *   node agent-config.mjs opencode '<peerlink json>'   prints OPENCODE_CONFIG_CONTENT: the user's value with
- *                                                      peerlink's plugin and /peerlink command added
- */
-export const AGENT_CONFIG_SCRIPT = `// peerlink: the settings of one "peerlink opencode" run (written by "peerlink setup").
-
-/** JSON, or JSONC (comments, trailing commas). null when it is neither. */
-function parseLoose(text) {
-  try {
-    return JSON.parse(text);
-  } catch {}
-  let out = "";
-  let inString = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    const n = text[i + 1];
-    if (inString) {
-      out += c;
-      if (c === "\\\\") {
-        out += n ?? "";
-        i++;
-      } else if (c === '"') inString = false;
-    } else if (c === '"') {
-      inString = true;
-      out += c;
-    } else if (c === "/" && n === "/") {
-      while (i < text.length && text[i] !== "\\n") i++;
-      out += "\\n";
-    } else if (c === "/" && n === "*") {
-      const end = text.indexOf("*/", i + 2);
-      i = end < 0 ? text.length : end + 1;
-    } else if (c === ",") {
-      let j = i + 1;
-      while (j < text.length && /\\s/.test(text[j])) j++;
-      if (text[j] !== "}" && text[j] !== "]") out += c;
-    } else out += c;
-  }
-  try {
-    return JSON.parse(out);
-  } catch {
-    return null;
-  }
-}
-
-const [mode, own] = process.argv.slice(2);
-if (mode === "opencode") {
-  const mine = JSON.parse(own);
-  const user = parseLoose(process.env.OPENCODE_CONFIG_CONTENT ?? "");
-  if (!user || typeof user !== "object" || Array.isArray(user)) {
-    process.stderr.write("peerlink: OPENCODE_CONFIG_CONTENT is set, but it is not a JSON object, so peerlink cannot add itself to OpenCode. Fix or unset OPENCODE_CONFIG_CONTENT, then run: peerlink opencode\\n");
-    process.exit(1);
-  }
-  const plugins = Array.isArray(user.plugins) ? user.plugins : [];
-  user.plugins = [...plugins.filter((p) => !mine.plugins.includes(p)), ...mine.plugins];
-  // The user's own /peerlink command (if any) stays.
-  user.commands = { ...mine.commands, ...(user.commands && typeof user.commands === "object" ? user.commands : {}) };
-  process.stdout.write(JSON.stringify(user));
-} else {
-  process.stderr.write("peerlink: agent-config.mjs needs the word opencode\\n");
-  process.exit(2);
-}
-`;

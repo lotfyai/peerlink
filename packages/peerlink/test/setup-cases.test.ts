@@ -116,7 +116,7 @@ describe("the setup screen in a terminal", () => {
     expect(down.out).toContain("--relay: check it");
     const none = await screen(["setup"], envFor("tty-none", { PEERLINK_CLAUDE_BIN: "/nonexistent/claude" }));
     expect(none.code).toBe(1);
-    expect(none.out).toContain("✗ peerlink found no Claude Code, Codex or Antigravity CLI on this computer.");
+    expect(none.out).toMatch(/✗ peerlink found no Claude Code, Codex, Antigravity CLI or OpenCode on this\s+computer\./);
   }, 60_000);
 
   it("Ctrl+C in the middle: a clean last line that says how to finish, exit 130; the next setup works", async () => {

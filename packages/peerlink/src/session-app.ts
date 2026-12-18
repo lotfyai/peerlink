@@ -1908,7 +1908,7 @@ export class SessionApp extends PeerApp {
     const agent = await this.agentKind;
     const info = ADAPTERS[agent];
     const issues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)).filter((x) => !(this.wake.inRun && /non-interactive/.test(x))), ...brokenSettings()];
-    if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: peerlink setup --agent opencode, then restart OpenCode.");
+    if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: npx -y peerlink-cli setup, then close this OpenCode window and open it again.");
     if (await this.twoCopies()) issues.push("Two copies of peerlink run in this session, so commands and messages can come twice. If you added peerlink as an MCP server yourself, remove that entry (Claude Code: claude mcp remove peerlink), then start this session again.");
     const info2 = this.connectionInfo();
     if (this.conn?.state !== "online") issues.push(`peerlink is not connected to its server${info2.cause ? `: ${info2.cause}` : ""}. Messages wait until it is connected.`);

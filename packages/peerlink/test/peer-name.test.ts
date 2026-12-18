@@ -146,7 +146,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     expect(help).toContain("\n  peer doctor                  check everything; each problem comes with its fix\n");
     expect(help).toContain("\n  peer uninstall               remove peerlink from this computer (--agent codex: only from that agent)\n");
     expect(help).toContain("\n  peer backup [file] / peer restore <file>           save or restore your keys\n");
-    expect(help).toContain("\n  peer opencode                start it with peerlink\n");
+    expect(help).not.toContain("opencode   ");
     // The rows for a session are typed in an agent: the plain word peer is no command there.
     expect(help).toContain("\n  peerlink invite              connect with a person (you get a link to send)\n");
     expect(help).toContain("\n  peerlink share sara          let Sara send to this session (peerlink unshare sara: stop)\n");

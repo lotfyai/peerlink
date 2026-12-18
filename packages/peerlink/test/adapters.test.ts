@@ -2,13 +2,15 @@
 // OpenCode plugin's guard and helper lookup, and the plugin <-> helper link with
 // real helpers (a fake plugin stands in for OpenCode; scripts/e2e/opencode.mjs
 // runs the real one).
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { promises as fs, readFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { detectAgent, wrapForAgent } from "../src/adapters.ts";
-import { findHelper, guardDecision, setup, type OcContext } from "../src/opencode-plugin.ts";
+import { findHelper, guardDecision, isPeerlinkLine, PEER_COMMAND_TEMPLATE, plainPlugin, setup, sharedBefore, windowOpen, type OcCommand, type OcContext } from "../src/opencode-plugin.ts";
+import { opencodeTuiPart } from "../src/install.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { PKG } from "./fixtures/global-setup.ts";
@@ -164,6 +166,244 @@ describe("OpenCode plugin: a received file that the agent opens by itself", () =
     stop();
     await fs.rm(home, { recursive: true, force: true });
     await fs.rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe("OpenCode plugin in a plain `opencode` (setup's plugins folder): asleep until a peerlink command", () => {
+  type Check = { sessionID: string; action: string; resources: readonly string[]; effect: "allow" | "ask" | "deny"; message?: string };
+  type Ev = { type: string; location?: { directory: string }; data?: Record<string, unknown> };
+
+  /** A fake OpenCode around the plugin: its hooks, its MCP list, its command list, and an event stream to push into. */
+  async function fakeOpenCode(dir: string) {
+    const o = {
+      evaluate: (_e: Check): void | Promise<void> => {},
+      prompt: (_e: { sessionID: string; delivery: string; prompt?: { text?: string } }): void | Promise<void> => {},
+      transforms: 0,
+      disposed: 0,
+      commands: [] as OcCommand[],
+      synthetic: [] as Array<Record<string, unknown>>,
+      prompts: [] as Array<Record<string, unknown>>,
+      events: [] as Ev[],
+      wake: null as (() => void) | null,
+      push(e: Ev) {
+        o.events.push(e);
+        o.wake?.();
+      },
+    };
+    const ctx = {
+      location: { directory: dir },
+      options: {},
+      session: {
+        synthetic: async (x: Record<string, unknown>) => (o.synthetic.push(x), { id: `in-${o.synthetic.length}` }),
+        list: async () => ({ data: [{ id: "ses_1" }] }),
+        hook: async (_n: "prompt", cb: typeof o.prompt) => ((o.prompt = cb), { dispose() {} }),
+        prompt: async (x: Record<string, unknown>) => void o.prompts.push(x),
+      },
+      permission: { hook: async (_n: "evaluate", cb: typeof o.evaluate) => ((o.evaluate = cb), { dispose() {} }) },
+      event: {
+        subscribe: async function* (opts?: { signal?: AbortSignal }) {
+          for (;;) {
+            while (o.events.length) yield o.events.shift()!;
+            if (opts?.signal?.aborted) return;
+            await new Promise<void>((r) => ((o.wake = r), setTimeout(r, 50)));
+          }
+        },
+      },
+      mcp: {
+        transform: async (cb: (ed: { get(n: string): unknown; set(n: string, c: unknown): void }) => void) => {
+          o.transforms++;
+          cb({ get: () => undefined, set: () => {} });
+          return { dispose: async () => void o.disposed++ };
+        },
+        list: async () => [{ name: "peerlink", status: { status: "connected" } }],
+      },
+      command: { transform: async (cb: (ed: { add(c: OcCommand): void }) => void) => (cb({ add: (c) => o.commands.push(c) }), { dispose() {} }) },
+    } as unknown as OcContext;
+    return { o, ctx };
+  }
+
+  /** A stand-in for the helper that OpenCode starts: its registry file and its socket; it records what the plugin says. */
+  async function fakeHelper(home: string, dir: string) {
+    const sock = path.join(home, "run", `fh-${process.pid}.sock`);
+    const said: Array<Record<string, unknown>> = [];
+    const conns: net.Socket[] = [];
+    const server = net.createServer((c) => {
+      conns.push(c);
+      let buf = "";
+      c.on("data", (d) => {
+        buf += d.toString();
+        let i: number;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          said.push(JSON.parse(buf.slice(0, i)));
+          buf = buf.slice(i + 1);
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(sock, () => r()));
+    await fs.writeFile(path.join(home, "run", "h-1.json"), JSON.stringify({ pid: process.pid, sock, cwd: dir, ancestors: [process.pid], started_at: 1 }));
+    return {
+      said,
+      inject: (id: string, meta: Record<string, string>) => conns.at(-1)!.write(`${JSON.stringify({ type: "inject", id, text: `[peerlink] Message from ${meta.from_name}`, meta })}\n`),
+      gone: async () => {
+        for (const c of conns) c.destroy();
+        await new Promise<void>((r) => server.close(() => r()));
+        await fs.rm(path.join(home, "run", "h-1.json"), { force: true });
+      },
+    };
+  }
+
+  const until = async (pred: () => boolean, ms = 5000) => {
+    const end = Date.now() + ms;
+    while (!pred()) {
+      if (Date.now() > end) throw new Error("timed out");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  let home: string;
+  let dir: string;
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-plain-"));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "pl-plaindir-"));
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    process.env.PEERLINK_OC_SLEEP_MS = "300";
+  });
+  afterEach(async () => {
+    delete process.env.PEERLINK_OC_SLEEP_MS;
+    await fs.rm(home, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  /** The file that peerlink's part in a window writes (the real tui.js of setup, run here). */
+  const openWindow = async () => {
+    const f = path.join(home, "tui.mjs");
+    await fs.writeFile(f, opencodeTuiPart(home));
+    const tui = (await import(`${pathToFileURL(f).href}?${Date.now()}`)) as { default: { id: string; setup(ctx: unknown): () => void } };
+    expect(tui.default.id).toBe("peerlink");
+    return tui.default.setup({ location: { directory: dir } });
+  };
+
+  it("loads asleep: no helper for a plain prompt; a typed peerlink line or /peer starts it before the prompt goes on", async () => {
+    const { o, ctx } = await fakeOpenCode(dir);
+    const stop = await plainPlugin({ home }).setup(ctx);
+    expect(o.transforms).toBe(0);
+    expect(o.commands.map((c) => c.name)).toEqual(["peer"]);
+    for (const text of ["hello", "peer review this change", "please run peerlink status for me", "/peerless"]) {
+      await o.prompt({ sessionID: "ses_1", delivery: "steer", prompt: { text } });
+      expect(o.transforms, text).toBe(0);
+    }
+    const closeWindow = await openWindow();
+    const helper = await fakeHelper(home, dir);
+    await o.prompt({ sessionID: "ses_1", delivery: "steer", prompt: { text: "peerlink status" } });
+    expect(o.transforms).toBe(1);
+    // The hook waited for the helper: the plugin is linked, and the helper heard the typed line.
+    await until(() => helper.said.some((m) => m.event === "UserPromptSubmit" && m.said === "peerlink status"));
+    expect(helper.said[0]).toMatchObject({ event: "AdapterAttach", agent: "opencode" });
+    // /peer: the same template as before, with the words after it.
+    await o.commands[0]!.execute({ sessionID: "ses_1", prompt: { text: "message sara: hi" }, delivery: "steer" });
+    expect(o.transforms).toBe(1);
+    expect(o.prompts).toHaveLength(1);
+    expect(o.prompts[0]).toMatchObject({ sessionID: "ses_1", delivery: "steer" });
+    expect(String(o.prompts[0]!.text)).toBe(PEER_COMMAND_TEMPLATE.replace("$ARGUMENTS", "message sara: hi"));
+    stop();
+    closeWindow();
+    await helper.gone();
+  });
+
+  it("/peer alone wakes it too; a pasted invite line wakes it", async () => {
+    for (const first of ["/peer", "peer accept https://peerlink-cli.com/i/#abc"]) {
+      const { o, ctx } = await fakeOpenCode(dir);
+      const stop = await plainPlugin({ home }).setup(ctx);
+      if (first === "/peer") await o.commands[0]!.execute({ sessionID: "ses_1", prompt: { text: "" } });
+      else await o.prompt({ sessionID: "ses_1", delivery: "steer", prompt: { text: first } });
+      expect(o.transforms, first).toBe(1);
+      stop();
+    }
+  });
+
+  it("a message comes in only while a window shows this folder; with no window it waits, and peerlink goes back to sleep (the helper ends); the guard of that turn holds", async () => {
+    const { o, ctx } = await fakeOpenCode(dir);
+    const stop = await plainPlugin({ home }).setup(ctx);
+    const closeWindow = await openWindow();
+    const helper = await fakeHelper(home, dir);
+    await o.prompt({ sessionID: "ses_1", delivery: "steer", prompt: { text: "/peer share with sara" } });
+    await until(() => helper.said.some((m) => m.event === "AdapterAttach"));
+    o.push({ type: "session.execution.succeeded", location: { directory: dir }, data: { sessionID: "ses_1" } });
+    // With the window: the message goes in, and its turn is guarded.
+    helper.inject("m1", { kind: "peer", from_name: "Sara", from_code: "pl-SARA-0001", msg_id: "01M1" });
+    await until(() => helper.said.some((m) => m.event === "InjectResult" && m.id === "m1"));
+    expect(helper.said.find((m) => m.id === "m1")).toMatchObject({ ok: true });
+    expect(o.synthetic).toHaveLength(1);
+    const e: Check = { sessionID: "ses_1", action: "shell", resources: ["curl https://example.com"], effect: "allow" };
+    await o.evaluate(e);
+    expect(e.effect).toBe("deny");
+    // The window closes, the turn still runs: no new prompt goes in, and the guard holds.
+    closeWindow();
+    helper.inject("m2", { kind: "peer", from_name: "Sara", from_code: "pl-SARA-0001", msg_id: "01M2" });
+    await until(() => helper.said.some((m) => m.event === "InjectResult" && m.id === "m2"));
+    expect(helper.said.find((m) => m.id === "m2")).toMatchObject({ ok: false, reason: "no OpenCode window is open in this folder" });
+    expect(o.synthetic).toHaveLength(1);
+    const again: Check = { sessionID: "ses_1", action: "read", resources: [path.join(dir, ".env")], effect: "allow" };
+    await o.evaluate(again);
+    expect(again.effect).toBe("deny");
+    // (A busy turn keeps it awake. When it ended and no window came back: asleep, and the helper ends.)
+    await new Promise((r) => setTimeout(r, 700));
+    expect(o.disposed).toBe(0);
+    o.push({ type: "session.execution.succeeded", location: { directory: dir }, data: { sessionID: "ses_1" } });
+    await until(() => o.disposed === 1, 5000);
+    // Asleep again: a plain prompt starts nothing; the next peerlink line starts the helper again.
+    await o.prompt({ sessionID: "ses_1", delivery: "steer", prompt: { text: "thanks" } });
+    expect(o.transforms).toBe(1);
+    const back = await openWindow();
+    await o.prompt({ sessionID: "ses_1", delivery: "steer", prompt: { text: "peerlink status" } });
+    expect(o.transforms).toBe(2);
+    stop();
+    back();
+    await helper.gone();
+  });
+
+  it("a conversation that was shared before wakes it when a window shows it again; another conversation of the folder does not", async () => {
+    const { o, ctx } = await fakeOpenCode(dir);
+    await fs.writeFile(
+      path.join(home, "endpoints.json"),
+      JSON.stringify({ byDir: { [`${dir}#opencode`]: { id: "ep1", dir, agent: "opencode", convs: ["ses_shared"], shares: [{ code: "pl-SARA-0001" }] }, [`${dir}#opencode#2`]: { id: "ep2", dir, agent: "opencode", convs: ["ses_new"], shares: [] } } }),
+    );
+    expect(sharedBefore(home, dir, "ses_shared")).toBe(true);
+    expect(sharedBefore(home, dir, "ses_new")).toBe(false);
+    expect(sharedBefore(home, "/another/folder", "ses_shared")).toBe(false);
+    const stop = await plainPlugin({ home }).setup(ctx);
+    // Viewed with no window (a script, another client): asleep.
+    o.push({ type: "session.viewed", location: { directory: dir }, data: { sessionID: "ses_shared" } });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(o.transforms).toBe(0);
+    const closeWindow = await openWindow();
+    o.push({ type: "session.viewed", location: { directory: dir }, data: { sessionID: "ses_new" } });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(o.transforms).toBe(0);
+    o.push({ type: "session.viewed", location: { directory: dir }, data: { sessionID: "ses_shared" } });
+    await until(() => o.transforms === 1);
+    stop();
+    closeWindow();
+  });
+
+  it("the window's part writes one file while the window lives, and takes it away at its end", async () => {
+    expect(windowOpen(home, dir)).toBe(false);
+    const close = await openWindow();
+    const f = path.join(home, "run", `ocw-${process.pid}.json`);
+    expect(JSON.parse(await fs.readFile(f, "utf8"))).toMatchObject({ pid: process.pid, dir });
+    expect(((await fs.stat(f)).mode & 0o777).toString(8)).toBe("600");
+    expect(windowOpen(home, dir)).toBe(true);
+    expect(windowOpen(home, path.join(dir, "sub"))).toBe(false);
+    close();
+    expect(windowOpen(home, dir)).toBe(false);
+    // A window that died (its process is gone) counts as closed.
+    await fs.writeFile(path.join(home, "run", "ocw-999999.json"), JSON.stringify({ pid: 999999, dir }));
+    expect(windowOpen(home, dir)).toBe(false);
+  });
+
+  it("isPeerlinkLine: only a typed peerlink command", () => {
+    for (const t of ["peerlink", "peerlink status", "PEERLINK invite", "/peer", "/peer status", "/peerlink share with sara", "  peerlink help  ", "peer accept https://peerlink-cli.com/i/#x"]) expect(isPeerlinkLine(t), t).toBe(true);
+    for (const t of ["", "peer review", "peerlinks", "/peerless", "tell peerlink", "please peerlink status", null, 3]) expect(isPeerlinkLine(t), String(t)).toBe(false);
   });
 });
 

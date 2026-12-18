@@ -4,13 +4,13 @@ import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_proces
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { selfCheck } from "../src/session-app.ts";
 import { DEFAULT_MARKETPLACE, DEFAULT_RELAY, MIN_CLAUDE, VERSION } from "../src/setup.ts";
-import { CODEX_PROFILE_HEADER, LAUNCHER_MARKER, OPENCODE_COMMAND, opencodeRunConfig } from "../src/install.ts";
+import { CODEX_PROFILE_HEADER, LAUNCHER_MARKER, OPENCODE_COMMAND } from "../src/install.ts";
 
 /** Preload for a CLI process: one line per outgoing fetch() in $PEERLINK_FETCH_LOG. */
 const COUNT_FETCH = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/count-fetch.mjs");
@@ -86,6 +86,8 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   PEERLINK_ZSH_DIRS: path.join(tmp, name, "no-zsh"),
   GEMINI_CLI_HOME: path.join(tmp, name, "gemini-home"),
   PEERLINK_OPENCODE_BIN: path.join(tmp, name, "no-opencode"),
+  // (OpenCode's own variable wins over XDG_CONFIG_HOME: empty, so XDG_CONFIG_HOME counts.)
+  OPENCODE_CONFIG_DIR: "",
   PATH: `${path.join(tmp, name, "bin")}:${fakeBin}:${process.env.PATH}`,
   ...extra,
 });
@@ -199,38 +201,47 @@ exit 1
     return f;
   }
 
-  it("installs nothing global: `peerlink opencode` loads the plugin for that run; an old global plugin and command file are removed", async () => {
+  it("setup finds OpenCode by itself and puts peerlink's plugin in OpenCode's plugins folder, and nothing else; an old global plugin and command file are removed; uninstall leaves OpenCode's folder as it was", async () => {
     const dir = path.join(tmp, "oc1");
     await fs.mkdir(dir, { recursive: true });
     const log = path.join(dir, "oc-log");
     const xdg = path.join(dir, "xdg");
-    const env = envFor("oc1", { PEERLINK_OPENCODE_BIN: await fakeOpenCode(dir, log), XDG_CONFIG_HOME: xdg });
+    // (No Claude Code here: OpenCode is the one agent that setup finds.)
+    const env = envFor("oc1", { PEERLINK_OPENCODE_BIN: await fakeOpenCode(dir, log), XDG_CONFIG_HOME: xdg, PEERLINK_CLAUDE_BIN: path.join(dir, "no-claude"), PEERLINK_AGY_BIN: path.join(dir, "no-agy") });
     // What peerlink 0.2.6 left: the plugin in OpenCode's global config, a /peerlink command file, and a user's own command.
     await fs.mkdir(path.join(xdg, "opencode", "commands"), { recursive: true });
+    const theirs = '{\n  // global\n  "plugins": ["other-plugin"]\n}\n';
     await fs.writeFile(path.join(xdg, "opencode", "opencode.jsonc"), '{\n  // global\n  "plugins": ["other-plugin", "peerlink-cli@0.2.6"]\n}\n');
     await fs.writeFile(path.join(xdg, "opencode", "commands", "peerlink.md"), OPENCODE_COMMAND);
     await fs.writeFile(path.join(xdg, "opencode", "commands", "review.md"), "---\ndescription: mine\n---\nReview it\n");
-    const r = await cli(["setup", "--agent", "opencode", "--relay", relay.url, "--name", "Oc"], env);
-    // (The short name of the program, which this setup added.)
-    expect(r.out).toBe("Ready. Start OpenCode with: peer opencode (a plain opencode session has no peerlink)\n");
+    const r = await cli(["setup", "--relay", relay.url, "--name", "Oc"], env);
+    expect(r.out).toBe("Ready. In any OpenCode session, type: /peer invite to connect with a person, or /peer accept <link> if you got an invite link. An OpenCode window that is open now gets peerlink when you open it again.\n");
     expect(r.code).toBe(0);
     const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
     expect(calls).toContain("plugin remove peerlink-cli");
     expect(calls.some((c) => c.startsWith("plugin add"))).toBe(false);
     expect(existsSync(path.join(xdg, "opencode", "commands", "peerlink.md"))).toBe(false);
     expect(existsSync(path.join(xdg, "opencode", "commands", "review.md"))).toBe(true);
-    // The launcher starts OpenCode with a private server and peerlink's plugin (this app copy) for that run.
+    // (The fake `opencode plugin remove` changes nothing: the person's config as OpenCode's own command would leave it.)
+    await fs.writeFile(path.join(xdg, "opencode", "opencode.jsonc"), theirs);
+    // A plain `opencode` loads the plugin from OpenCode's plugins folder: one folder of peerlink's, which hands over to this app copy.
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);
+    const plugin = path.join(xdg, "opencode", "plugins", "peerlink");
+    expect((await fs.readdir(plugin)).sort()).toEqual(["server.js", "tui.js"]);
+    expect(await fs.readFile(path.join(plugin, "server.js"), "utf8")).toContain(pathToFileURL(path.join(app, "dist", "opencode-plugin.js")).href);
+    expect(existsSync(path.join(app, "dist", "opencode-plugin.js"))).toBe(true);
+    // No start command of peerlink's any more: `peerlink opencode` only says how to start OpenCode.
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
-    expect(launcher).toContain(`opencode) shift; tty_or_stop "$@";`);
-    expect(launcher).toContain(`'${JSON.stringify(opencodeRunConfig(app))}'`);
-    expect(launcher).toContain(`exec '${env.PEERLINK_OPENCODE_BIN}' --standalone "$@"`);
-    expect(existsSync(path.join(app, "agent-config.mjs"))).toBe(true);
+    expect(launcher).not.toMatch(/opencode\)|--standalone|OPENCODE_CONFIG_CONTENT/);
+    expect(existsSync(path.join(app, "agent-config.mjs"))).toBe(false);
+    const alias = await cli(["opencode"], env);
+    expect([alias.code, alias.out]).toEqual([0, "Start opencode as usual: peerlink is in every OpenCode session after setup. In the session, type: /peer status\n"]);
+    expect((await cli(["opencode", "run", "hi"], env)).code).toBe(2);
     const rec = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "install.json"), "utf8"));
     expect(rec.agents).toEqual(["opencode"]);
     expect(rec.opencode_plugin).toBe(false);
+    expect(rec.opencode_dir).toBe(plugin);
     // A second setup has nothing old to remove: no OpenCode command runs except --version.
-    await fs.writeFile(path.join(xdg, "opencode", "opencode.jsonc"), '{ "plugins": ["other-plugin"] }\n');
     await fs.rm(log);
     expect((await cli(["setup", "--agent", "opencode", "--relay", relay.url], env)).code).toBe(0);
     expect((await fs.readFile(log, "utf8")).trim().split("\n")).toEqual(["--version"]);
@@ -239,6 +250,20 @@ exit 1
     const bad = await cli(["setup", "--agent", "vim"], env);
     expect(bad.code).toBe(1);
     expect(bad.out.trim().split("\n")).toHaveLength(1);
+    // Uninstall: peerlink's folder goes; the person's config and commands stay byte for byte.
+    expect((await cli(["uninstall", "--yes", "--local"], env)).code).toBe(0);
+    expect(existsSync(plugin)).toBe(false);
+    expect(await fs.readFile(path.join(xdg, "opencode", "opencode.jsonc"), "utf8")).toBe(theirs);
+    // (Setup made the plugins folder: it goes too.)
+    expect((await fs.readdir(path.join(xdg, "opencode"))).sort()).toEqual(["commands", "opencode.jsonc"]);
+  }, 120_000);
+
+  it("no OpenCode on this computer: setup writes nothing in OpenCode's folder", async () => {
+    const env = envFor("oc0", { CLAUDE_CONFIG_DIR: path.join(tmp, "oc0", "claude-config") });
+    await fs.mkdir(path.join(tmp, "oc0"), { recursive: true });
+    expect((await cli(["setup", "--relay", relay.url, "--name", "Nooc"], env)).code).toBe(0);
+    expect(existsSync(path.join(env.XDG_CONFIG_HOME, "opencode"))).toBe(false);
+    expect(JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "install.json"), "utf8")).opencode_dir).toBeUndefined();
   }, 120_000);
 });
 
@@ -480,22 +505,22 @@ describe("broken setups print exactly one sentence with the real cause and the f
     expect(existsSync(path.join(env.PEERLINK_HOME, "identity.json"))).toBe(false);
   });
 
-  it("the launcher: an OpenCode session needs a terminal, opencode run (scripts) does not; peerlink claude starts nothing", async () => {
+  it("the launcher starts no agent: peerlink claude starts nothing, peerlink opencode only says how to start OpenCode", async () => {
     const env = envFor("tty");
     await cli(["setup", "--agent", "claude", "--relay", relay.url, "--name", "Tty"], env);
     const launch = (args: string[]) =>
-      new Promise<{ code: number | null; err: string }>((resolve) => {
+      new Promise<{ code: number | null; err: string; out: string }>((resolve) => {
         const c = spawn(path.join(env.PEERLINK_BIN_DIR, "peerlink"), args, { env: { ...process.env, ...env } });
         let err = "";
+        let out = "";
         c.stderr.on("data", (d) => (err += d));
-        c.on("close", (code) => resolve({ code, err }));
+        c.stdout.on("data", (d) => (out += d));
+        c.on("close", (code) => resolve({ code, err, out }));
         c.stdin.end();
       });
     const session = await launch(["opencode"]);
-    expect(session.code).toBe(2);
-    expect(session.err).toContain("needs a terminal");
-    const print = await launch(["opencode", "run", "hi"]);
-    expect(print.err).not.toContain("needs a terminal");
+    expect([session.code, session.err]).toEqual([0, ""]);
+    expect(session.out).toContain("Start opencode as usual");
     const claude = await launch(["claude"]);
     expect(claude.code).toBe(0);
     expect(claude.err).toBe("");

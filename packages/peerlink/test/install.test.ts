@@ -1,17 +1,16 @@
 // Install safety (design review phase 4): atomic writes that keep symlinks and modes, the stable Codex
-// hook command, the hook shim, install.json merges, the launcher marker, old app versions in use, and the
-// per-run settings of `peerlink opencode`. Unit tests: no relay, no real agents.
+// hook command, the hook shim, install.json merges, the launcher marker, old app versions in use, and peerlink's
+// plugin folder in OpenCode's plugins folder. Unit tests: no relay, no real agents.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { envNumber, isHomeEntry, oneSpelling, updateJson, withLock, writeFileAtomic } from "../src/fsutil.ts";
 import { OsKeyStore } from "../src/keystore.ts";
 import {
-  AGENT_CONFIG_SCRIPT,
   CODEX_PROFILE_HEADER,
   InstallError,
   LAUNCHER_MARKER,
@@ -26,7 +25,11 @@ import {
   isOwnOpencodeCommand,
   launcherScript,
   liveAppDirs,
-  opencodeRunConfig,
+  installOpencodePlugin,
+  opencodePluginDir,
+  opencodeServerPart,
+  opencodeTuiPart,
+  removeOpencodePlugin,
   readRecord,
   removeLauncher,
   removeOldVersions,
@@ -282,16 +285,10 @@ describe("the peerlink launcher", () => {
     expect(existsSync(link)).toBe(true);
   });
 
-  it("peerlink opencode loads peerlink for that run only", () => {
+  it("no agent starts from the peerlink command: `peerlink` alone is help, `peerlink opencode` goes to the program (it only says how to start OpenCode)", () => {
     const app = path.join(home, "app", "0.2.7");
     const s = launcherScript(app);
-    const oc = s.split("\n").find((l) => l.trimStart().startsWith("opencode) shift;"))!;
-    expect(oc).toContain("--standalone");
-    expect(oc).toContain("OPENCODE_CONFIG_CONTENT=");
-    expect(oc).toContain(`'${JSON.stringify(opencodeRunConfig(app))}'`);
-    expect(opencodeRunConfig(app).plugins).toEqual([app]);
-    expect(opencodeRunConfig(app).commands.peer!.template).toContain("$ARGUMENTS");
-    // No agent starts from `peerlink` alone or from `peerlink claude|codex`: help, and the new way.
+    expect(s).not.toMatch(/opencode\)|--standalone|OPENCODE_CONFIG_CONTENT|tty_or_stop/);
     expect(s).toContain(`"") exec '${process.execPath}' "$APP/dist/cli.js" help ;;`);
     expect(s.trim().split("\n").at(-1)).toBe(`exec '${process.execPath}' "$APP/dist/cli.js" "$@"`);
     expect(s).not.toContain("--plugin-dir");
@@ -299,30 +296,94 @@ describe("the peerlink launcher", () => {
   });
 });
 
-describe("agent-config.mjs (one run of peerlink opencode)", () => {
-  const script = async () => {
-    const f = path.join(dir, "agent-config.mjs");
-    await fs.writeFile(f, AGENT_CONFIG_SCRIPT);
-    return f;
+describe("peerlink's plugin folder in OpenCode", () => {
+  beforeEach(() => {
+    process.env.XDG_CONFIG_HOME = path.join(dir, "xdg");
+    delete process.env.OPENCODE_CONFIG_DIR;
+  });
+  afterEach(() => {
+    delete process.env.XDG_CONFIG_HOME;
+    delete process.env.OPENCODE_CONFIG_DIR;
+  });
+  const tree = async (d: string): Promise<Record<string, string>> => {
+    const out: Record<string, string> = {};
+    const walk = async (x: string) => {
+      for (const e of await fs.readdir(x, { withFileTypes: true }).catch(() => [])) {
+        const f = path.join(x, e.name);
+        if (e.isDirectory()) {
+          out[`${path.relative(d, f)}/`] = "";
+          await walk(f);
+        } else out[path.relative(d, f)] = await fs.readFile(f, "utf8");
+      }
+    };
+    await walk(d);
+    return out;
   };
-  const node = (args: string[], env: Record<string, string>, cwd = dir) =>
-    run(process.execPath, args, { env: { ...process.env, ...env }, cwd }).then(
-      (r) => ({ code: 0, out: r.stdout, err: r.stderr }),
-      (e: { code: number; stdout: string; stderr: string }) => ({ code: e.code, out: e.stdout, err: e.stderr }),
-    );
 
-  it("opencode: adds peerlink's plugin and command to the user's own OPENCODE_CONFIG_CONTENT (JSONC too)", async () => {
-    const f = await script();
-    const mine = JSON.stringify(opencodeRunConfig("/apps/0.2.7"));
-    const r = await node([f, "opencode", mine], { OPENCODE_CONFIG_CONTENT: '{\n  // mine\n  "plugins": ["their-plugin"],\n  "model": "x/y",\n}' });
-    expect(r.code).toBe(0);
-    const cfg = JSON.parse(r.out);
-    expect(cfg.plugins).toEqual(["their-plugin", "/apps/0.2.7"]);
-    expect(cfg.model).toBe("x/y");
-    expect(cfg.commands.peer.template).toContain("$ARGUMENTS");
-    const bad = await node([f, "opencode", mine], { OPENCODE_CONFIG_CONTENT: "not json" });
-    expect(bad.code).toBe(1);
-    expect(bad.err).toContain("OPENCODE_CONFIG_CONTENT");
+  it("setup writes only <OpenCode config>/plugins/peerlink (server.js, tui.js); the person's config stays byte for byte; uninstall leaves the folder exactly as it was", async () => {
+    const oc = path.join(dir, "xdg", "opencode");
+    await fs.mkdir(path.join(oc, "plugins", "theirs"), { recursive: true });
+    const mine = '{\n  // my settings\n  "plugins": ["their-plugin", "./x"],\n  "model": "a/b",\n}\n';
+    await fs.writeFile(path.join(oc, "opencode.jsonc"), mine);
+    await fs.writeFile(path.join(oc, "plugins", "theirs", "server.ts"), "export default {}\n");
+    const before = await tree(oc);
+    const app = path.join(home, "app", "0.3.0");
+    expect(await installOpencodePlugin(app)).toBeNull();
+    const dirOf = opencodePluginDir();
+    expect(dirOf).toBe(path.join(oc, "plugins", "peerlink"));
+    expect((await fs.readdir(dirOf)).sort()).toEqual(["server.js", "tui.js"]);
+    const server = await fs.readFile(path.join(dirOf, "server.js"), "utf8");
+    // The server part only hands over to this app copy's plugin, asleep, with this peerlink folder.
+    expect(server).toContain(`import { plainPlugin } from ${JSON.stringify(pathToFileURL(path.join(app, "dist", "opencode-plugin.js")).href)};`);
+    expect(server).toContain(`export default plainPlugin({ home: ${JSON.stringify(home)} });`);
+    const tui = await fs.readFile(path.join(dirOf, "tui.js"), "utf8");
+    expect(tui).toContain(JSON.stringify(path.join(home, "run")));
+    expect(tui).not.toMatch(/fetch|net|http|child_process/);
+    // Nothing else changed in OpenCode's folder.
+    const after = await tree(oc);
+    for (const [k, v] of Object.entries(before)) expect(after[k]).toBe(v);
+    expect(Object.keys(after).filter((k) => !(k in before)).sort()).toEqual(["plugins/peerlink/", "plugins/peerlink/server.js", "plugins/peerlink/tui.js"]);
+    const rec = await readRecord();
+    expect(rec?.opencode_dir).toBe(dirOf);
+    expect(rec?.opencode_made).toEqual([]);
+    // A second setup (another version) replaces its own files.
+    expect(await installOpencodePlugin(path.join(home, "app", "0.3.1"))).toBeNull();
+    expect(await fs.readFile(path.join(dirOf, "server.js"), "utf8")).toContain("0.3.1");
+    // Uninstall: exactly the state before setup.
+    expect(await removeOpencodePlugin(await readRecord())).toBe(true);
+    expect(await tree(oc)).toEqual(before);
+    expect(await removeOpencodePlugin(await readRecord())).toBe(false);
+  });
+
+  it("folders that setup created go again at uninstall; OPENCODE_CONFIG_DIR is OpenCode's own place; a folder of another program is never changed", async () => {
+    process.env.OPENCODE_CONFIG_DIR = path.join(dir, "oc-conf");
+    expect(await installOpencodePlugin(path.join(home, "app", "0.3.0"))).toBeNull();
+    expect(existsSync(path.join(dir, "oc-conf", "plugins", "peerlink", "server.js"))).toBe(true);
+    expect((await readRecord())?.opencode_made).toEqual([path.join(dir, "oc-conf"), path.join(dir, "oc-conf", "plugins")]);
+    const notes: string[] = [];
+    expect(await removeOpencodePlugin(await readRecord(), notes)).toBe(true);
+    expect(existsSync(path.join(dir, "oc-conf"))).toBe(false);
+    expect(notes).toEqual([]);
+    // Another program's folder named peerlink, a link, a file of the person's own in peerlink's folder: not changed.
+    const other = path.join(dir, "xdg", "opencode", "plugins", "peerlink");
+    delete process.env.OPENCODE_CONFIG_DIR;
+    await fs.mkdir(other, { recursive: true });
+    await fs.writeFile(path.join(other, "server.js"), "export default { id: 'peerlink', setup() {} }\n");
+    expect(await installOpencodePlugin(path.join(home, "app", "0.3.0"))).toMatch(/not write \(server\.js\)/);
+    expect(await fs.readFile(path.join(other, "server.js"), "utf8")).toBe("export default { id: 'peerlink', setup() {} }\n");
+    expect(await removeOpencodePlugin(await readRecord())).toBe(false);
+    expect(existsSync(path.join(other, "server.js"))).toBe(true);
+    await fs.rm(other, { recursive: true });
+    await fs.symlink(path.join(dir, "elsewhere"), other);
+    expect(await installOpencodePlugin(path.join(home, "app", "0.3.0"))).toMatch(/not peerlink's plugin folder/);
+    await fs.rm(other);
+    // peerlink's own folder with a file of the person's own in it: peerlink's files go, theirs and the folder stay.
+    expect(await installOpencodePlugin(path.join(home, "app", "0.3.0"))).toBeNull();
+    await fs.writeFile(path.join(other, "notes.txt"), "mine\n");
+    const left: string[] = [];
+    expect(await removeOpencodePlugin(await readRecord(), left)).toBe(true);
+    expect(await fs.readdir(other)).toEqual(["notes.txt"]);
+    expect(left[0]).toContain("holds files that peerlink did not write");
   });
 });
 
@@ -352,7 +413,7 @@ describe("old app versions", () => {
 });
 
 describe("generated scripts", () => {
-  it("the launcher and the hook shim pass sh -n; agent-config.mjs passes node --check", async () => {
+  it("the launcher and the hook shim pass sh -n; the two files of OpenCode's plugin folder pass node --check", async () => {
     const app = path.join(home, "app", "0.2.7");
     for (const [name, text] of [
       ["launcher", launcherScript(app)] as const,
@@ -362,9 +423,14 @@ describe("generated scripts", () => {
       await fs.writeFile(f, text);
       await expect(run("sh", ["-n", f]), name).resolves.toBeDefined();
     }
-    const js = path.join(dir, "agent-config.mjs");
-    await fs.writeFile(js, AGENT_CONFIG_SCRIPT);
-    await expect(run(process.execPath, ["--check", js])).resolves.toBeDefined();
+    for (const [name, text] of [
+      ["server.mjs", opencodeServerPart(app, home)],
+      ["tui.mjs", opencodeTuiPart(home)],
+    ] as const) {
+      const js = path.join(dir, name);
+      await fs.writeFile(js, text);
+      await expect(run(process.execPath, ["--check", js]), name).resolves.toBeDefined();
+    }
   });
 });
 

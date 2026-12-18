@@ -216,9 +216,9 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
   if (h === "several") return { ok: false, say: `Nothing was done: more than one Codex window is open in this folder, and peerlink cannot see which one ran this.\nIn the chat box of the window that you mean, type: ${here}` };
   if (!h) {
     if (reads) return null;
-    if (a.agent === "opencode") return { ok: false, say: `Nothing was done: peerlink is not on in this ${NAMES[a.agent]} session.\nIn a terminal, in this project folder, run: peerlink ${a.agent}` };
-    // Asleep: only a line that the person types in the chat box wakes it.
-    if (a.agent === "antigravity") return { ok: false, say: `Nothing was done: peerlink is not on in this window yet.\nIn the chat box, type: ${here}` };
+    // Asleep (Antigravity: in this window; OpenCode: in this project folder): only a line that the person types in the chat
+    // box wakes it.
+    if (a.agent === "antigravity" || a.agent === "opencode") return { ok: false, say: `Nothing was done: peerlink is not on in this ${a.agent === "opencode" ? "OpenCode session" : "window"} yet.\nIn the chat box, type: ${here}` };
     const { turnOnHere } = await import("./anywhere.ts");
     return { ok: false, say: `Nothing was done yet. ${await turnOnHere(words, a.agent === "codex")}` };
   }
