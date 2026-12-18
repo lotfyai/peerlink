@@ -1,0 +1,276 @@
+// A closed session opens by itself (WAKE): what the helper, the terminal and the background service share on this computer.
+//
+//   wake.json            which sessions the service holds, and the switch "off" (0600; no message text, ever)
+//   wake-history.json    one line for each run: who, when, how long, how it ended (no message text)
+//   run/service.json     the service process that runs now, and its socket
+//   run/wake-<conversation>.json   the mark of a run that works now (two writers on one conversation)
+//
+// A record is written by the helper that holds a strong row, at a normal close of its window ("hand-over"). The service
+// never makes a grant by itself: it only keeps what a helper handed over. A helper that was killed hands nothing over, so
+// its rows end (access.ts, Grant.by).
+import { createHash, randomBytes } from "node:crypto";
+import { promises as fs, readFileSync, readdirSync, rmSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { homeFile, peerlinkHome, pidAlive, readJson, updateJson, writeFileAtomic } from "./fsutil.ts";
+
+/** The agents that peerlink knows. Which of them can be woken: wake.ts, CAN_WAKE. */
+export type WakeAgent = "claude-code" | "codex" | "opencode" | "antigravity";
+
+/** A strong row, as access.ts has it ("Always allow", "It's me"). */
+export type WakeRow = "always" | "me";
+
+/** A grant that a helper handed over: the row, since when, and the sender's keys then (access.ts, keyMark). */
+export interface HeldGrant {
+  row: WakeRow;
+  since: number;
+  key: string;
+}
+
+export interface WakeRecord {
+  /** The session (endpoints.ts). */
+  endpoint: string;
+  /** Its name, for the status line of this computer only. */
+  name: string;
+  /** The agent's own id of the conversation, and the folder that it works in. */
+  conv: string;
+  dir: string;
+  agent: WakeAgent;
+  /**
+   * The second address of this session at the server ("wake id"): only senders with a strong row know it, and they learn
+   * it end to end. Never in a text for a person or a model, never in a log. A new one when a strong row is taken away.
+   */
+  wake: string;
+  /** The grants that the window's helper handed over at its close. Empty while the window is open. */
+  grants: Record<string, HeldGrant>;
+  /** The helper handed this session over (its window closed in the normal way), and when. */
+  held?: number;
+  /** The agent's program and the folders of its settings (paths only, never a key or a token). */
+  bin?: string;
+  env?: Record<string, string>;
+  /** Codex: the launcher, the app folder (for OpenCode's start through peerlink). */
+  app?: string;
+}
+
+export interface WakeFile {
+  v: 1;
+  /** The person turned the background work off: nothing is installed, no session is held. */
+  off?: true;
+  sessions: Record<string, WakeRecord>;
+}
+
+const empty = (): WakeFile => ({ v: 1, sessions: {} });
+const FILE = "wake";
+
+export async function loadWake(): Promise<WakeFile> {
+  const f = await readJson<WakeFile>(homeFile(`${FILE}.json`));
+  return f && f.v === 1 && f.sessions && typeof f.sessions === "object" ? f : empty();
+}
+
+export const updateWake = (fn: (f: WakeFile) => WakeFile | void): Promise<WakeFile> =>
+  updateJson<WakeFile>(FILE, empty, (f) => fn(f && f.v === 1 && f.sessions ? f : Object.assign(f, empty())));
+
+/** A new second address: the form of a session name (endpoints.ts), random, with no meaning. */
+export const newWakeId = (): string => {
+  const abc = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "e";
+  for (const b of randomBytes(19)) out += abc[b % abc.length];
+  return out;
+};
+export const isWakeId = (x: unknown): x is string => typeof x === "string" && /^e[a-z0-9]{19}$/.test(x);
+
+/** The variables of the agent's own folders: paths that the run needs to find the same settings as the window. */
+export const RUN_ENV = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "GEMINI_CLI_HOME", "PEERLINK_HOME", "PEERLINK_BIN_DIR"] as const;
+
+/** Is this record one that the service holds now? (Handed over, with a grant, a conversation and a folder.) */
+export const isHeld = (r: WakeRecord | undefined | null): r is WakeRecord =>
+  Boolean(r && typeof r.held === "number" && isWakeId(r.wake) && typeof r.conv === "string" && r.conv && typeof r.dir === "string" && r.dir && r.grants && Object.keys(r.grants).length > 0);
+
+// ------------------------------------------------------------------ the service process and its socket
+
+export interface ServiceInfo {
+  pid: number;
+  sock: string;
+  started_at: number;
+  version: string;
+}
+
+export const runDir = (): string => path.join(peerlinkHome(), "run");
+const infoPath = (): string => path.join(runDir(), "service.json");
+
+/** The socket of the service: a file in the run folder; a pipe on Windows; a private folder when the path is too long. */
+export function serviceSocket(): string {
+  const mark = createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 16);
+  if (process.platform === "win32") return `\\\\.\\pipe\\peerlink-service-${mark}`;
+  const p = path.join(runDir(), "service.sock");
+  if (Buffer.byteLength(p) < 100) return p;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  return path.join(os.tmpdir(), `peerlink-${uid}-${mark.slice(0, 8)}`, "service.sock");
+}
+
+/** The service that runs now, or null. */
+export function serviceInfo(): ServiceInfo | null {
+  try {
+    const i = JSON.parse(readFileSync(infoPath(), "utf8")) as ServiceInfo;
+    return i && Number.isInteger(i.pid) && typeof i.sock === "string" && pidAlive(i.pid) ? i : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeServiceInfo(i: ServiceInfo): Promise<void> {
+  await fs.mkdir(runDir(), { recursive: true, mode: 0o700 });
+  await writeFileAtomic(infoPath(), JSON.stringify(i), { mode: 0o600 });
+}
+
+export function clearServiceInfo(pid = process.pid): void {
+  try {
+    const i = JSON.parse(readFileSync(infoPath(), "utf8")) as ServiceInfo;
+    if (i.pid === pid) rmSync(infoPath(), { force: true });
+  } catch {
+    /* gone */
+  }
+}
+
+/** One question to the service, one answer. null: no service, or no answer in `ms`. */
+export function askService(msg: Record<string, unknown>, ms = 3000): Promise<Record<string, unknown> | null> {
+  const info = serviceInfo();
+  if (!info) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let buf = "";
+    let done = false;
+    const c = net.connect(info.sock);
+    c.setEncoding("utf8");
+    const finish = (v: Record<string, unknown> | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      c.destroy();
+      resolve(v);
+    };
+    const t = setTimeout(() => finish(null), ms);
+    c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+    c.on("data", (d: string) => {
+      buf += d;
+      if (buf.length > 4 * 1024 * 1024) return finish(null);
+      const i = buf.indexOf("\n");
+      if (i < 0) return;
+      try {
+        const v = JSON.parse(buf.slice(0, i)) as unknown;
+        finish(v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+      } catch {
+        finish(null);
+      }
+    });
+    c.on("error", () => finish(null));
+    c.on("close", () => finish(null));
+  });
+}
+
+// ------------------------------------------------------------------ the mark of a run (two writers)
+
+export interface RunMark {
+  /** The run's id (random), the service's process and the agent's process. */
+  run: string;
+  service: number;
+  agent: number | null;
+  endpoint: string;
+  conv: string;
+  /** The person that the run works for (their name on this computer), and since when. */
+  for: string;
+  since: number;
+}
+
+const markName = (conv: string): string => `wake-${createHash("sha256").update(conv).digest("hex").slice(0, 24)}.json`;
+export const markPath = (conv: string): string => path.join(runDir(), markName(conv));
+
+export async function writeMark(m: RunMark): Promise<void> {
+  await fs.mkdir(runDir(), { recursive: true, mode: 0o700 });
+  await writeFileAtomic(markPath(m.conv), JSON.stringify(m), { mode: 0o600 });
+}
+
+export function clearMark(conv: string): void {
+  rmSync(markPath(conv), { force: true });
+}
+
+/** The run that works in this conversation now, or null. A mark of a service that is gone is no run. */
+export function runIn(conv: string | null | undefined): RunMark | null {
+  if (!conv) return null;
+  try {
+    const m = JSON.parse(readFileSync(markPath(conv), "utf8")) as RunMark;
+    if (!m || m.conv !== conv || !pidAlive(m.service)) return null;
+    return m;
+  } catch {
+    return null;
+  }
+}
+
+/** Every run that works now on this computer. */
+export function runsNow(): RunMark[] {
+  let names: string[] = [];
+  try {
+    names = readdirSync(runDir()).filter((f) => /^wake-[0-9a-f]{24}\.json$/.test(f));
+  } catch {
+    return [];
+  }
+  const out: RunMark[] = [];
+  for (const f of names) {
+    try {
+      const m = JSON.parse(readFileSync(path.join(runDir(), f), "utf8")) as RunMark;
+      if (m && pidAlive(m.service)) out.push(m);
+      else rmSync(path.join(runDir(), f), { force: true });
+    } catch {
+      /* half written: the next look */
+    }
+  }
+  return out.sort((a, b) => a.since - b.since);
+}
+
+// ------------------------------------------------------------------ the history of runs
+
+/** How a run ended. */
+export type RunEnd = "replied" | "done" | "needs_yes" | "no_progress" | "far_limit" | "stopped" | "not_started" | "service_stopped";
+
+export interface RunLine {
+  /** The person's name on this computer, the session's name. */
+  who: string;
+  session: string;
+  at: number;
+  ms: number;
+  end: RunEnd;
+}
+
+const HISTORY = "wake-history";
+const HISTORY_MAX = 50;
+
+export async function addRunLine(l: RunLine): Promise<void> {
+  await updateJson<{ v: 1; runs: RunLine[] }>(HISTORY, () => ({ v: 1, runs: [] }), (h) => {
+    h.runs = [...(Array.isArray(h.runs) ? h.runs : []), l].slice(-HISTORY_MAX);
+  });
+}
+
+export async function runLines(): Promise<RunLine[]> {
+  const h = await readJson<{ runs?: RunLine[] }>(homeFile(`${HISTORY}.json`));
+  return Array.isArray(h?.runs) ? h.runs : [];
+}
+
+const hhmm = (t: number): string => {
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const spanWords = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${(ms / 3_600_000).toFixed(1)} h`);
+const END_WORDS: Record<RunEnd, string> = {
+  replied: "replied",
+  done: "done, no reply",
+  needs_yes: "stopped at a step that needs your yes",
+  no_progress: "stopped: no progress for 15 minutes",
+  far_limit: "stopped after 6 hours",
+  stopped: "you stopped it",
+  not_started: "could not start",
+  service_stopped: "ended when the background work was turned off",
+};
+
+/** One line of the history: "Sara 14:02, 2 min, replied". */
+export const runLineText = (l: RunLine): string => `${l.who} ${hhmm(l.at)}, ${spanWords(l.ms)}, ${END_WORDS[l.end] ?? l.end}`;
+export const clock = hhmm;

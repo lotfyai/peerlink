@@ -188,8 +188,13 @@ export interface KeyChangePlain extends BoundFields {
 export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared" | "waiting_open" | "dropped";
 export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open", "dropped"];
 
-/** Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or a task ran too long. */
-export type DropReason = "unreadable" | "full" | "time_limit";
+/**
+ * Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or a task ran too long.
+ * From the background service of a closed session (WAKE): "closed" (the sender has no strong row there, so nothing opens),
+ * "not_opened" (the agent could not start: `note` says why), "no_progress" and "far_limit" (the run was ended),
+ * "stopped" (the person there ended the run).
+ */
+export type DropReason = "unreadable" | "full" | "time_limit" | "closed" | "not_opened" | "no_progress" | "far_limit" | "stopped";
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";
@@ -204,6 +209,11 @@ export interface ReceiptPlain extends BoundFields {
   eta_s?: number;
   /** Only with state "dropped". */
   why?: DropReason;
+  /**
+   * WAKE, from the background service of a closed session, in fixed words of that peerlink or the agent's own name of a
+   * step (with "waiting_approval": the step that needs the person's yes). At most 160 characters; shown as data, cleaned.
+   */
+  note?: string;
 }
 
 /**

@@ -80,9 +80,10 @@ afterAll(async () => {
   }
 });
 
-describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a session by itself", () => {
-  it("the code calls no agent command that starts or resumes a session or sends it a prompt", () => {
-    const files = [...readdirSync(SRC).map((f) => path.join(SRC, f)), ...readdirSync(HOOKS).map((f) => path.join(HOOKS, f))].filter((f) => /\.(ts|mjs)$/.test(f));
+describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a session by itself; the one exception is a closed session with a strong row (wake.ts)", () => {
+  it("the code calls no agent command that starts or resumes a session or sends it a prompt, outside wake.ts", () => {
+    // wake.ts is the one file that starts an agent (a closed session opens by itself, WAKE-028): its own rules are below.
+    const files = [...readdirSync(SRC).map((f) => path.join(SRC, f)), ...readdirSync(HOOKS).map((f) => path.join(HOOKS, f))].filter((f) => /\.(ts|mjs)$/.test(f) && path.basename(f) !== "wake.ts");
     const forbidden = [/["']--resume["']/, /["']exec["'],/, /\bclaude\b[^\n]*["']-p["']/, /["']--print["']/, /turn\/start/, /thread\/resume/, /thread\/start/, /\bopencode\b[^\n]*["']run["']/, /["']--prompt["']/];
     for (const f of files) {
       const text = readFileSync(f, "utf8");
@@ -91,6 +92,29 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     // The only way peerlink wakes Codex: `codex queue` into the open session's own thread, without --resume.
     const sa = readFileSync(path.join(SRC, "session-app.ts"), "utf8");
     expect(sa).toContain('["queue", "--thread", thread, "--message", line]');
+  });
+
+  it("wake.ts: an agent is started only there, only by the background service, and the prompt is one fixed line of peerlink", () => {
+    const wake = readFileSync(path.join(SRC, "wake.ts"), "utf8");
+    // One prompt, a constant with no part of a message in it.
+    expect(wake).toMatch(/export const WAKE_PROMPT = "peerlink: [^"$`{}]+";/);
+    // Every command line names the prompt by that constant; no text of another person can be put in.
+    const commands = [...wake.matchAll(/c = \{ file: [^}]*args: \[([^\]]*(?:\[[^\]]*\][^\]]*)*)\] \};/g)].map((m) => m[1]!);
+    expect(commands.length).toBe(3);
+    for (const c of commands) expect(c.split("WAKE_PROMPT").length - 1, c).toBe(1);
+    expect(wake).not.toMatch(/\.text\b|plain\.|content\b.*args/);
+    // The program is started without a shell that reads the prompt, and never with a switch that allows more.
+    expect(wake).toContain("if (c.args.filter((a) => a === WAKE_PROMPT).length !== 1) throw");
+    expect(wake).toContain("const bad = c.args.find((a) => STRONGER_SWITCH.test(a));");
+    expect(wake).not.toMatch(/shell:\s*true/);
+    // Only the service starts a run: no other file of peerlink imports the start, and the helper's program does not have it.
+    const users = readdirSync(SRC).filter((f) => /\.ts$/.test(f) && f !== "wake.ts" && /\b(?:startRun|wakeCommand)\b/.test(readFileSync(path.join(SRC, f), "utf8")));
+    expect(users.sort()).toEqual(["service-core.ts", "service.ts"]);
+    // The service starts a run only after the check of the sender's strong row.
+    const core = readFileSync(path.join(SRC, "service-core.ts"), "utf8");
+    expect(core.indexOf("if (!grantHolds(h.rec.grants[o.c.code], o.c, o.plain.created_at))")).toBeGreaterThan(0);
+    expect(core.indexOf("if (!grantHolds(h.rec.grants[o.c.code], o.c, o.plain.created_at))")).toBeLessThan(core.indexOf("h.waiting.push(w);"));
+    expect(core.match(/this\.d\.startRun\(/g)?.length).toBe(1);
   });
 
   it("Codex: before the user's first prompt there is no thread, so nothing is queued and the sender hears that the session is closed; after it a message goes in", async () => {
