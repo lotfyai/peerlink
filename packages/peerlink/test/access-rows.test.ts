@@ -985,7 +985,7 @@ describe("three people, one shared session", () => {
     expect(ep.rows ?? {}).toEqual({});
     const start = (await shop.signal({ event: "SessionStart", source: "resume", session_id: conv })) as { shared_with: string[]; news?: string[] };
     expect(start.shared_with.sort()).toEqual(["Eve", "Sara"]);
-    expect(start.news).toEqual(["Sara is asked first again: a strong row ends with the session. To allow sara always: peerlink share with sara always allow"]);
+    expect(start.news).toEqual(["Sara is asked first again: a strong row ends with the session. To allow sara always: peerlink share sara always"]);
     expect(await status(shop)).toMatch(/^shop {3}● online {3}shared with (Eve and Sara|Sara and Eve)\n/);
     // Sara hears it: her list says that Omar is asked first.
     await until(() => state(sara), (s) => (s.reachable ?? []).some((r: { code: string; access?: string }) => r.code === omar.code && r.access === undefined));

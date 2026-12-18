@@ -46,7 +46,7 @@ In any Claude Code, Codex or Antigravity session, type (the first time in a proj
   peerlink invite              connect with a person (you get a link to send)
   peerlink accept <link>       accept an invite link
   peerlink message sara: <text>   send Sara a message
-  peerlink share with sara     let Sara send to this session (peerlink unshare sara: stop)
+  peerlink share sara          let Sara send to this session (peerlink unshare sara: stop)
   peerlink status              this session and your last messages
 
 OpenCode, for now:

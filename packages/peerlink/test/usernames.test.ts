@@ -132,7 +132,7 @@ describe("an invite with usernames", () => {
     expect((await cmd(sara, line)).say).toBe(`First choose your username: the other person sees it\n\n  The link still works: accept it again after that.\n  ${step}`);
     await take(sara, "sara");
     // Each side gets the other one's username, never the computer's login name. Nothing is shared.
-    expect((await cmd(sara, line)).say).toBe("✓ Connected with lotfy\n\n  No session is shared yet. Each of you shares their own.\n  To let lotfy write to this one: peerlink share with lotfy");
+    expect((await cmd(sara, line)).say).toBe("✓ Connected with lotfy\n\n  No session is shared yet. Each of you shares their own.\n  To let lotfy write to this one: peerlink share lotfy");
     expect(await nextBarNotice(lotfyHome)).toBe("sara accepted your invite");
     expect([await names(saraHome), await names(lotfyHome)]).toEqual([["lotfy"], ["sara"]]);
     expect((await cmd(lotfy, "message sara: hi")).say).toContain("sara shares no session with you yet");

@@ -1580,9 +1580,9 @@ export class SessionApp extends PeerApp {
     const one = gone.length === 1 ? typedName(gone[0]!) : "<name>";
     const line = (long: string, brief: string): string => (short ? brief : long);
     return [
-      ...(who.length ? [line(`This new session is shared with nobody. To share it: peerlink share with ${name}`, `new session. To share it: peerlink share with ${name}`)] : []),
+      ...(who.length ? [line(`This new session is shared with nobody. To share it: peerlink share ${name}`, `new session. To share it: peerlink share ${name}`)] : []),
       ...(n.carried ? [line("You shared it just before this start.", "you shared it just before this start")] : []),
-      ...(ended.length ? [line(`${and(ended)} ${ended.length === 1 ? "is" : "are"} asked first again: a strong row ends with the session. To allow ${one} always: peerlink share with ${one} always allow`, `${and(ended)}: asked first again`)] : []),
+      ...(ended.length ? [line(`${and(ended)} ${ended.length === 1 ? "is" : "are"} asked first again: a strong row ends with the session. To allow ${one} always: peerlink share ${one} always`, `${and(ended)}: asked first again`)] : []),
       ...(n.was ? [line(`Another open session has the name "${n.was}", so this one is "${this.sessionLabel}" now.`, `this session is "${this.sessionLabel}" now`)] : []),
       ...(n.mcp ? [line("The chat link (MCP) of your last session here does not reach this one. To open it here: peerlink mcp start", "the chat link is off here. To open it: peerlink mcp start")] : []),
       ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" belongs to your last session here. To start it here: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),

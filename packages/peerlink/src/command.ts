@@ -384,7 +384,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
     const known = r.exact.length === 1 ? (await loadContacts()).find((c) => isPerson(c, r.exact[0]!.contact_id)) : undefined;
     // (New keys: a new link is the way to connect again.)
-    if (known && !known.key_mismatch && !known.key_confirm) return { say: `${known.name} is already a contact. To send a message: peerlink message ${short(known)}: <text>\nTo let ${known.name} send to this session too, type in it: peerlink share with ${short(known)}` };
+    if (known && !known.key_mismatch && !known.key_confirm) return { say: `${known.name} is already a contact. To send a message: peerlink message ${short(known)}: <text>\nTo let ${known.name} send to this session too, type in it: peerlink share ${short(known)}` };
     const r2 = await invite(app, known);
     // (Words are not a name: the contact gets the username of the person who accepts.)
     return known ? r2 : { ...r2, say: `${String(r2.say)}\n  "${rest1}" is not saved: each person has their own username.` };
@@ -579,7 +579,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const had = await app.unshareWith(c);
     return {
       say: had
-        ? answer(done(`${c.name} cannot write to this session any more`), { notes: [later(app, c.name)], next: step("share it again", `peerlink share with ${short(c)}`) })
+        ? answer(done(`${c.name} cannot write to this session any more`), { notes: [later(app, c.name)], next: step("share it again", `peerlink share ${short(c)}`) })
         : `${c.name} could not write to this session anyway`,
     };
   }
@@ -881,7 +881,7 @@ async function share(app: SessionApp, names: string, typed = false): Promise<Rec
   });
   if (!people) return { status: "not_done", say: answer(failed("Not shared"), { notes: [`No contact is named "${firstWord.slice(0, 40)}".`], next: step("choose from a list", "peerlink share") }) };
   const { people: picked, row } = people;
-  if (!picked.length) return { say: "Type the contact's name: peerlink share with <name>" };
+  if (!picked.length) return { say: "Type the contact's name: peerlink share <name>" };
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
   // its number (pick.ts), unless the person's own prompt asked for this share.
   if (!row) {
@@ -1088,7 +1088,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
         : !active.length
           ? step("connect with a person", "peerlink invite")
           : ep && !who.length
-            ? step("share this session", `peerlink share with ${active.length === 1 ? short(active[0]!) : "<name>"}`)
+            ? step("share this session", `peerlink share ${active.length === 1 ? short(active[0]!) : "<name>"}`)
             : null;
   const g = all && app.session !== "terminal" ? await sessionGroups(app) : null;
   return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning()], groups: g ? [{ title: "Shared with you", rows: g.theirs }, { title: "Your sessions", rows: g.mine }] : [] }) };

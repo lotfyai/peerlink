@@ -108,7 +108,7 @@ describe("Claude Code: a session is one conversation", () => {
     next = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("shop") }, { waitOnline: false });
     peers.push(next);
     const start = await next.signal({ event: "SessionStart", source: "startup", session_id: next.conv });
-    expect(start).toEqual({ shared_with: [], linked_with: [], news: ["This new session is shared with nobody. To share it: peerlink share with sara"] });
+    expect(start).toEqual({ shared_with: [], linked_with: [], news: ["This new session is shared with nobody. To share it: peerlink share sara"] });
     expect(await next.signal({ event: "SessionStart", source: "startup", session_id: next.conv })).toEqual({ shared_with: [], linked_with: [] });
     await next.waitOnline();
   }, 60_000);

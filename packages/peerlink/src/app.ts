@@ -1973,7 +1973,7 @@ export class PeerApp {
     const typed = shortName({ name: savedName });
     return {
       // A contact is trust between two people. It opens no session, on neither side.
-      say: answer(done(`Connected with ${savedName}`), { notes: [sameName(savedName, wanted), await this.noShareYet(r.code)], next: isEndpointId(this.session) ? step(`let ${savedName} write to this one`, `peerlink share with ${typed}`) : step("share a session, type in it", `peerlink share with ${typed}`) }),
+      say: answer(done(`Connected with ${savedName}`), { notes: [sameName(savedName, wanted), await this.noShareYet(r.code)], next: isEndpointId(this.session) ? step(`let ${savedName} write to this one`, `peerlink share ${typed}`) : step("share a session, type in it", `peerlink share ${typed}`) }),
       connected: label(saved),
       note: `Connected with ${label(saved)}.`,
     };
@@ -2054,7 +2054,7 @@ export class PeerApp {
     const name = saved.name;
     const low = shortName({ name });
     return {
-      text: `${label(saved)} accepted your invite. ${[sameName(name, wanted), await this.noShareYet(saved.code)].filter(Boolean).join(" ")}\nTo let ${name} send to this session: peerlink share with ${low}\nTo ask for one of ${name}'s sessions: peerlink ask ${low} for access\nIf you sent the link to somebody else, type: peerlink remove ${low}`,
+      text: `${label(saved)} accepted your invite. ${[sameName(name, wanted), await this.noShareYet(saved.code)].filter(Boolean).join(" ")}\nTo let ${name} send to this session: peerlink share ${low}\nTo ask for one of ${name}'s sessions: peerlink ask ${low} for access\nIf you sent the link to somebody else, type: peerlink remove ${low}`,
       // The notice belongs to the session where the invite was made.
       meta: (inv.endpoint && (await endpointById(inv.endpoint)) ? { for_session: inv.endpoint } : {}) as Record<string, string>,
     };
@@ -3019,7 +3019,7 @@ export class PeerApp {
         else if (e.rows) delete e.rows[c.code];
       }
     });
-    if (!ep) throw this.notASession(`peerlink share with ${contacts[0] ? shortName(contacts[0]) : "<name>"}`);
+    if (!ep) throw this.notASession(`peerlink share ${contacts[0] ? shortName(contacts[0]) : "<name>"}`);
     this.noticeWaits = false;
     await this.sayShares([ep.id]);
     await Promise.all(contacts.map((c) => this.tellContact(c, "share", { endpoint: ep.id, name: ep.name, ...(row !== "ask" ? { access: row } : {}) })));
@@ -3038,7 +3038,7 @@ export class PeerApp {
       if (on) e.rows = { ...e.rows, [`local:${link.to}`]: { row: "me", since: Date.now(), key: "local", by: process.pid } };
       else if (e.rows) delete e.rows[`local:${link.to}`];
     });
-    if (!ep) throw this.notASession(`peerlink share with ${link.name}`);
+    if (!ep) throw this.notASession(`peerlink share ${link.name}`);
     return had;
   }
 
@@ -4710,7 +4710,7 @@ export class PeerApp {
       const x = l.find((y) => isPerson(y, c.code));
       if (x) x.blocked = false;
     });
-    return { say: answer(done(`${c.name} is not blocked any more`), { notes: ["No session is shared yet."], next: step("share this one", `peerlink share with ${shortName(c)}`) }) };
+    return { say: answer(done(`${c.name} is not blocked any more`), { notes: ["No session is shared yet."], next: step("share this one", `peerlink share ${shortName(c)}`) }) };
   }
 
   /** "remove <name>": delete a contact. The server forgets the code too: a new message from it is a contact request again. */
