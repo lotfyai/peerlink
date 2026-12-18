@@ -15,7 +15,7 @@ import net from "node:net";
 import path from "node:path";
 import { checkBinding, fromB64, fromUtf8, originOf, randomInstanceId, toB64, ulid, utf8, type DropReason, type Envelope, type PeerMsgPlain, type ReceiptPlain, type ReceiptState } from "@peerlink/protocol";
 import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm } from "@peerlink/protocol/sodium";
-import { envNumber, homeFile, pidAlive } from "./fsutil.ts";
+import { testNumber, homeFile, pidAlive } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
 import type { Contact } from "./store.ts";
 import { CAN_WAKE, canWake, failWords, newSigns, readOutput, startRun, wakeCommand, type RunHandle, type RunSigns, type WakeCommand } from "./wake.ts";
@@ -47,9 +47,9 @@ export const SERVICE_MEMORY_GOAL_MB = 90;
 
 export const LIMITS = {
   /** A run that wrote nothing and called no tool for this long is ended. */
-  noProgressMs: envNumber("PEERLINK_WAKE_QUIET_MS", 15 * 60_000),
+  noProgressMs: testNumber("PEERLINK_WAKE_QUIET_MS", 15 * 60_000),
   /** The far limit of a run that makes progress. */
-  farMs: envNumber("PEERLINK_WAKE_FAR_MS", 6 * 3_600_000),
+  farMs: testNumber("PEERLINK_WAKE_FAR_MS", 6 * 3_600_000),
   /** Runs at one time on this computer: an agent program is some hundred MB, and a laptop has 8 or 16 GB. */
   atOnce: 2,
   /** Sessions that the service holds at one time (the server allows 10 connections for one account). */
@@ -57,10 +57,10 @@ export const LIMITS = {
   /** Messages that wait for one session. More: the sender hears "full". */
   waiting: 20,
   /** The loop limits of a window, counted here too: messages of one contact for one session. */
-  perHour: envNumber("PEERLINK_BUDGET_HOUR", 20),
-  perDay: envNumber("PEERLINK_BUDGET_DAY", 100),
+  perHour: testNumber("PEERLINK_BUDGET_HOUR", 20),
+  perDay: testNumber("PEERLINK_BUDGET_DAY", 100),
   /** A run whose helper never asked for the message: peerlink did not load in it. */
-  takeMs: envNumber("PEERLINK_WAKE_TAKE_MS", 120_000),
+  takeMs: testNumber("PEERLINK_WAKE_TAKE_MS", 120_000),
   /** How often a run's limits are looked at. */
   tickMs: 5000,
 };

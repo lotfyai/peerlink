@@ -1,3 +1,4 @@
+import { TEST_BUILD } from "./test-build.ts";
 import { randomBytes } from "node:crypto";
 import { promises as fs, constants as fsc } from "node:fs";
 import os from "node:os";
@@ -30,6 +31,15 @@ export function fullHomePath(): void {
 }
 
 /** A number from the environment; a value that is not a number (or is negative) gives the default. */
+/**
+ * A number that only the tests may set (the limits and times of the background service, the budget of wakes). In every
+ * other build, so in every published one, it is the fixed number (src/test-build.ts): an environment variable never moves
+ * a limit there.
+ */
+export function testNumber(name: string, fallback: number): number {
+  return TEST_BUILD ? envNumber(name, fallback) : fallback;
+}
+
 export function envNumber(name: string, fallback: number): number {
   const v = process.env[name]?.trim();
   const n = Number(v);

@@ -24,7 +24,7 @@ import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, savePicks, withNumbers } from "./pick.ts";
-import { envNumber, homeFile, peerlinkHome } from "./fsutil.ts";
+import { testNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { helperWindow, projectDir, startConversation } from "./session-name.ts";
 import { promisify } from "node:util";
@@ -188,7 +188,7 @@ const STOP_LOOK_MS = process.env.VITEST ? 100 : 2000;
 /** Antigravity CLI: after this time with no hook, a running turn can be one that the person stopped. */
 const AGY_QUIET_MS = process.env.VITEST ? 2000 : 60_000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
-export const BUDGET = { perHour: envNumber("PEERLINK_BUDGET_HOUR", 20), perDay: envNumber("PEERLINK_BUDGET_DAY", 100) };
+export const BUDGET = { perHour: testNumber("PEERLINK_BUDGET_HOUR", 20), perDay: testNumber("PEERLINK_BUDGET_DAY", 100) };
 
 export class SessionApp extends PeerApp {
   bridge: HookBridge | null = null;

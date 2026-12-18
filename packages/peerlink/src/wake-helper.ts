@@ -18,7 +18,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { Envelope } from "@peerlink/protocol";
 import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
-import { envNumber, pidAlive } from "./fsutil.ts";
+import { testNumber, pidAlive } from "./fsutil.ts";
 import { loadState, updateState, type OutgoingRecord } from "./store.ts";
 import * as parent from "./parent.ts";
 import { windowPid } from "./parent.ts";
@@ -491,7 +491,7 @@ export class RunSide {
 const mb = (n: number | null | undefined): string => (typeof n === "number" ? `${n} MB` : "");
 
 /** How long a message to a closed session may stay at "delivered" with no word of a run (a run says "started" or why not). */
-const NOT_KNOWN_MS = envNumber("PEERLINK_WAKE_NOT_KNOWN_MS", 5 * 60_000);
+const NOT_KNOWN_MS = testNumber("PEERLINK_WAKE_NOT_KNOWN_MS", 5 * 60_000);
 
 /**
  * The sender's side of WAKE-006: a message that the background service of a closed session took ("delivered"), and after
