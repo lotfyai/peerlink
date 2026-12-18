@@ -117,7 +117,8 @@ describe("a join meets the rules before any mail", () => {
       expect(r.message).not.toContain("@");
     }
     const all = (await (await fetch("http://outside.test/all")).json()) as Array<{ to: string[] }>;
-    expect(all.filter((m) => /gmail|gmial|mailinator|\.edu|ac\.uk/.test(m.to[0]!))).toEqual([]);
+    // (Only the addresses of this test: other test files send mail to their own.)
+    expect(all.filter((m) => /^omar@(?:gmail\.com|mail\.gmail\.com|gmial\.com|mailinator\.com|cs\.example\.edu|ox\.ac\.uk)$/.test(m.to[0]!))).toEqual([]);
   });
 
   it("ORG-034, a public domain that is in no list, with the mail server of gmail, of outlook.com or of Yahoo: refused, and no mail", async () => {

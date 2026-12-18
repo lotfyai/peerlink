@@ -4,8 +4,43 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import os from "node:os";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { CLI, barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { MIN_CODEX } from "../src/setup.ts";
+
+const TTY = new URL("fixtures/tty.mjs", import.meta.url).href;
+const kids: ChildProcess[] = [];
+const QUESTION = /Username:|for ever\? \(yes or no\)|\(Enter: skip\):|\(Enter: later\):/;
+/** The real program. `answers`: what a person types, one after the other, each after a question shows. */
+function cli(args: string[], env: Record<string, string>, opts: { tty?: boolean; answers?: string[] } = {}): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    const c = spawn(process.execPath, [CLI, ...args], { env: { ...(process.env as Record<string, string>), ...(opts.tty ? { TERM: "xterm", NO_COLOR: "1", NODE_OPTIONS: `--import=${TTY}`, PEERLINK_TEST_TTY: "1" } : {}), ...env } });
+    kids.push(c);
+    let out = "";
+    const answers = [...(opts.answers ?? [])];
+    let seen = 0;
+    const on = (d: Buffer) => {
+      out += d.toString();
+      const n = out.split(QUESTION).length - 1;
+      if (n > seen && answers.length) {
+        seen = n;
+        c.stdin.write(`${answers.shift()!}\n`);
+        if (!answers.length) c.stdin.end();
+      }
+    };
+    c.stdout.on("data", on);
+    c.stderr.on("data", on);
+    if (!opts.answers?.length) c.stdin.end();
+    const late = setTimeout(() => c.kill("SIGKILL"), 40_000);
+    c.on("close", (code) => {
+      clearTimeout(late);
+      // (A terminal folds long lines and moves the cursor: the words are what counts.)
+      resolve({ code, out: out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\s+/g, " ") });
+    });
+  });
+}
 
 let relay: LocalRelay;
 const homes: Record<string, string> = {};
@@ -79,6 +114,7 @@ beforeAll(async () => {
   for (const [p, name] of [[omar, "omar"], [sara, "sara"], [ali, "ali-k"], [lina, "lina"]] as const) expect((await typed(p, `username ${name} yes`)).say).toContain(`You are ${name}, for ever`);
 }, 120_000);
 afterAll(async () => {
+  for (const k of kids) k.kill("SIGKILL");
   for (const p of peers) await p.close();
   await relay?.dispose();
   for (const h of Object.values(homes)) await fs.rm(h, { recursive: true, force: true });
@@ -347,4 +383,81 @@ describe("leaving", () => {
     expect(await join(sara, `sara@${D}`)).toMatch(new RegExp(`^✓ You are in the org ${D.replace(".", "\\.")}\\n\\n  omar sees your username now\\.`));
     expect((await mails(`sara@${D}`)).length).toBe(before + 1);
   });
+});
+
+describe("the real program in a terminal", () => {
+  const envFor = async (name: string): Promise<Record<string, string>> => {
+    const d = await fs.mkdtemp(path.join(os.tmpdir(), `pl-term-${name}-`));
+    homes[`term-${name}`] = d;
+    const codex = path.join(d, "codex");
+    await fs.writeFile(codex, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli ${MIN_CODEX}"; exit 0; }\nexit 1\n`, { mode: 0o755 });
+    return {
+      PEERLINK_HOME: path.join(d, ".peerlink"), PEERLINK_BIN_DIR: path.join(d, "bin"), PEERLINK_CLAUDE_BIN: path.join(d, "no-claude"), CLAUDE_CONFIG_DIR: path.join(d, "claude"),
+      PEERLINK_CODEX_BIN: codex, CODEX_HOME: path.join(d, "codex-home"), XDG_CONFIG_HOME: path.join(d, "xdg"), XDG_DATA_HOME: path.join(d, "data"), PEERLINK_ZSH_DIRS: path.join(d, "zsh"), GEMINI_CLI_HOME: path.join(d, "gem"),
+      PEERLINK_OPENCODE_BIN: path.join(d, "no-oc"), PEERLINK_DEFAULT_RELAY: relay.url, SHELL: "/bin/sh", PATH: `${path.join(d, "bin")}:${process.env.PATH}`,
+    };
+  };
+  const SETUP_D = "setup.example";
+  let env: Record<string, string>;
+
+  it.skipIf(process.platform === "win32")("ORG-002/ORG-197, setup: one new line after the username; the address, then the open question; Enter means later, and setup ends as before", async () => {
+    env = await envFor("setup");
+    const r = await cli(["setup"], env, { tty: true, answers: ["nour", "yes", `nour@${SETUP_D}`, ""] });
+    expect(r.code, r.out).toBe(0);
+    const out = r.out;
+    // The order of the page: the username, the one new line, the mail, the question for the code.
+    const at = (t: string) => out.indexOf(t);
+    expect(at("Take \"nour\" for ever? (yes or no)")).toBeGreaterThan(0);
+    expect(at("Work mail address, to see your colleagues (Enter: skip):")).toBeGreaterThan(at("Take \"nour\" for ever?"));
+    expect(at(`A mail with a code is on its way to n···@${SETUP_D}. It can take a minute. Look in spam too.`)).toBeGreaterThan(at("(Enter: skip):"));
+    expect(at("Code from the mail (Enter: later):")).toBeGreaterThan(at("A mail with a code is on its way"));
+    expect(at("You can finish in the next 15 minutes: peerlink <the 8 digits>")).toBeGreaterThan(at("(Enter: later):"));
+    // Setup itself is complete, and the account is an individual until the code is used.
+    expect(at("✓ Ready, nour")).toBeGreaterThan(at("You can finish in the next 15 minutes"));
+    expect((await mails(`nour@${SETUP_D}`)).length).toBe(1);
+  }, 90_000);
+
+  it.skipIf(process.platform === "win32")("ORG-199, the later way in a terminal joins; ORG-003, a second setup does not ask again; ORG-135, every org line works with no agent", async () => {
+    const code = await codeOf(`nour@${SETUP_D}`);
+    const joined = await cli(code.split(" "), env, { tty: true });
+    expect(joined.out).toContain(`You are in the org ${SETUP_D}`);
+    expect(joined.out).toContain("You are the first one here. A colleague who joins sees your username: nour");
+    const again = await cli(["setup"], env, { tty: true, answers: [] });
+    expect(again.out).not.toContain("Work mail address");
+    expect(again.out).toContain("Ready, nour");
+    const list = await cli(["org"], env, { tty: true });
+    expect(list.out).toContain(`${SETUP_D} only you yet`);
+    // No address and no code are in a file of this computer.
+    const state = await fs.readFile(path.join(env.PEERLINK_HOME!, "state.json"), "utf8");
+    expect(state).toContain(`n···@${SETUP_D}`);
+    expect(state).not.toContain(`nour@${SETUP_D}`);
+    expect(state).not.toContain(code.replace(" ", ""));
+    // ORG-094: the question of `uninstall --local` names the line for this account.
+    const local = await cli(["uninstall", "--local"], env, { tty: true, answers: [] });
+    expect(local.out).toContain("This account stays in the list of your org. To take it off, type with another account of the same mail address: peerlink org leave nour");
+    const left = await cli(["org", "leave"], env, { tty: true });
+    expect(left.out).toContain(`You left the org ${SETUP_D}`);
+    expect((await cli(["org", "leave"], env, { tty: true })).out).toContain("You are in no org");
+  }, 90_000);
+
+  it.skipIf(process.platform === "win32")("ORG-190, `peerlink org` in a terminal asks the two questions; a public domain at the first one, then Enter: Individual. ORG-202: from a script nothing is asked and nothing is sent", async () => {
+    const r = await cli(["org"], env, { tty: true, answers: ["nour@gmail.com", ""] });
+    expect(r.out).toContain("With a work mail address you see the usernames of your colleagues, and they see yours.");
+    expect(r.out).toContain("No org for gmail.com");
+    expect(r.out.split("Work mail address, to see your colleagues (Enter: skip):").length - 1).toBe(2);
+    // With the address in the line: only the question for the code.
+    const one = await cli(["org", `nour2@${SETUP_D}`], env, { tty: true, answers: [""] });
+    expect(one.out).not.toContain("(Enter: skip):");
+    expect(one.out).toContain(`A mail with a code is on its way to n···@${SETUP_D}.`);
+    expect(one.out).toContain("You can finish in the next 15 minutes: peerlink <the 8 digits>");
+    // A script, a pipe, an agent's shell: an address needs a person. The line is said without the address.
+    const before = (await mails(`nour3@${SETUP_D}`)).length;
+    const script = await cli(["org", `nour3@${SETUP_D}`], env);
+    expect(script.code).toBe(2);
+    expect(script.out).toContain("type: peerlink org <your work mail address>");
+    expect(script.out).not.toContain("nour3@");
+    expect((await mails(`nour3@${SETUP_D}`)).length).toBe(before);
+    // Reading the own state is fine from a script.
+    expect((await cli(["org"], env)).out).toContain("You use peerlink as an individual");
+  }, 90_000);
 });
