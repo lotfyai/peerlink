@@ -118,7 +118,12 @@ export async function main() {
   ep = ofThisWindow(byDir, ep, info.session_id);
   const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
   const state = readJson(path.join(home(), "state.json"));
-  const shared = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
+  // The row of each sender (a strong row is said by its own words; no row: the owner is asked first).
+  const rowOf = (code) => (["always", "me"].includes(ep?.rows?.[code]?.row) ? ep.rows[code].row : null);
+  const open = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked);
+  const nameOf = (code) => clean(contacts.find((c) => c.code === code)?.name ?? code);
+  const shared = open.filter((code) => !rowOf(code)).map(nameOf);
+  const strong = open.filter(rowOf).map((code) => (rowOf(code) === "me" ? `${nameOf(code)} is you` : `${nameOf(code)} always allowed`));
   // The helper writes run/state-<session>.json (online, working, lost, failed); a helper that is gone: closed.
   let status = null;
   const st = ep?.id ? readJson(path.join(home(), "run", `state-${ep.id}.json`)) : null;
@@ -202,7 +207,7 @@ export async function main() {
     const others = shared.filter((x) => x !== item?.who);
     const listed = full && others.length < shared.length;
     const order = listed ? [...others.slice(0, names - 1), item.who, ...others.slice(names - 1)] : shared;
-    const m = insideMark(status, order, { names, color });
+    const m = insideMark(status, order, { names, color, strong });
     const text = item && (listed ? item.short : item.full);
     const words = [m.quiet ? dim(m.words) : m.words, ...(here && full ? [text && (color && item.color ? paint(palette[item.color], text) : text), chat].filter(Boolean) : [])].join(" · ");
     return `${before}peer>${color ? paint(status ? palette[status] : AZURE, m.sign) : m.sign} ${words}<link`;

@@ -120,7 +120,7 @@ describe("files between contacts", () => {
 
   it("a changed byte: the receiver refuses the file, and the sender's timeline says why", async () => {
     const flipper = await session(sara, "flipper", { PEERLINK_TEST_FLIP_BYTE: "1" });
-    await cmd(flipper, "share with ali");
+    await cmd(flipper, "share with ali always allow");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/flipper"));
     await yes(aliApp, "file sara/flipper: notes.md");
     await until(async () => peerText(flipper), (t) => t.includes("Ali sent notes.md"));
@@ -151,14 +151,17 @@ describe("files between contacts", () => {
 
   it("the receiver is offline for a while: the file waits, then she gets it", async () => {
     const later = await session(sara, "later");
-    await cmd(later, "share with ali");
+    await cmd(later, "share with ali always allow");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/later"));
     await later.close();
     await yes(aliApp, "file sara/later: notes.md");
     await new Promise((r) => setTimeout(r, 1500));
     const back = await session(sara, "later", { CLAUDE_CODE_SESSION_ID: later.conv });
-    // The same conversation, opened again, stays shared: the file line comes in.
-    await until(async () => peerText(back), (t) => t.includes("Ali sent notes.md"), 30_000);
+    // The same conversation, opened again, stays shared. Its strong row ended with the session, so the message with the
+    // file asks first: the person sees the file line on the screen, and nothing is downloaded.
+    await back.waitEvent((e) => e.meta.kind === "peer" && e.meta.access === "wait", 30_000);
+    expect(String(((await back.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("  │ Ali sent notes.md");
+    await back.signal({ event: "RunCommand", args: "no", prefixed: true });
     const got = await yes(back, "get notes.md");
     expect(got.data.say).toContain("✓ notes.md is saved, ");
   }, 60_000);

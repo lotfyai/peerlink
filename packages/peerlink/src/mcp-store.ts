@@ -16,6 +16,12 @@ export interface McpDoor {
   apps: Record<string, McpApp>;
   /** One new app may connect until then ("mcp start"); 0 after it came. This computer checks it too, not only the server. */
   until?: number;
+  /**
+   * The strong row that the owner chose for the chat apps of this session (access.ts), and when. None: the owner is
+   * asked first for each message. It ends with the session, like every strong row.
+   */
+  row?: "always" | "me";
+  row_since?: number;
 }
 interface McpFile {
   v: 1;
@@ -48,6 +54,26 @@ export async function mcpLine(session: string): Promise<string | null> {
   if (!d) return null;
   const who = names(d);
   return who.length ? `${and(who)} can ask this session (chat). To stop it: peerlink mcp stop` : "this session is open for a chat app, and none is connected. To close it: peerlink mcp stop";
+}
+
+/** The strong row of this session's chat apps now, or null (asked first). */
+export async function chatRow(session: string): Promise<{ row: "always" | "me"; since: number } | null> {
+  const d = await mcpDoorOf(session);
+  return d && (d.row === "always" || d.row === "me") && typeof d.row_since === "number" ? { row: d.row, since: d.row_since } : null;
+}
+
+/** Choose the row for this session's chat apps ("ask": none), or end it with the session. true: there was a door. */
+export async function setChatRow(session: string, row: "always" | "me" | "ask"): Promise<boolean> {
+  let had = false;
+  if (!(await mcpDoorOf(session))) return had;
+  await changeMcp((f) => {
+    const d = f.doors[session];
+    if (!d) return;
+    had = true;
+    if (row === "ask") (delete d.row, delete d.row_since);
+    else (d.row = row), (d.row_since = Date.now());
+  });
+  return had;
 }
 
 /** The chat app behind "mcp:<app>" in this session. */

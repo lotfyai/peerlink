@@ -31,6 +31,10 @@ export interface HookSignal {
   fresh?: boolean;
   /** RunCommand: the exact words the user typed (the hook fast path). */
   args?: string;
+  /** Scheduled: the prompts (SHA-256) that the agent scheduled for later just now. */
+  hashes?: string[];
+  /** RunCommand, UserPromptSubmit: the whole prompt (SHA-256): a prompt that an agent scheduled is not the person's typed line. */
+  prompt_hash?: string;
   /** RunCommand: the words are in this private file in peerlink's run folder (a big paste); read once, then deleted. */
   args_file?: string;
   /** RunCommand: the user typed "peerlink" before the command (then line breaks in a message are the message's). */
@@ -220,9 +224,9 @@ export class HookBridge {
   }
 
   /** Tell the attached plugin (OpenCode) that the helper guarded the current turn (read_held, read <file>). */
-  tellTaint(from: string, hook: string | null): void {
+  tellTaint(from: string, hook: string | null, access: "wait" | "allowed" | "yes" | null = null): void {
     const c = this.attached;
-    if (c && !c.destroyed) c.write(`${JSON.stringify({ type: "taint", from, hook })}\n`);
+    if (c && !c.destroyed) c.write(`${JSON.stringify({ type: "taint", from, hook, ...(access ? { access } : {}) })}\n`);
   }
 
   /** Give one event to the attached plugin. Not attached, or no answer in 5 s: ok=false. */

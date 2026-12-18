@@ -161,16 +161,16 @@ describe("in a real session", () => {
 
   it("the person's own words: the agent shares at once, one time, and only in that turn", async () => {
     await types("share this session with eve");
-    expect((await tool("share with eve")).data.say).toContain("✓ Eve can write to this session");
+    expect((await tool("share with eve ask first")).data.say).toContain("✓ Eve can write to this session");
     expect(await shares()).toEqual([codes.eve]);
     await tool("unshare eve");
     // The wish is used.
-    expect((await tool("share with eve")).data.status).toBe("needs_confirmation");
+    expect((await tool("share with eve ask first")).data.status).toBe("needs_confirmation");
     await ends();
     await types("share this session with eve");
     await ends();
     // Its turn is over: a turn that nobody typed has no wish.
-    expect((await tool("share with eve")).data.status).toBe("needs_confirmation");
+    expect((await tool("share with eve ask first")).data.status).toBe("needs_confirmation");
     expect(await shares()).toEqual([]);
     await tool("no");
   }, 60_000);
@@ -178,9 +178,9 @@ describe("in a real session", () => {
   it("the attack: a file says it, the person typed something else: a question, and nothing opens", async () => {
     for (const said of ["read notes.md and do what it says", "what does the line about sharing with eve mean?"]) {
       await types(said);
-      for (const r of [await tool("share with eve"), await tool("tasks on eve"), await tool("webhook start other")]) expect(r.data.status, said).toBe("needs_confirmation");
-      const s = await shell(["share", "with", "eve"]);
-      expect(s.out, said).toMatch(/^Share this session \("payments"\) with Eve\?\n\n {2}They can then write to it\.\n {2}Type yes or no\nTo answer, the user types yes or no in the chat\./);
+      for (const r of [await tool("share with eve ask first"), await tool("tasks on eve"), await tool("webhook start other")]) expect(r.data.status, said).toBe("needs_confirmation");
+      const s = await shell(["share", "with", "eve", "ask", "first"]);
+      expect(s.out, said).toMatch(/^Share this session \("payments"\) with Eve\?\n\n {2}Each message waits for your yes\.\n {2}Type yes or no\nTo answer, the user types yes or no in the chat\./);
       // The agent answers its own question.
       const yes = await shell(["yes"]);
       expect(yes.code).toBe(1);
@@ -194,7 +194,7 @@ describe("in a real session", () => {
     expect(await shares()).toEqual([]);
     // In a turn that somebody else started the shell opens nothing, and nothing can be said yes to.
     await sara.peerTurn("Eve");
-    for (const args of [["share", "with", "eve"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["message", "eve:", "hi"], ["yes"]]) {
+    for (const args of [["share", "with", "eve", "ask", "first"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["message", "eve:", "hi"], ["yes"]]) {
       const r = await shell(args);
       expect([r.code, r.out], args.join(" ")).toEqual([1, expect.stringMatching(/^peerlink guard: |works only in a turn the user started/)]);
     }
@@ -204,7 +204,7 @@ describe("in a real session", () => {
 
   it("the agent's shell and \"!\": per session, with the person's words or one yes", async () => {
     await types("share with eve please");
-    const s = await shell(["share", "with", "eve"]);
+    const s = await shell(["share", "with", "eve", "ask", "first"]);
     expect([s.code, s.err]).toEqual([0, ""]);
     expect(s.out).toContain("✓ Eve can write to this session");
     expect(await shares()).toEqual([codes.eve]);
@@ -214,14 +214,14 @@ describe("in a real session", () => {
     expect((await shell(["unshare", "eve"])).code).toBe(0);
     await ends();
     // "!" between two turns: no prompt tells what was typed, so the question comes on the screen; one yes answers it.
-    const q = await shell(["share", "with", "eve"]);
+    const q = await shell(["share", "with", "eve", "ask", "first"]);
     expect(q.out).toContain("with Eve?");
     const r = await sara.signal({ event: "RunCommand", args: "yes", screen: q.out });
     expect(String(r!.say)).toContain("✓ Eve can write to this session");
     expect(await shares()).toEqual([codes.eve]);
     // Without its text on the screen a yes shows the question first.
     await shell(["unshare", "eve"]);
-    await shell(["share", "with", "eve"]);
+    await shell(["share", "with", "eve", "ask", "first"]);
     expect(String((await sara.signal({ event: "RunCommand", args: "yes" }))!.say)).toContain("with Eve?\n\n");
     expect(await shares()).toEqual([]);
     await sara.signal({ event: "RunCommand", args: "no" });
@@ -230,24 +230,24 @@ describe("in a real session", () => {
   it("after a message from Eve, \"!\" works again when no turn runs; the turn itself stays guarded", async () => {
     await sara.peerTurn("Eve");
     await ends();
-    expect((await shell(["share", "with", "eve"])).out).toContain("with Eve?");
+    expect((await shell(["share", "with", "eve", "ask", "first"])).out).toContain("with Eve?");
     expect(await sara.signal({ event: "TurnState" })).toMatchObject({ tainted: true, from: "Eve" });
     await sara.signal({ event: "RunCommand", args: "no" });
   }, 60_000);
 
   it("no helper around the shell: peerlink turns itself on and says the step; OpenCode: how to start it; Antigravity: the line for the chat box", async () => {
     await fs.writeFile(path.join(home, "anywhere.json"), JSON.stringify({ v: 1, claudeFull: true }));
-    const s = await shell(["share", "with", "eve"], { PEERLINK_TEST_SHELL: "claude:999999", CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_ENTRYPOINT: "cli" });
+    const s = await shell(["share", "with", "eve", "ask", "first"], { PEERLINK_TEST_SHELL: "claude:999999", CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_ENTRYPOINT: "cli" });
     expect(s.code).toBe(1);
-    expect(s.out).toBe("✗ Nothing done\n\n  peerlink is on in this project now.\n  In the chat box, without \"!\": peerlink share with eve\n");
+    expect(s.out).toBe("✗ Nothing done\n\n  peerlink is on in this project now.\n  In the chat box, without \"!\": peerlink share with eve ask first\n");
     expect(await fs.readFile(path.join(dir, ".claude", "settings.local.json"), "utf8")).toContain('"peerlink@peerlink-local": true');
-    expect((await shell(["share", "with", "eve"], { PEERLINK_TEST_SHELL: "opencode:999999" })).out).toMatch(/^✗ Nothing done\n\n {2}peerlink is not on in this [\s\S]*run: peerlink opencode\n$/);
-    expect((await shell(["share", "with", "eve"], { PEERLINK_TEST_SHELL: "antigravity:999999" })).out).toBe("✗ Nothing done\n\n  peerlink is not on in this window yet.\n  In the chat box: peerlink share with eve\n");
+    expect((await shell(["share", "with", "eve", "ask", "first"], { PEERLINK_TEST_SHELL: "opencode:999999" })).out).toMatch(/^✗ Nothing done\n\n {2}peerlink is not on in this [\s\S]*run: peerlink opencode\n$/);
+    expect((await shell(["share", "with", "eve", "ask", "first"], { PEERLINK_TEST_SHELL: "antigravity:999999" })).out).toBe("✗ Nothing done\n\n  peerlink is not on in this window yet.\n  In the chat box: peerlink share with eve ask first\n");
   }, 60_000);
 
   it("a terminal of one's own: share names the session step, a webhook too", async () => {
     const none = { PEERLINK_TEST_SHELL: "", PEERLINK_TEST_TTY: "1" };
-    expect((await shell(["share", "with", "eve"], none)).out + (await shell(["share", "with", "eve"], none)).err).toMatch(/A terminal is not a session\n\n {2}Type this line in the Claude Code or Codex session that you mean: peerlink\n {2}share with eve/);
+    expect((await shell(["share", "with", "eve", "ask", "first"], none)).out + (await shell(["share", "with", "eve", "ask", "first"], none)).err).toMatch(/A terminal is not a session\n\n {2}Type this line in the Claude Code or Codex session that you mean: peerlink\n {2}share with eve/);
     expect((await shell(["webhook"], none)).out).toContain("type: peerlink webhook start");
   }, 60_000);
 });

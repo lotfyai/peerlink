@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.3.0-rc.18
+
+- **One list for everybody who can get a session.** `peerlink share with` now shows your contacts, a chat app (`mcp`) and a service (`webhook`). `peerlink share with mcp` and `peerlink share with webhook` work as typed lines too.
+- The list above the input box has an empty line over it: it no longer touches the text above.
+
+- **Three rows for each sender of a session.** `peerlink share with sara` now asks how Sara can use the session. **Ask first**: each message waits, you see all of it, and your agent gets none of it before your yes (`peerlink inbox`, `peerlink yes`, `peerlink no`). **Always allow**: everything from that sender is done at once, commands too. **It's me**: your other computer, your other account or your own chat app; your agent hears that you write from another place. In one line: `peerlink share with sara always allow`. `peerlink mcp start` asks for the same three rows.
+- **One hard rule: nothing from outside changes who has access.** No message in any row, no other person's agent, no chat app and no webhook can share, unshare, choose a row, invite, accept, open a chat address, make a webhook or change keys. Your own agent does it only on your own words, or after your yes.
+- **A strong row ends with the session.** The share stays, and you are asked first again; the next start says so in one line. `unshare`, `block` and `share with <name> ask first` work at once, also while a turn runs.
+- **Update:** every share from before asks first now. Between two people an agent no longer works by itself on a new message: it waits for a yes, or you choose a strong row. A reply to a message that you started still comes with no question. Your own sessions on one computer and webhooks do not change. Both sides need this version: an older helper does not know the rows.
+- **A message that you type while your agent works goes out at once.** (rc.17 kept it until the turn ended.) The turn that runs keeps its own state and its guard, and your agent's own peerlink tools wait for that moment. `/peerlink-inbox` is in the list of slash commands.
+- The agent hears your decision from the hook in peerlink's own words ("your user lets sara give work here", "your user wrote this from another place"). Not proved with a real model yet.
+
 ## 0.3.0-rc.17
 
 - **A task to a closed session no longer looks like it hangs.** Claude Code started a follower for it, which waited up to ten minutes and cost model turns while nothing could change. Now a follower starts only for a task that the other session has; a task that waits shows in the bar, and its result comes as a normal line.

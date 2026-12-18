@@ -45,7 +45,7 @@ const savedIn = (content: string): string => /runs: (.+)$/m.exec(content)![1]!;
 
 /** "peerlink mcp start" in the session, then Connect on the page. */
 async function connect(): Promise<void> {
-  claude = new ChatApp(/https?:\/\/\S+\/s\/[A-Za-z0-9_-]{22}/.exec(await typed("mcp start"))![0]);
+  claude = new ChatApp(/https?:\/\/\S+\/s\/[A-Za-z0-9_-]{22}/.exec(await typed("mcp start it's me"))![0]);
   expect(await claude.connect()).toBe(true);
   await until(async () => /"key"/.test(await fs.readFile(path.join(home, "mcp.json"), "utf8")));
 }
@@ -221,15 +221,20 @@ describe("a file for the chat", () => {
     // The same conversation again: both are its own.
     shop = await start(first.conv);
     shop.userTurns = false;
-    expect((await question()).content).toContain("later.txt");
+    // (The row of the chat app ended with the session: the message asks the person first, and its screen names the file.)
+    const waited = await question();
+    expect(waited.content).not.toContain("later.txt");
     await ends();
+    expect(await typed("inbox")).toContain("later.txt");
+    await typed("no");
+    await typed("mcp it's me");
     expect(await typed("files")).toContain("first.txt");
-    // "mcp start" in a new conversation takes the address over: a link of the old one is dead then.
+    // "mcp start it's me" in a new conversation takes the address over: a link of the old one is dead then.
     const old = await link("too late");
     await shop.close();
     shop = await start();
     shop.userTurns = false;
-    expect(await typed("mcp start")).toContain("This is the address of your last session here");
+    expect(await typed("mcp start it's me")).toContain("This is the address of your last session here");
     expect((await curl(`${old.link}/a.txt`, "x")).status).toBe(410);
     await shop.close();
     shop = await start(first.conv);
