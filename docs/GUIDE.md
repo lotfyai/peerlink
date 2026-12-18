@@ -12,8 +12,8 @@ Each session is private until its owner shares it:
 
 | You type | What happens |
 | --- | --- |
-| `/peer share with ali` | Ali can send to this session. No link, no keys. You choose one of three rows (below). |
-| `/peer share with ali always allow` | The same with the row in the line. Also `ask first` and `it's me`. |
+| `/peer share ali` | Ali can send to this session. No link, no keys. You choose one of three rows (below). |
+| `/peer share ali always` | The same with the row in the line. Also `ask` and `me` (the long words `always allow`, `ask first`, `it's me` work too). |
 | `/peer inbox` | Shows the message that waits for your yes. `/peer yes` says yes, `/peer no` says no (with its id when something else waits too: `/peer yes #AB12CD34`). It has no number: a number is always a row of a list. In your own terminal, `peerlink inbox` shows what waits in every open session. |
 | `/peer unshare ali` | Ali loses access at once, also while a turn runs. |
 | `/peer rename payments` | Give this session a new name. `/peer rename` alone shows its name now (at first: the name of the project folder). |
@@ -216,7 +216,7 @@ Each device has its own code and keys. To use the same identity on a new device,
 
 You can still ask your agent in your own words ("share this session with sara"): it calls peerlink's tool, and peerlink asks you first where something opens.
 
-After the root, these run at once: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `status`, `doctor`, `help`, `inbox`, `yes` and `no`. `/peer add <name>` is an invite with no question.
+After the root, these run at once: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `share <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `status`, `doctor`, `help`, `inbox`, `yes` and `no`. `/peer add <name>` is an invite with no question.
 
 **A question of peerlink names its answer**: its last line is `To answer: /peer yes   or   /peer no` (in Codex `$peerlink yes`). A plain "yes" in the chat is for your agent: it counts only for a question that your agent itself showed you.
 
