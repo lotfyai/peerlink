@@ -1,6 +1,6 @@
 // WAKE: the helper's side. When the background service is installed and removed, the hand-over of a strong row at a
 // normal close, and who takes it back. A test folder, a stand-in service manager, no agent.
-import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -334,4 +334,20 @@ describe("wake: two writers, and the words", () => {
     expect(needsYesWords("Bob", "a `b`\u0007\nc")).toBe("`a  b   c` needed Bob's yes, so it was not done");
     expect(needsYesWords("Bob", undefined)).toBe("a step needed Bob's yes, so it was not done");
   });
+});
+
+describe("S2 of the sixth pass: a strong row taken away while the record of the background work cannot change", () => {
+  it("fails closed: \"Not done completely\", with the one step that ends it now", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await noteGrants(e.id);
+    expect(Boolean((await loadWake()).sessions[e.id])).toBe(true);
+    // Another program holds the lock of wake.json (a live process, a fresh lock): the record cannot change for 10 s.
+    writeFileSync(path.join(dir, "pl", "wake.lock"), `${process.pid} held`);
+    const { PeerApp } = await import("../src/app.ts");
+    const logs: string[] = [];
+    const me = { log: (l: string) => void logs.push(l), tellContact: async () => {} };
+    await expect(PeerApp.prototype.strongRowLost.call(me as never, e.id, ["pl-sara"])).rejects.toThrow(/^✗ Not done completely[\s\S]*could not tell the background service[\s\S]*peerlink service stop/);
+    expect(logs.join("\n")).toMatch(/^wake: /);
+    rmSync(path.join(dir, "pl", "wake.lock"), { force: true });
+  }, 30_000);
 });
