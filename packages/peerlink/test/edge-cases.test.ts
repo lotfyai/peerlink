@@ -207,6 +207,27 @@ describe("names", () => {
     await expect(w1.renameSession("sara")).rejects.toThrow(/contact named "Sara"/);
   });
 
+  it("SEL-017: a reply to a message from a terminal, and the person shares two sessions: rows with the text, and Not now", async () => {
+    const sara = await contact("Sara");
+    await updateState((s) => {
+      addReachable(s, sara.code, `e${"a".repeat(19)}`, "api");
+      addReachable(s, sara.code, `e${"b".repeat(19)}`, "web");
+    });
+    const a = appFor((await project("one")).id);
+    await updateState((s) => {
+      s.sessions[a.session] ??= { last_seq: 0, seen: {}, inbox: {} };
+      s.sessions[a.session]!.inbox[ulid()] = { from: sara.code, relay: RELAY, from_session: "terminal", thread: ulid(), hop: 0, received_at: Date.now() };
+    });
+    const r = (await runCommand(a, "reply sara: thanks, it works", true)) as { say: string; choose: { options: Array<{ label: string; then: string }> } };
+    expect(r.say).toBe("Sara wrote from a terminal, where no answer can arrive.\nWhich of Sara's sessions should get it?");
+    expect(r.choose.options).toEqual([
+      { label: "sara/api", then: "message sara/api: thanks, it works" },
+      { label: "sara/web", then: "message sara/web: thanks, it works" },
+      { label: "Not now", then: "not now" },
+    ]);
+    expect(sends()).toBe(0);
+  });
+
   it("hints name a contact with the whole name, and that form works, also with a session after it", async () => {
     const sara = await contact("Sara Ali");
     await updateState((s) => addReachable(s, sara.code, `e${"a".repeat(19)}`, "My App"));
@@ -458,8 +479,14 @@ describe("accepting a link", () => {
     // Two links: a list, with one row for all.
     await a.createInvite();
     await a.createInvite();
-    const r = (await runCommand(a, "uninvite")) as { choose: { options: Array<{ label: string; then: string }> } };
-    expect(r.choose.options.map((o) => o.label)).toEqual(['made 1 minute ago in "one"', 'made 1 minute ago in "one"', "all of them"]);
+    // Each row tells itself apart (the time with seconds; "1st", "2nd" in the same second), and no line stands between the
+    // question and the rows (the "New name" line goes only with an answer that is no list).
+    const r = (await runCommand(a, "uninvite", true)) as { say: string; choose: { options: Array<{ label: string; then: string }> } };
+    expect(r.say).toBe("Which invite link do you take back?");
+    const labels = r.choose.options.map((o) => o.label);
+    expect(new Set(labels).size).toBe(3);
+    expect(labels.at(-1)).toBe("all of them");
+    for (const l of labels.slice(0, 2)) expect(l).toMatch(/^made 1 minute ago in "one", at \d\d:\d\d:\d\d(?: \((?:1st|2nd)\))?$/);
     expect(await say(a, r.choose.options[0]!.then)).toContain("does not work any more");
     delete answers.cancel_invite;
     online = false;

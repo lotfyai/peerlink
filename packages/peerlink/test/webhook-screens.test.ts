@@ -68,7 +68,9 @@ describe("GitHub Actions: the repository", () => {
 
   it("the repository typed as owner/name or as its address at GitHub", async () => {
     expect(await typed("/peer webhook start github-actions acme/shop")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
-    await stop("github-actions");
+    // "webhook stop" with one webhook: the first row keeps it (SEL-037), the second one stops it.
+    expect(await typed("/peer webhook stop")).toBe('Stop the webhook "github-actions"? Its URL then never works again.\n\n    1  Not now: keep it\n    2  Stop github-actions\n\n  Type the number: /peer 1');
+    expect(await typed("/peer 2")).toMatch(/^✓ The webhook github-actions is off/);
     expect(await typed("/peer webhook start github-actions https://github.com/acme/shop.git")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
     await stop("github-actions");
   });

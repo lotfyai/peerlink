@@ -429,7 +429,9 @@ async function stop(app: SessionApp, name: string): Promise<Say> {
   }
   if (!here.length) return { say: `This session ("${app.sessionLabel}") has no open webhook, so nothing was changed.` };
   const question = here.length === 1 ? `Stop the webhook "${here[0]}"? Its URL then never works again.` : "Stop which webhook? Its URL then never works again.";
-  return { say: question, choose: { question, multi: false, options: here.map((n) => ({ label: `Stop ${n}`, then: `webhook stop ${n}` })) } };
+  // (The first row keeps them: Enter on the list stops nothing, as in every list that takes something away.)
+  const keep = { label: here.length === 1 ? "Not now: keep it" : "Not now: keep them all", then: "not now" };
+  return { say: question, choose: { question, multi: false, options: [keep, ...here.map((n) => ({ label: `Stop ${n}`, then: `webhook stop ${n}` }))] } };
 }
 
 /** Every webhook of this person: the name, the session and the last event, never the URL or the secret. */

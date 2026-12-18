@@ -62,13 +62,14 @@ export const SLASH = {
 
 /**
  * Who else a session can open to, in the list of "share with": the row writes the line that does what its words say.
- * "a chat app": connect one and share this session with it, Ask first ("mcp start ask first", mcp.ts: the first chat app
- * that uses the address gets this session). A chat app that is connected already has a row of its own ("share <name>").
+ * "a chat app": connect one first ("mcp start", the same line as the row of the hook's share list, command.ts shareList);
+ * it gets no session until one is shared with it, and its row says so. A chat app that is connected already has a row of
+ * its own ("share <name>").
  * "a service": a webhook that wakes this session ("webhook start", the same as "share webhook"); its list of services
  * opens next. `word`: a contact with this name has the row of its own (the line "share <word>" is that contact).
  */
 const OTHERS = [
-  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start ask first", about: "Claude, ChatGPT: connect it, then it can write here (Ask first)" },
+  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start", about: "Claude, ChatGPT: connect it first, then share with it" },
   { text: "a service", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script: a webhook wakes this session" },
 ];
 

@@ -13,7 +13,7 @@
 //
 // One hard rule: nothing from a chat app changes who has access. Only the person does, by a line that they type.
 import { chatFolder, chatKeyHash, chatNameTag, fromB64, lockChatName, type ChatRow } from "@peerlink/protocol";
-import { accessOfMessage, grantOf, keyMark, rowLabel, rowWords, type Grant, type StrongRow } from "./access.ts";
+import { ROW_TEXT, accessOfMessage, grantOf, keyMark, rowLabel, rowWords, type Grant, type StrongRow } from "./access.ts";
 import { UserError, nameMatches } from "./app.ts";
 import { chatApps, chatCode, usedChat, type Connected } from "./chat-store.ts";
 import { allEndpoints, endpointById, folderGone, isEndpointId, updateEndpoint, type Endpoint } from "./endpoints.ts";
@@ -306,9 +306,9 @@ export function rowChoice(session: string, names: string[]): Record<string, unkn
       question,
       multi: false,
       options: [
-        { label: "Ask first: you see each message and say yes or no.", then: `share ${who} ask first` },
-        { label: "Always allow: may give work, done at once. Commands too.", then: `share ${who} always allow` },
-        { label: "It's me: your own chat app. Runs as yours, no peerlink block.", then: `share ${who} it's me` },
+        { label: ROW_TEXT.ask, then: `share ${who} ask first` },
+        { label: ROW_TEXT.always, then: `share ${who} always allow` },
+        { label: ROW_TEXT.meChat, then: `share ${who} it's me` },
         { label: "Not now: share nothing.", then: "not now share" },
       ],
     },

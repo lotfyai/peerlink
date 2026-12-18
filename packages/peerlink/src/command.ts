@@ -45,7 +45,7 @@ import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
 import { shareWish, type Wish } from "./wish.ts";
-import { rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
+import { ROW_TEXT, rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { askedText, codeLine, colleague, colleagueSaved, colleaguesToShare, orgCommand, orgRow, ownLine as ownsLine, sameName } from "./org-command.ts";
@@ -799,7 +799,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   }
   // "invite off": the open link is taken back (several: a list). "uninvite" is the old word: the same, and its new name.
   if (first === "invite" && /^off(?:\s|$)/i.test(rest1)) return uninvite(app, rest1.replace(/^off\s*/i, ""));
-  if (first === "uninvite") return newName(await uninvite(app, rest1), "peerlink invite off", typed);
+  // (A list is the answer: nothing stands between its question and its rows, so no "New name" line there.)
+  if (first === "uninvite") {
+    const r = await uninvite(app, rest1);
+    return r.choose ? r : newName(r, "peerlink invite off", typed);
+  }
   if (first === "email") return app.emailWords(rawRest, typed);
   if (first === "org") return orgCommand(app, rest1, typed);
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
@@ -1035,7 +1039,13 @@ async function uninvite(app: SessionApp, which: string): Promise<Record<string, 
   const label = (i: (typeof open)[number]): string => `made ${ago(i.created)}${i.where ? ` in "${i.where}"` : ""}${i.name ? ` for ${i.name}` : ""}`;
   if (!hits.length) {
     const question = "Which invite link do you take back?";
-    return { say: question, choose: { question, options: [...open.slice(0, 18).map((i) => ({ label: label(i), then: `uninvite ${i.hash.slice(0, 12)}` })), { label: "all of them", then: "uninvite all" }] } };
+    // Each row tells itself apart: the time with seconds, and "(1st)", "(2nd)" for links of the same second.
+    const clock = (t: number): string => new Date(t).toTimeString().slice(0, 8);
+    const shown = open.slice(0, 18);
+    const words = shown.map((i) => `${label(i)}, at ${clock(i.created)}`);
+    const nth = (n: number): string => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
+    const labels = words.map((w, k) => (words.filter((x) => x === w).length > 1 ? `${w} (${nth(words.slice(0, k + 1).filter((x) => x === w).length)})` : w));
+    return { say: question, choose: { question, multi: false, options: [...shown.map((i, k) => ({ label: labels[k]!, then: `uninvite ${i.hash.slice(0, 12)}` })), { label: "all of them", then: "uninvite all" }] } };
   }
   const ended = await Promise.all(hits.map((i) => app.cancelInvite(i.hash)));
   const used = ended.filter((x) => x === "used").length;
@@ -1091,9 +1101,9 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
       multi: false,
       options: [
         // (Each row fits a terminal of 80 columns with its number; the safe row first, and a row that changes nothing last.)
-        { label: "Ask first: you see each message and say yes or no.", then: `share ${names} ask first` },
-        { label: "Always allow: may give work, done at once. Commands too.", then: `share ${names} always allow` },
-        { label: "It's me: only for yourself. Runs as yours, no peerlink block.", then: `share ${names} it's me` },
+        { label: ROW_TEXT.ask, then: `share ${names} ask first` },
+        { label: ROW_TEXT.always, then: `share ${names} always allow` },
+        { label: ROW_TEXT.me, then: `share ${names} it's me` },
         { label: "Not now: share nothing.", then: "not now share" },
       ],
     },
@@ -1322,14 +1332,13 @@ async function requestRows(app: SessionApp, r: { from: string; name: string }, m
   // (A terminal is no session: the rows of a share say there where to type it.)
   const question = ep ? `${name} asks for access. Share "${ep.name}" with ${name}?${more}` : `${name} asks for access to a session${more}`;
   const strong = !!c && c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm;
-  // (Every row fits in 76 columns: a long name is "they" there.)
-  const they = name.length > 16 ? "they" : name;
+  // (The same words as every list of the three rows: ROW_TEXT.)
   const options = [
-    { label: "Ask first: you see each message and say yes or no.", then: `share ${who} ask first` },
+    { label: ROW_TEXT.ask, then: `share ${who} ask first` },
     ...(strong
       ? [
-          { label: `Always allow: ${they} may give work. Done at once, commands too.`, then: `share ${who} always allow` },
-          { label: "It's me: this is my own account. Runs as my prompt.", then: `share ${who} it's me` },
+          { label: ROW_TEXT.always, then: `share ${who} always allow` },
+          { label: ROW_TEXT.me, then: `share ${who} it's me` },
         ]
       : []),
     { label: "No: do not share", then: `deny ${who}` },

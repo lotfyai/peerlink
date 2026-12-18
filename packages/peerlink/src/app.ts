@@ -5635,11 +5635,18 @@ export class PeerApp {
     // with me.
     if (entry.from_session === "terminal") {
       const open = (st.reachable ?? []).filter((r) => isPerson(r, c.code));
-      if (open.length !== 1)
-        throw new UserError(
-          `${c.name} wrote from a terminal, where no answer can arrive. Nothing was sent. ${open.length ? `Choose one of their sessions: ${open.map((r) => `peerlink message ${shortName(c)}/${r.name}: <text>`).join(" or ")}` : `${c.name} must first share a session with you. To ask for it: peerlink ask ${shortName(c)} for access`}`,
-        );
-      entry.from_session = open[0]!.endpoint;
+      if (!open.length) throw new UserError(`${c.name} wrote from a terminal, where no answer can arrive. Nothing was sent. ${c.name} must first share a session with you. To ask for it: peerlink ask ${shortName(c)} for access`);
+      // Several: the one that peerlink can find (sessionOf), else the question with a row for each session, the open
+      // ones first, and "Not now". The typed text is in each row (a big one is kept with the list): nothing to type again.
+      const big = bigText(text);
+      const t = open.length === 1 ? open[0]! : await this.reachableTarget(c, null, (where) => (big ? `message ${where}:` : `message ${where}: ${text}`));
+      if ("result" in t) {
+        const r = big && t.result.choose ? this.keptBig(t.result, text) : t.result;
+        const choose = r.choose as { question: string; options: Array<{ label: string; then: string }> } | undefined;
+        if (!choose) return r;
+        return { ...r, say: `${c.name} wrote from a terminal, where no answer can arrive.\n${String(r.say)}`, choose: { ...choose, multi: false, options: [...choose.options, { label: "Not now", then: "not now" }] } };
+      }
+      entry.from_session = t.endpoint;
     }
     const extra = { reply_to: msgId, thread: entry.thread, hop };
     // A file goes to a session: a message from the terminal has none to go back to.
