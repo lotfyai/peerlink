@@ -39,10 +39,11 @@ jobs:
       - run: pnpm --filter @peerlink/protocol test
       - run: pnpm --filter @peerlink/relay test
       - run: pnpm --filter @peerlink/chat test
-      # The suite has about 1,400 tests. One worker needs more than 25 minutes here, so it runs with three
-      # (the runner has four cores). Each test file still has its own process and its own folders.
+      # The suite has about 1,400 tests. One worker needs more than 25 minutes here; three made the 4-core runner so
+      # busy that timings failed (each test file runs its own relay and several helpers). Two: about 20 minutes, and the
+      # tests that wait for a state find it. Each test file still has its own process and its own folders.
       - name: "helper tests (headless Linux: keys in an encrypted file)"
-        run: pnpm --filter peerlink-cli exec vitest run --fileParallelism --maxWorkers=3
+        run: pnpm --filter peerlink-cli exec vitest run --fileParallelism --maxWorkers=2
   macos:
     # macOS on ARM: the Keychain, launcher and hook code paths that Linux does not have.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

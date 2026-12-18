@@ -558,7 +558,10 @@ describe("broken setups print exactly one sentence with the real cause and the f
     // The project's shared status line comes before the user's own (as in Claude Code), also when its name has "status-line" in it.
     await fs.mkdir(path.join(proj, ".claude"), { recursive: true });
     await fs.writeFile(path.join(proj, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo team-status-line" } }));
-    expect((await bar()).trim()).toBe("team-status-line · peer>● Ali<link");
+    // (The user's own command has 2 seconds; on a busy computer one refresh can come without it: the next one has it.)
+    let shown = "";
+    for (const end = Date.now() + 20_000; (shown = (await bar()).trim()) !== "team-status-line · peer>● Ali<link" && Date.now() < end; );
+    expect(shown).toBe("team-status-line · peer>● Ali<link");
     await fs.rm(path.join(home, "run", "state-e1.json"));
     expect((await bar()).trim()).toBe("team-status-line · peer>– off<link");
   });

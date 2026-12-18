@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22, package-manager-cache: false }
       - run: corepack enable && pnpm install --frozen-lockfile
-      - run: pnpm --filter @peerlink/protocol test && pnpm --filter @peerlink/relay test && pnpm --filter @peerlink/chat test && pnpm --filter peerlink-cli exec vitest run --fileParallelism --maxWorkers=3
+      - run: pnpm --filter @peerlink/protocol test && pnpm --filter @peerlink/relay test && pnpm --filter @peerlink/chat test && pnpm --filter peerlink-cli exec vitest run --fileParallelism --maxWorkers=2
       - run: pnpm --filter peerlink-cli build
       - name: pack
         id: pack
