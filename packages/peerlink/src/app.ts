@@ -3278,9 +3278,19 @@ export class PeerApp {
    * the computer when no session needs it any more.
    */
   async strongRowLost(endpoint: string, codes: string[]): Promise<void> {
+    let held = false;
     try {
-      if (await hasWake(endpoint)) {
-        await newWakeAddress(endpoint, codes);
+      held = await hasWake(endpoint);
+      // (A new second address: the service's old grants for these senders end with the old one.)
+      if (held) await newWakeAddress(endpoint, codes);
+    } catch (e) {
+      this.log(`wake: ${(e as Error).message}`);
+      // Fail closed (S2 of the sixth pass): the background service may still hold the old row for this session. The person
+      // reads that it is NOT gone there, and the one step that ends it now.
+      throw new UserError(answer(failed("Not done completely"), { notes: ["The row ended in this window, but peerlink could not tell the background service.", "While the window is closed, the service can still open this session for that sender."], next: step("end it now", "peerlink service stop") }));
+    }
+    try {
+      if (held) {
         const ep = await endpointById(endpoint);
         const contacts = await loadContacts();
         for (const code of await strongIn(endpoint)) {

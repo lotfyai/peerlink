@@ -281,7 +281,9 @@ export class SessionApp extends PeerApp {
    * The fence makes no guess of its own about the end of a turn.
    */
   private fenceUp(): boolean {
-    const programs = this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "yes");
+    // ("me": an "It's me" turn has the open shell of the owner's decision, so the fence is what keeps a program of it from
+    // sending a typed line that changes access: M3 of the sixth pass.)
+    const programs = this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "me" || this.turn.access === "yes");
     return (programs && this.guardedTurnRuns()) || Date.now() - this.programsEnd < FENCE_AFTER_MS;
   }
   /**
@@ -3138,7 +3140,8 @@ export class SessionApp extends PeerApp {
     if (stop) this.stopAt = ++this.eventNo;
     // (The fence's moment after the end (fence.ts FENCE_AFTER_MS) counts from the agent's own Stop of a turn that could start
     // programs: only a line that was typed during that turn and comes at its end falls into it.)
-    if (stop && this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "yes")) this.programsEnd = Date.now();
+    // (Also an end with no Stop, by the agent program's proof (Esc, idle): S12 of the sixth pass. And an "It's me" turn: M3.)
+    if (this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "me" || this.turn.access === "yes")) this.programsEnd = Date.now();
     this.setStatus("idle");
     this.forgetPrompt();
     for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");
