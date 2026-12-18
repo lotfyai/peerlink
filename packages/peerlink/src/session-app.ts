@@ -3690,7 +3690,14 @@ export class SessionApp extends PeerApp {
     // "delivered": this helper got and decrypted the message (also when it is kept for later).
     const who: Origin | null = env.kind === "peer" && out.inbox ? { from: env.from, session: out.inbox.plain.from_session ?? null } : null;
     this.lastFromServer = Date.now();
-    if (who && !this.senderKnows.has(env.id)) this.sendReceipt(env.id, who, "delivered");
+    // (A message that asks first and finds the list full is refused at once: its only receipt is "dropped", so the sender's
+    // first receipt already says it, with no wait for a second one.)
+    const full =
+      env.kind === "peer" &&
+      out.meta.access === "wait" &&
+      !this.asks.has(env.id) &&
+      (this.asks.size >= ASKS_MAX || this.asks.all().filter((m) => m.code === env.from).length >= ASKS_MAX_ONE);
+    if (who && !this.senderKnows.has(env.id) && !full) this.sendReceipt(env.id, who, "delivered");
     // A message that asks first: its text stays with peerlink for the owner; the model gets one fixed sentence.
     if (env.kind === "peer" && out.meta.access === "wait") {
       const first = this.askFirst(env, out);
@@ -4199,18 +4206,21 @@ export class SessionApp extends PeerApp {
 
   /** The first receipt says if the session took the message; it comes in a fraction of a second, or we go on. */
   protected override async firstReceipt(id: string): Promise<TimelineState | null> {
-    // "delivered" comes first; what the session does with it (queued, asks first, dropped: full) follows in its own receipt,
-    // and the answer must say that one: wait for it up to 4 s after "delivered" (a busy computer can take seconds), and stop
-    // as soon as it comes. Before "delivered": the same short wait as always (16 rounds).
-    let deliveredAt = 0;
-    for (let i = 0; ; i++) {
+    // "delivered" comes first; what the session can do with it follows at once, if it knows it (queued, asks first). A
+    // message that the session refuses at once (dropped: full) gets no "delivered": its first receipt says it. A session
+    // whose agent waits for its person's next prompt sends nothing more for minutes: so the wait after "delivered" is short.
+    let got: TimelineState | null = null;
+    for (let i = 0; i < 16; i++) {
       const o = ((await loadState()).outgoing ?? []).find((x) => x.id === id);
       const last = o?.timeline?.at(-1)?.state;
-      if (last && last !== "sent" && last !== "delivered") return last;
-      if (last === "delivered" && !deliveredAt) deliveredAt = Date.now();
-      if (deliveredAt ? Date.now() - deliveredAt > 4_000 : i >= 16) return deliveredAt ? "delivered" : null;
+      if (last && last !== "sent") {
+        if (last !== "delivered" || got) return last;
+        got = last;
+        await new Promise((r) => setTimeout(r, 150));
+      }
       await new Promise((r) => setTimeout(r, 50));
     }
+    return got;
   }
 
   protected override receiptBeforeRecord(code: string, forId: string, state: ReceiptState, at: number, why?: DropReason, ask?: { state: "queued" | "started" | "refused"; note: string }): void {
