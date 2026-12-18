@@ -27,7 +27,8 @@ export function paint(hex, text) {
 // (server.ts), and the last line of an answer in Codex and Antigravity (codex-state.ts). `barModel` reads peerlink's own
 // records (given to it: it opens no file) and `barParts` makes the words. The rules:
 //   - Everything stands inside the mark: "peer>● sara · read<link". No time, no command, no word "working" or "online".
-//   - A green dot is online. Every other state has its own sign and its word, so nothing depends on the color.
+//   - A green dot is online and shared with somebody; online and "not shared" has a gray dot. Every other state has
+//     its own sign and its word, so nothing depends on the color.
 //   - The names after the dot are the people who can write to this session. A strong row always has its own word
 //     ("sara always", "laptop is you"); with one in the line, a sender who is asked first has "ask first" too.
 //   - One thing that happens, in at most three words. Its person is the last name of the list, so no name stands two
@@ -266,5 +267,7 @@ export function barLine(model, { palette = null, room = BAR_ROOM } = {}) {
   if (!palette) return barText(p);
   const dim = (t) => `\x1b[2m${t}\x1b[22m`;
   const thing = p.thing && (BAR_THING_COLOR[p.thing.kind] ? paint(palette[BAR_THING_COLOR[p.thing.kind]], p.thing.text) : p.thing.kind === "quiet" ? dim(p.thing.text) : p.thing.text);
-  return `peer>${paint(palette[BAR_SIGN_COLOR[p.state]], p.sign)} ${[p.quiet ? dim(p.who) : p.who, thing].filter(Boolean).join(" · ")}<link`;
+  // The dot is green only for a session that somebody can write to. Online and shared with nobody: gray, as its word.
+  const sign = p.state === "online" && p.who === "not shared" ? "closed" : BAR_SIGN_COLOR[p.state];
+  return `peer>${paint(palette[sign], p.sign)} ${[p.quiet ? dim(p.who) : p.who, thing].filter(Boolean).join(" · ")}<link`;
 }
