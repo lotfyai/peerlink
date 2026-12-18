@@ -160,6 +160,8 @@ describe("every slash command", () => {
       ["/peer share with mcp", /^✗ No chat app is connected yet\n\n {2}You connect a chat app one time\. Then you share any session with it\.\n {2}To connect one: peerlink mcp start$/],
       ["/peer mcp stop", /^No chat app is connected/],
       ["/peer webhook list", /^You have no webhooks/],
+      // (access-rows 0bddc2c: the person looked at the files that messages from outside changed; the webhooks' commands run again.)
+      ["/peer webhook resume", /^No file here was changed by a message from outside/],
       ["/peer mcp stop", /^No chat app is connected/],
       ["/peer invite omar", /^Send this line to one person/],
       ["/peer uninvite", /does not work any more/],

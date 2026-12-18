@@ -14,7 +14,7 @@
 // Outside a guarded turn an error ends in silence. No network.
 import net from "node:net";
 import { PRIVATE_LINE, bareCode, clearLines, clearTaint, codeWaits, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, shown as typedHere, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
-import { decide, exposes, hookCommands, inboxPathOf, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
+import { decide, exposes, hookCommands, inboxPathOf, noteOutsideWrite, opensInbox, outsideReason, outsideWrites, ownTool } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
 import { homeFile } from "./fsutil.ts";
@@ -275,9 +275,12 @@ async function toolRuns(input: Rec): Promise<void> {
       return say(ownAgyTool(tool, args) ? { decision: "auto_approve" } : {});
     }
     const hook = typeof t.hook === "string" && (file === null || file.hook === t.hook) ? t.hook : null;
-    const allow = hook ? hookCommands(hook) : [];
+    const listed = hook ? hookCommands(hook) : [];
+    // (Files of this project that a turn from outside wrote: no allowed command runs with no question until the person looked.)
+    const outside = listed.length ? outsideWrites(cwd) : [];
+    const allow = outside.length ? [] : listed;
     // The state of the turn is the helper's word (access.ts); the file alone never gives a strong row.
-    let access = state.tainted === true && ["wait", "allowed", "yes"].includes(str(state.access)) ? str(state.access) : str((file as Rec | null)?.access) === "wait" ? "wait" : null;
+    let access = state.tainted === true && ["wait", "allowed", "me", "yes"].includes(str(state.access)) ? str(state.access) : str((file as Rec | null)?.access) === "wait" ? "wait" : null;
     // A received file in a turn with the rights of a strong row or of a yes: the helper decides by its sender (M-B).
     const [, opened] = asKnown(tool, args);
     if ((access === "allowed" || access === "me" || access === "yes") && helper && opensInbox(opened, cwd)) {
@@ -285,7 +288,12 @@ async function toolRuns(input: Rec): Promise<void> {
       const r = rec(await request(helper, { event: "UntrustedRead", from: "a received file", ...(p ? { path: p } : {}) }, 1500, { tainted: true }));
       if (!(r.tainted === true && r.access === access)) access = null;
     }
-    const d = antigravityGuard(tool, args, str(t.from) || "a peer", cwd, allow, access);
+    let d = antigravityGuard(tool, args, str(t.from) || "a peer", cwd, allow, access);
+    const [known, ki] = asKnown(tool, args);
+    const cmd = known === "Bash" && typeof ki.command === "string" ? ki.command.trim() : "";
+    if (outside.length && cmd && listed.includes(cmd)) d = deny(outsideReason(cmd, str(t.from) || "a peer", outside));
+    // A turn with the data guard wrote a project file: the project keeps the mark until the person looked.
+    if (!d && ["Write", "Edit"].includes(known) && !["allowed", "me", "yes"].includes(String(access))) noteOutsideWrite(cwd, [ki.file_path], hook ? `webhook ${hook}` : str(t.from) || "a peer");
     if (!d && helper && exposes(asKnown(tool, args)[0])) await request(helper, { event: "Exposed" }, 500);
     say(d ?? (ownAgyTool(tool, args) ? { decision: "auto_approve" } : {}));
   } catch {

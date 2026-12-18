@@ -210,7 +210,7 @@ export function complete(before, names, { terminal = false } = {}) {
     case "webhook":
       if (terminal) return null;
       if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about]) => ({ text, about })));
-      return rows(rest, [{ text: "start ", about: "choose a service, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL" }]);
+      return rows(rest, [{ text: "start ", about: "choose a service, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL" }, { text: "resume", about: "after you looked at files that messages changed" }]);
     case "mcp":
       if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), list(names.chats).map((a) => ({ text: a.name, about: "chat app" })));
       if (terminal) return rows(rest, [{ text: "stop ", about: "disconnect a chat app" }]);

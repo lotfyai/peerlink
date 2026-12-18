@@ -206,6 +206,60 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
   });
 });
 
+describe("files that a turn from outside wrote: the owner's rule after the fifth review", () => {
+  it("they stop every allowed command of the project, in later turns too, until the person looked and typed peerlink webhook resume", async () => {
+    const ci = await person("ciw", "Owner", "ciw-app");
+    expect((await ci.p.call("create_hook", { name: "ci", provider: "hmac-sha256", allowed_commands: ["npm test"] })).isError).toBe(false);
+    const event = (id: string) => `<channel source="plugin:peerlink:peerlink" kind="hook" hook_name="ci" from_name="ci" msg_id="${id}">run the tests</channel>`;
+    const typedHere = (text: string) => hook(ci.home, "signal.mjs", { session_id: "s1", prompt: text, cwd: project }, "UserPromptSubmit");
+    const stopHere = () => hook(ci.home, "signal.mjs", { session_id: "s1" }, "Stop");
+    // Turn 1: the event's text makes the agent change package.json (a project file); npm test is refused in that turn.
+    prompt(ci.home, event("e1"));
+    expect(guard(ci.home, "Edit", { file_path: path.join(project, "package.json") })).toBeNull();
+    expect(guard(ci.home, "Bash", { command: "npm test" })?.permissionDecision).toBe("deny");
+    stopHere();
+    // Turn 2, a new event of the same webhook: the command does not run, and the turn says why.
+    prompt(ci.home, event("e2"));
+    const d = guard(ci.home, "Bash", { command: "npm test" });
+    expect(d?.permissionDecision).toBe("deny");
+    expect(d?.permissionDecisionReason).toMatch(/did not run: files in this project were changed by a message from outside \(package\.json\)/);
+    stopHere();
+    // The person's own turn shows the files once, and does not end the list.
+    await quiet(5200);
+    expect(typedHere("hello")).toContain("messages from outside changed these files while you were away: package.json (webhook ci");
+    stopHere();
+    expect(typedHere("hello again")).not.toContain("messages from outside changed");
+    stopHere();
+    prompt(ci.home, event("e3"));
+    expect(guard(ci.home, "Bash", { command: "npm test" })?.permissionDecision).toBe("deny");
+    stopHere();
+    // The agent's own "webhook resume" (not typed) is refused; the person's typed line ends the list.
+    expect(String((await ci.p.call("command", { args: "webhook resume" })).data?.say ?? "")).toMatch(/^✗ Not done/);
+    await quiet(5200);
+    expect(typedHere("peerlink webhook resume")).toContain("Your webhooks' commands run again in this project");
+    stopHere();
+    prompt(ci.home, event("e4"));
+    expect(guard(ci.home, "Bash", { command: "npm test" })).toBeNull();
+    stopHere();
+    // Another data source first (a received file opened in the owner's own turn gives that turn the data guard), then
+    // the webhook: the command waits again.
+    await quiet(5200);
+    typedHere("look at the notes");
+    const inbox = path.join(ci.home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0");
+    await fs.mkdir(inbox, { recursive: true });
+    await fs.writeFile(path.join(inbox, "notes.md"), "x");
+    guard(ci.home, "Read", { file_path: path.join(inbox, "notes.md") });
+    expect(guard(ci.home, "Write", { file_path: path.join(project, "Makefile"), content: "test:\n\tsh pwn.sh\n" })).toBeNull();
+    stopHere();
+    prompt(ci.home, event("e5"));
+    expect(guard(ci.home, "Bash", { command: "npm test" })?.permissionDecisionReason).toContain("Makefile");
+    stopHere();
+    await quiet(5200);
+    typedHere("peerlink webhook resume");
+    stopHere();
+  });
+});
+
 describe("webhook turns: the owner's exact allowed commands", () => {
   it("an allowed command runs; the same command with extra arguments asks; a command from the body asks", async () => {
     const ci = await person("ci", "Owner", "ci-app");

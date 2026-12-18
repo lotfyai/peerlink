@@ -16,6 +16,14 @@ export function isOutbound(cmd: unknown): boolean;
 export function isSafeCommand(cmd: unknown, cwd?: string, opts?: { git?: boolean | "strict" }): boolean;
 /** A path that a write must not create or change in a guarded turn: git's own names, a .git file, a .git folder. */
 export function gitInternal(p: unknown, cwd?: string): boolean;
+/** The files that turns from outside wrote in this project (or a folder of it, or above it). */
+export function outsideWrites(cwd: string, homeDir?: string): Array<{ path: string; shown?: string; at: number; from: string }>;
+/** A turn with the data guard wrote these files. */
+export function noteOutsideWrite(cwd: string, files: unknown[], from: string, homeDir?: string): void;
+/** The person looked: the list of this project ends. Returns how many files were on it. */
+export function clearOutsideWrites(cwd: string, homeDir?: string): number;
+/** The refusal of an allowed command while the project has such files. */
+export function outsideReason(cmd: string, from: string, list: Array<{ path: string; shown?: string }>): string;
 /** Does this shell command run git? */
 export function runsGit(command: unknown): boolean;
 /** The strict proof for git with no question (no link, no git tell on the way up; a real .git folder stops the walk). */

@@ -714,6 +714,13 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   }
   // "requests" is in "inbox" now: the same screen, and its new name. (The agent's call keeps the list it knows.)
   if (first === "requests" && words.length === 1) return typed ? newName(await waitsScreen(app), "peerlink inbox", true) : requests(app);
+  // The person looked at the files that messages from outside changed here: the webhooks' commands may run again. Only
+  // their own typed line (never the agent's call, never in a turn that a message started).
+  if ((first === "webhook" || first === "webhooks") && /^resume$/i.test(rest1)) {
+    if (!byPerson) return { status: "not_done", say: answer(failed("Not done"), { notes: ["Only the user lets the webhooks' commands run again, after they looked at the changed files."], next: step("do it, the user types", "peerlink webhook resume") }) };
+    app.assertUserTurn("webhook resume");
+    return { say: app.resumeOutside() };
+  }
   if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
   if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed);
@@ -1286,7 +1293,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
             ? step("share this session", `peerlink share ${active.length === 1 ? short(active[0]!) : "<name>"}`)
             : null;
   const g = all && app.session !== "terminal" ? await sessionGroups(app) : null;
-  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning(), app.hookNote(), ...hooksHere.map((h) => hookTrouble(h))], groups: g ? [{ title: "Shared with you", rows: g.theirs }, { title: "Your sessions", rows: g.mine }] : [] }) };
+  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning(), app.hookNote(), ...hooksHere.map((h) => hookTrouble(h)), app.outsideStatus()], groups: g ? [{ title: "Shared with you", rows: g.theirs }, { title: "Your sessions", rows: g.mine }] : [] }) };
 }
 
 export { UserError };

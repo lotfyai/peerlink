@@ -179,7 +179,7 @@ describe("the fence (S1 of the attacker audit)", () => {
     // They take something away: they run as the closing lines do.
     for (const l of ["webhook stop deploy", "webhook off deploy", "webhooks off deploy", "mcp stop claude chat", "mcp stop", "service stop", "service off", "stop work", "unshare claude chat", "share claude chat ask first"]) expect(passesFence(l), l).toBe(true);
     // They open, send, change the account, or show what a program must not read on the screen: behind the fence.
-    for (const l of ["org", "org all", "org prove", "org leave", "org omar@example.com", "4821 7730", "webhook start github", "webhook list", "webhook rotate deploy", "mcp", "mcp start", "mcp start it's me", "share claude chat it's me", "service", "service start", "service on", "hook send", "email sara@example.com"]) expect(passesFence(l), l).toBe(false);
+    for (const l of ["org", "org all", "org prove", "org leave", "org omar@example.com", "4821 7730", "webhook start github", "webhook list", "webhook rotate deploy", "webhook resume", "mcp", "mcp start", "mcp start it's me", "share claude chat it's me", "service", "service start", "service on", "hook send", "email sara@example.com"]) expect(passesFence(l), l).toBe(false);
   });
 
   it("the 11 commands of the audit, each by the way it takes, are refused while Sara's turn runs; nothing happens for Eve", async () => {

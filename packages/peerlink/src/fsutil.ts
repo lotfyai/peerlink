@@ -137,6 +137,8 @@ export const HOME_ENTRIES = [
   "secrets.enc", "current.env", "app", "run", "inbox", "bin",
   // A closed session opens by itself (wake-store.ts).
   "wake.json", "wake-history.json",
+  // Files that turns from outside wrote, per project (guard.mjs outsideWrites).
+  "outside-writes.json",
   // Commands anywhere (anywhere.ts).
   "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
   "codex-skills.json",
