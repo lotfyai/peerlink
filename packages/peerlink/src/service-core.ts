@@ -95,8 +95,13 @@ interface Waiting {
   who: string;
   fromSession: string | null;
   at: number;
-  /** The helper of a run took it. */
+  /**
+   * The helper of a run confirmed that it holds it ("Took"). Until then every Take gives it again: an answer that came too
+   * late, or not at all, loses nothing.
+   */
   taken?: true;
+  /** How often a run ended before its helper confirmed it: it goes to a new run, at most two times. */
+  tries?: number;
   /** The connection that its receipts go out on (the session's own, also in the moment when the session is dropped). */
   via: WakeConn;
   /** A chat app's message: the app, and when this service checked it (the run's desk counts its 10 minutes from then). */
@@ -684,6 +689,15 @@ export class WakeService {
       end = run.ended = "not_started";
       run.failed ??= "peerlink did not load in that run";
     }
+    // The run's helper asked for its messages and never confirmed some of them (it died in between, or the answer of the
+    // service came too late): they go back to the front of the queue for a new run, at most two times, and nothing is
+    // said to their senders yet. (A run that the person stopped, or that a limit ended, ends them as before.)
+    const again = run.took && (end === "done" || end === "needs_yes" || end === "not_started") ? run.batch.filter((w) => !w.taken && (w.tries ?? 0) < 2) : [];
+    if (again.length) {
+      for (const w of again) w.tries = (w.tries ?? 0) + 1;
+      h.waiting.unshift(...again);
+      run.batch = run.batch.filter((w) => !again.includes(w));
+    }
     for (const w of run.batch) {
       // A chat app's message: no receipt (the app asks). Read by the run: "done" (its answers, if any, were copied here).
       if (w.chat) {
@@ -793,18 +807,31 @@ export class WakeService {
         // and the grants that the window's helper handed over. Nobody else gets either.
         const run = h?.run;
         if (!h || !run || (m.run !== run.id && m.conv !== h.rec.conv)) return { run: null };
+        // (`took`: peerlink did load in that run. The messages count as taken only when the helper confirms them: "Took".)
         const first = !run.took;
         run.took = true;
         run.lastProgress = this.d.now();
         // (What runs below the agent now is its standing part: a later process is a command of the work.)
         if (first && run.handle?.pid && this.d.below) void this.d.below(run.handle.pid).then((s) => void (run.standing = s), () => void (run.standing = new Set()));
+        // The same messages and the same grants for every Take until the helper confirms: idempotent.
         const give = run.batch.filter((w) => !w.taken);
-        for (const w of give) w.taken = true;
-        for (const w of give) if (w.chat) this.chatState(w.env.id, "working");
         if (first) this.sayHold(h);
         // (`checked`: a chat app's message that this service checked, and when. Only this local socket gives it.)
         const checked = Object.fromEntries(give.filter((w) => w.chat).map((w) => [w.env.id, w.chat!.checkedAt]));
         return { run: run.id, for: run.batch[0]?.who ?? "", since: run.since, first, address: h.rec.wake, grants: h.rec.grants, envelopes: give.map((w) => w.env), checked };
+      }
+      case "Took": {
+        // The run's helper holds these messages now (it confirms before it gives them to the turn): no Take gives them again.
+        const run = h?.run;
+        if (!h || !run || m.run !== run.id || !Array.isArray(m.ids)) return { ok: false };
+        const ids = new Set(m.ids.filter((x): x is string => typeof x === "string"));
+        for (const w of run.batch) {
+          if (!ids.has(w.env.id) || w.taken) continue;
+          w.taken = true;
+          if (w.chat) this.chatState(w.env.id, "working");
+        }
+        run.lastProgress = this.d.now();
+        return { ok: true, run: run.id };
       }
       case "Later": {
         // A message that came to the run's own session after the run took its messages: it waits here for the next run.

@@ -9,6 +9,7 @@ import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm, genBoxKeyPair, genSi
 import { Identity } from "../src/identity.ts";
 import { WakeService, grantHolds, keyMark, type WakeConn } from "../src/service-core.ts";
 import { sessionState, updateState, type Contact } from "../src/store.ts";
+import { RunSide } from "../src/wake-helper.ts";
 import { STRONGER_SWITCH, WAKE_PROMPT, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
 import { WAKE_LINE } from "../src/antigravity.ts";
 import { askService, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type WakeRecord } from "../src/wake-store.ts";
@@ -158,7 +159,12 @@ const receipts = (to: Person): ReceiptPlain[] =>
     .flatMap((c) => c.sent)
     .filter((e) => e.kind === "receipt" && e.to === to.id.code)
     .map((e) => JSON.parse(fromUtf8(boxDecryptAfterNm(fromB64(e.ciphertext), fromB64(e.nonce!), boxBeforeNm(bob.id.boxPk, to.id.boxSk))!)) as ReceiptPlain);
-const take = (r: WakeRecord, run: string | undefined) => svc!.handle({ event: "Take", endpoint: r.endpoint, run });
+/** As the run's helper does it: Take, then confirm what it got. */
+const take = async (r: WakeRecord, run: string | undefined): Promise<Record<string, unknown>> => {
+  const t = await svc!.handle({ event: "Take", endpoint: r.endpoint, run });
+  if (typeof t.run === "string") await svc!.handle({ event: "Took", endpoint: r.endpoint, run: t.run, ids: ((t.envelopes as Envelope[] | undefined) ?? []).map((e) => e.id) });
+  return t;
+};
 
 beforeAll(async () => {
   await sodiumReady();
@@ -702,6 +708,86 @@ describe("wake: when a strong row ends while the window is closed", () => {
     expect(serviceInfo()).toBeNull();
     expect((await loadWake()).off).toBe(true);
   }, 15_000);
+});
+
+describe("wake: the hand-over of a run's messages is idempotent (a slow or busy computer loses nothing)", () => {
+  /** The service answers the first Take of the run's helper only after `ms` (null: never). */
+  const slowFirstTake = (ms: number | null): void => {
+    const real = svc!.handle.bind(svc!);
+    let first = true;
+    svc!.handle = async (m) => {
+      if (m.event !== "Take" || !first) return real(m);
+      first = false;
+      const answer = await real(m);
+      if (ms === null) return new Promise(() => {});
+      await sleep(ms);
+      return answer;
+    };
+  };
+
+  it("the late answer: the first answer of Take comes after the helper stopped waiting for it; the helper asks again and gets the same message once, with its grants", async () => {
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    await service();
+    connOf(shop).give(1, message(sara, bob, shop.wake, "LATE-1"));
+    await until(() => runs.length === 1);
+    slowFirstTake(4500);
+    const side = new RunSide(shop.endpoint, shop.conv, String(runs[0]!.env.PEERLINK_WAKE_RUN));
+    const t = await side.take();
+    expect(t?.envelopes.length).toBe(1);
+    expect(side.took).toBe(true);
+    // Confirmed: no later Take gives it again.
+    expect(((await svc!.handle({ event: "Take", endpoint: shop.endpoint, run: runs[0]!.env.PEERLINK_WAKE_RUN })).envelopes as unknown[]).length).toBe(0);
+  }, 20_000);
+
+  it("the lost answer: the first answer of Take never comes; the helper asks again within the hook's time and gets the message", async () => {
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    await service();
+    connOf(shop).give(1, message(sara, bob, shop.wake, "LOST-1"));
+    await until(() => runs.length === 1);
+    slowFirstTake(null);
+    const t0 = Date.now();
+    const t = await new RunSide(shop.endpoint, shop.conv, String(runs[0]!.env.PEERLINK_WAKE_RUN)).take();
+    expect(t?.envelopes.length).toBe(1);
+    // Inside the time that the prompt hook waits for the helper (11 s).
+    expect(Date.now() - t0).toBeLessThan(11_000);
+  }, 20_000);
+
+  it("the double Take: two Takes before the confirmation give the same messages and the same grants; after it, none", async () => {
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    await service();
+    connOf(shop).give(1, message(sara, bob, shop.wake, "TWICE-1"));
+    await until(() => runs.length === 1);
+    const run = runs[0]!.env.PEERLINK_WAKE_RUN;
+    const a = await svc!.handle({ event: "Take", endpoint: shop.endpoint, run });
+    const b = await svc!.handle({ event: "Take", endpoint: shop.endpoint, run });
+    expect((b.envelopes as Envelope[]).map((e) => e.id)).toEqual((a.envelopes as Envelope[]).map((e) => e.id));
+    expect(b.grants).toEqual(a.grants);
+    expect(await svc!.handle({ event: "Took", endpoint: shop.endpoint, run, ids: (a.envelopes as Envelope[]).map((e) => e.id) })).toMatchObject({ ok: true });
+    expect(((await svc!.handle({ event: "Take", endpoint: shop.endpoint, run })).envelopes as unknown[]).length).toBe(0);
+    // A confirmation of another run, or a second one, changes nothing.
+    expect(await svc!.handle({ event: "Took", endpoint: shop.endpoint, run: "another", ids: [] })).toEqual({ ok: false });
+  });
+
+  it("the helper dies between Take and its confirmation: the run ends, and the message goes to a new run (its sender hears no refusal)", async () => {
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    await service();
+    const env = message(sara, bob, shop.wake, "DIES-1");
+    connOf(shop).give(1, env);
+    await until(() => runs.length === 1);
+    // Take, and no confirmation: the helper is gone. The agent ends by itself.
+    await svc!.handle({ event: "Take", endpoint: shop.endpoint, run: runs[0]!.env.PEERLINK_WAKE_RUN });
+    runs[0]!.exit(0);
+    await until(() => runs.length === 2);
+    const t = await take(shop, runs[1]!.env.PEERLINK_WAKE_RUN);
+    expect((t.envelopes as Envelope[]).map((e) => e.id)).toEqual([env.id]);
+    expect(receipts(sara).filter((r) => r.state === "dropped")).toEqual([]);
+    runs[1]!.exit(0);
+    await until(async () => (await runLines()).length === 2);
+  }, 20_000);
 });
 
 describe("wake: the one prompt and the switches", () => {

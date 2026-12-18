@@ -432,6 +432,14 @@ export const waitLine = (b: { for: string; since: number }): string =>
 export const staleLine = (who: string): string =>
   `peerlink finished its work for ${who} in this conversation. This window opened before that, so it does not show the end of it.\n\n  To go on here: type /resume and choose this conversation again. Your text is still in the input box.`;
 
+/**
+ * The time of the hand-over in a run: the prompt hook waits 11 s for the helper's answer (plugin/hooks/signal.mjs, the
+ * run's fixed line), and the helper still feeds the messages after it. One ask: at most 3 s, then the same Take again.
+ */
+export const TAKE_MS = 8500;
+const TAKE_ASK_MS = 3000;
+const CONFIRM_EXTRA_MS = 1500;
+
 /** The run's helper: everything it needs from the service. */
 export class RunSide {
   /** The session's second address: a message for it is a message for this session. Never in a text or a log. */
@@ -452,16 +460,40 @@ export class RunSide {
   checked = new Map<string, number>();
 
   /** The messages that the run was started for, and the grants (taken back at once). */
-  async take(): Promise<{ envelopes: Envelope[]; for: string } | null> {
-    const r = await askService({ event: "Take", endpoint: this.endpoint, ...(this.run ? { run: this.run } : {}), ...(this.conv ? { conv: this.conv } : {}) }, 4000);
-    if (!r || typeof r.run !== "string") return null;
-    this.run = r.run;
+  async take(timeMs = TAKE_MS): Promise<{ envelopes: Envelope[]; for: string } | null> {
+    const end = Date.now() + timeMs;
+    const left = (): number => end - Date.now();
+    // The service gives the same messages and grants for every Take until this helper confirms them, so a busy computer's
+    // late answer, or a lost one, is asked for again: nothing is lost, and nothing comes two times.
+    let r: Record<string, unknown> | null = null;
+    while (left() > 0) {
+      const a = await askService({ event: "Take", endpoint: this.endpoint, ...(this.run ? { run: this.run } : {}), ...(this.conv ? { conv: this.conv } : {}) }, Math.max(200, Math.min(TAKE_ASK_MS, left())));
+      if (a && typeof a.run === "string") {
+        r = a;
+        break;
+      }
+      // (The service answered: no run here. Asking again changes nothing.)
+      if (a && a.run === null) return null;
+    }
+    if (!r) return null;
+    const envelopes = Array.isArray(r.envelopes) ? (r.envelopes as Envelope[]).filter((e) => e && typeof e.id === "string") : [];
+    // Confirmed before the messages go into the turn: then no other Take gets them. With no confirmation in time the
+    // messages stay at the service, and a new run gets them.
+    let ok = false;
+    while (!ok && left() > -CONFIRM_EXTRA_MS) ok = (await askService({ event: "Took", endpoint: this.endpoint, run: r.run, ids: envelopes.map((e) => e.id) }, Math.max(200, Math.min(TAKE_ASK_MS, left() + CONFIRM_EXTRA_MS))))?.ok === true;
+    if (!ok) return null;
+    this.run = r.run as string;
     this.took = true;
     this.address = typeof r.address === "string" ? r.address : null;
     if (r.checked && typeof r.checked === "object") for (const [id, at] of Object.entries(r.checked as Record<string, unknown>)) if (typeof at === "number") this.checked.set(id, at);
-    await adopt(this.endpoint, r.grants);
-    return { envelopes: Array.isArray(r.envelopes) ? (r.envelopes as Envelope[]) : [], for: typeof r.for === "string" ? r.for : "" };
+    // (The same grants every time: written once, as this helper's own.)
+    if (!this.adopted) {
+      await adopt(this.endpoint, r.grants);
+      this.adopted = true;
+    }
+    return { envelopes, for: typeof r.for === "string" ? r.for : "" };
   }
+  private adopted = false;
 
   /** A message that came to this session after the run took its own: does it wait at the service for the next run? */
   async later(env: Envelope): Promise<boolean> {
