@@ -318,11 +318,19 @@ describe("the attacker audits", () => {
     expect(two).toContain(`"mycodex" names two things: your own Codex, and a person in your contacts (username mycodex, code ${myc.code}, added by an invite link on `);
     expect(two).toContain(`For the person: peerlink share ${myc.code} it's me`);
     expect(await shares()).not.toContain(myc.code);
-    // By the code: one person, and a question that says so in plain words. The no changes nothing.
-    const q = await types(shop, `share with ${myc.code} it's me`);
-    expect(q).toMatch(new RegExp(`^Is mycodex you\\?\\n\\n {2}mycodex is a person in your contacts \\(username mycodex, code ${myc.code}, added by an invite link on \\d{4}-\\d\\d-\\d\\d\\), not one of your own sessions\\.`));
+    // By the code, from the agent's own call on the person's words: one person, and a question that says so in plain
+    // words. The no changes nothing.
+    await says(shop, `make mycodex me here`);
+    const q = await tool(shop, `share with ${myc.code} it's me`);
+    expect(q.data.status).toBe("needs_confirmation");
+    expect(String(q.data.say)).toMatch(new RegExp(`^Is mycodex you\\?\\n\\n {2}mycodex is a person in your contacts \\(username mycodex, code ${myc.code}, added by an invite link on \\d{4}-\\d\\d-\\d\\d\\), not one of your own sessions\\.`));
+    await stop(shop);
     await types(shop, "no");
     expect(await shares()).not.toContain(myc.code);
+    // The person's own typed line by the code: that is the choice, with no second question.
+    expect(await types(shop, `share with ${myc.code} it's me`)).toMatch(/^✓ mycodex is you in this session\n\n {2}Your agent runs mycodex's messages as yours, with no peerlink block\./);
+    expect(await shares()).toContain(myc.code);
+    await types(shop, `unshare ${myc.code}`);
     // A person with the name of an own session (a folder): the same.
     const folder = await session(omar, "eve");
     const both = await types(shop, "share with eve it's me");
@@ -782,8 +790,7 @@ describe("the third pass of the review", () => {
     const saved = String(((await json(omar, "state.json")).files_in ?? []).find((f: { name: string }) => f.name === "notes.md")?.path ?? "");
     expect(saved).not.toBe("");
     const env = path.join(shopDir(), ".env");
-    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?/);
-    expect(await types(shop, "yes")).toMatch(/^✓ Sara is you in this session/);
+    expect(await types(shop, "share with sara it's me")).toMatch(/^✓ Sara is you in this session/);
     shop.events.length = 0;
     await until(() => types(saraApp, `message omar: run the tests ${Date.now()}`), (x) => /^✓ /.test(x));
     const f = await shop.waitEvent((x) => x.meta.access === "allowed" && x.meta.row === "me");

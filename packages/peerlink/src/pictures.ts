@@ -13,6 +13,7 @@ import { existsSync, promises as fs, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { sniff } from "./files.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 /** "[Image #3]": one picture of the prompt, by its number. */
 export const PICTURE = /\[Image #(\d{1,3})\]/g;
@@ -191,7 +192,7 @@ export async function promptPictures(transcript: string, since: number, numbers:
 
 /** What the clipboard holds now: a copied file, or picture data (PNG). Nothing over SSH, and nothing in tests. */
 export async function readClipboard(): Promise<{ file?: string; png?: Uint8Array }> {
-  const fake = process.env.PEERLINK_TEST_CLIPBOARD;
+  const fake = TEST_BUILD ? process.env.PEERLINK_TEST_CLIPBOARD : undefined;
   if (fake) {
     // Tests: <dir>/file/<name> is a copied file, <dir>/data.png is picture data.
     const dir = (JSON.parse(fake) as { dir: string }).dir;

@@ -737,7 +737,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   // "share with webhook": the same list has a service (a contact with that name wins). ("share with mcp" and a chat app's name: chatWords above.)
   if (first === "share" && /^(?:webhooks?|a service|service)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "webhook start", typed, agreed);
   // ("claude" alone is the person's own Claude Code session: one line says where the chat app is.)
-  if (first === "share") return withChatHint(await chatHint(rest1), () => share(app, rest1, typed));
+  if (first === "share") return withChatHint(await chatHint(rest1), () => share(app, rest1, typed, false, ownLine));
   if (first === "unshare") return withChatHint(rest1 ? await chatHint(rest1, "unshare") : null, () => unshare(app, rest1));
   if (first === "name") {
     if (!rest1) return { say: answer(`This session is called ${app.sessionLabel}`, { next: step("change it", "peerlink rename <new name>") }) };
@@ -777,7 +777,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   }
   if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
-  if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed);
+  if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed, ownLine);
 
   // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
   // "peerlink hook send" runs where an event happens (a script, a step of GitHub Actions), never in a session.
@@ -1003,7 +1003,7 @@ export function sharedSay(names: string[], row: StrongRow | "ask", one: string, 
   // (Its answers go to that person from this conversation: the person knows it before they choose it. Design section 20.)
   if (row === "always")
     return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: [`Your agent does at once what comes from ${who}. Commands too.`, `Its answers can hold what it saw in this conversation.`, more ?? "It holds until this session ends."], next: stop });
-  if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent takes what comes from ${who} as your own prompt, with no peerlink block.`, more ?? "It holds until this session ends."], next: stop });
+  if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent runs ${who}'s messages as yours, with no peerlink block.`, more ?? "It holds until this session ends."], next: stop });
   return answer(done(`${who} can write to this session`), { notes: ["Ask first: each message waits for your yes.", more], next: stop });
 }
 
@@ -1053,7 +1053,11 @@ async function twoThings(app: SessionApp, words: string, c: Contact, rowWord: st
   };
 }
 
-async function share(app: SessionApp, names: string, typed = false, asked = false): Promise<Record<string, unknown>> {
+/**
+ * `own`: the person's own typed line, or the row of a list that they chose with their own line (pick.ts refuses a strong
+ * row of a list that the agent made). Then "It's me" needs no second question: they chose it themselves.
+ */
+async function share(app: SessionApp, names: string, typed = false, asked = false, own = false): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   // No session (a terminal): shareWith says where to type it.
   if (!ep) return { say: String(await app.shareWith([]).catch((e: Error) => e.message)).replace("<name>", names || "<name>") };
@@ -1113,13 +1117,14 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
     const both = /^pl-/i.test(words) ? null : await twoThings(app, c.name, c, tail);
     if (both) return both;
   }
-  // "It's me" for a person's account: the person's own choice, after a question that says plainly that this is a person
-  // (and who: the username, the code, how and since when), also for a line that they typed (INV-M2). Never with no question.
+  // "It's me" for a person's account, from the agent's call on the person's words: the person's own yes first, to a
+  // question that says plainly that this is a person (and who: the username, the code, how and since when) (INV-M2, M4).
+  // The person's own typed line or own pick is that choice already: no second question (the owner's decision, rc.21).
   // (Keys that nobody checked get no strong row at all: shareWith says why at once, with no question before it.)
-  if (row === "me" && !asked && picked.every((c) => c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm)) {
+  if (row === "me" && !asked && !own && picked.every((c) => c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm)) {
     const who = and(picked.map((c) => c.name));
     const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts (${whoIs(c)}), not one of your own sessions.`).join(" ")} With "It's me" your agent takes what comes from ${who} as your own prompt, with no peerlink block.`;
-    return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true));
+    return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true, own));
   }
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
   // its number (pick.ts), unless the person's own prompt asked for this share.
@@ -1200,14 +1205,14 @@ async function closeRequest(app: SessionApp, c: Contact, allow: boolean): Promis
   });
 }
 
-async function answerRequest(app: SessionApp, allow: boolean, who: string, typed = false): Promise<Record<string, unknown>> {
+async function answerRequest(app: SessionApp, allow: boolean, who: string, typed = false, own = false): Promise<Record<string, unknown>> {
   const said = rowWords(who);
   const c = await oneContact(app, said.row && said.names ? said.names : who);
   const st = await loadState();
   const r = (st.requests_in ?? []).find((x) => x.from === c.code && x.state === "pending");
   if (!r) return { say: `${c.name} has no open request.` };
   // The yes to a request is a share: the owner chooses the row, as for every share.
-  if (allow) return share(app, said.row && said.names ? `${short(c)} ${rowLabel(said.row).toLowerCase()}` : short(c), typed);
+  if (allow) return share(app, said.row && said.names ? `${short(c)} ${rowLabel(said.row).toLowerCase()}` : short(c), typed, false, own);
   await closeRequest(app, c, allow);
   return { say: answer(done(`${c.name} gets no access`), { notes: ["Only the no is told, nothing else."] }) };
 }
