@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses } from "../../../plugin/hooks/guard.mjs";
+import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal } from "../../../plugin/hooks/guard.mjs";
 import { readApproval, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -136,12 +136,15 @@ export function guardDecision(
       if (res.some((r) => runsPeerlink(r))) return deny(`peerlink guard: this turn works on a message from ${from}, and a message cannot run peerlink or change who has access. If the user wants this, they type the line themselves.`);
       if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
+      // (git: the guard does not know the folder of OpenCode's commands, so it cannot prove what git opens: the sixth review.)
+      if (res.some((r) => runsGit(r))) return deny(`peerlink guard: the user lets ${from} give work here, but git needs the user's OK in such a turn here (the guard cannot see the folder that it runs in). If the user wants this, they ask for it when this turn has ended.`);
       if (res.some((r) => schedulesLater(r) || startsAgent(r) || startsDetached(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands, start a coding agent, or start a program that goes on after this turn (tmux, screen, nohup). If the user wants this, they ask for it when this turn has ended.`);
       return null;
     }
     const paths = res.map((r) => r.replace(/\/\*$/, ""));
     if (["read", "external_directory", "edit"].includes(action) && paths.some((p) => isSecretPath(p, cwd))) return secret;
     if (["glob", "grep"].includes(action) && res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd))) return secret;
+    if (action === "edit" && paths.some((p) => gitInternal(p, cwd))) return deny(`peerlink guard: the user lets ${from} give work here, but git's own files (HEAD, commondir, config.worktree, packed-refs, .git) stay closed.`);
     if (action === "edit" && paths.some((p) => persistentKind(p, cwd) === "always")) return always;
     return null;
   }

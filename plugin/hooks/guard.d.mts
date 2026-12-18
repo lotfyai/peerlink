@@ -13,7 +13,13 @@ export function wideFolder(dir: string, homes?: string[], windows?: boolean): "d
 export function noProject(cwd?: string): "disk" | "home" | null;
 export function noProjectText(cwd?: string): string;
 export function isOutbound(cmd: unknown): boolean;
-export function isSafeCommand(cmd: unknown, cwd?: string, opts?: { git?: boolean }): boolean;
+export function isSafeCommand(cmd: unknown, cwd?: string, opts?: { git?: boolean | "strict" }): boolean;
+/** A path that a write must not create or change in a guarded turn: git's own names, a .git file, a .git folder. */
+export function gitInternal(p: unknown, cwd?: string): boolean;
+/** Does this shell command run git? */
+export function runsGit(command: unknown): boolean;
+/** The strict proof for git with no question (no link, no git tell on the way up; a real .git folder stops the walk). */
+export function gitRepoStrict(cwd: string): boolean;
 /** Does git open a real repository from this folder (a .git folder, found as git finds it; no bare-repository form)? */
 export function gitRepoProven(cwd: string): boolean;
 export function ownTool(tool: unknown): string | null;
