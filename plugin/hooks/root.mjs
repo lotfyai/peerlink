@@ -22,7 +22,7 @@ export const ROWS = ["message", "reply", "send", "share", "unshare", "inbox", "s
  * Every word that a session takes after the root. (The words of a terminal alone are in TERMINAL_WORDS: their line has
  * the name of the program in every place, "peerlink uninstall" or "peer uninstall".)
  */
-export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files", "get", "save", "read", "allow", "invite", "uninvite", "add", "connect", "accept", "deny", "share", "unshare", "ask", "requests", "inbox", "block", "unblock", "remove", "status", "sessions", "help", "doctor", "mcp", "webhook", "webhooks", "rename", "username", "email", "org", "service", "stop", "yes", "no", "confirm"];
+export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files", "get", "save", "read", "allow", "invite", "uninvite", "add", "connect", "accept", "deny", "share", "unshare", "ask", "requests", "inbox", "block", "unblock", "remove", "status", "sessions", "help", "doctor", "mcp", "webhook", "webhooks", "rename", "username", "email", "org", "service", "stop", "yes", "no", "confirm", "not"];
 
 /**
  * Words that peerlink had and has no more: tasks ("task sara: <text>", "tasks", "tasks on sara", "allow sara to run:
