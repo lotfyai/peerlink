@@ -380,3 +380,18 @@ describe("\"It's me\": the owner's own turn, with only the hard rule (the owner'
     }
   });
 });
+
+describe("\"It's me\" from two senders (the owner's other computer and their chat app)", () => {
+  it("stays the owner's own turn; one text or file of an \"Always allow\" sender guards it again", async () => {
+    const { joinAccess } = await import("../src/access.ts");
+    const two = joinAccess({ access: "me", code: "pl-LAPT-OP01" }, { access: "me", code: "chat:phone" });
+    expect(two).toBe("me");
+    const env = path.join(cwd, ".env");
+    expect(decide("Read", { file_path: env }, "laptop", cwd, { exposed: true, access: two })).toBeNull();
+    const withSara = joinAccess({ access: two, code: "pl-LAPT-OP01" }, { access: "allowed", code: "pl-SARA-0001" });
+    expect(withSara).toBeNull();
+    expect(decide("Read", { file_path: env }, "laptop", cwd, { exposed: true, access: withSara })?.permissionDecision).toBe("deny");
+    // (And beside "Always allow" of the same sender: the strong fences.)
+    expect(joinAccess({ access: "me", code: "pl-LAPT-OP01" }, { access: "allowed", code: "pl-LAPT-OP01" })).toBe("allowed");
+  });
+});

@@ -111,8 +111,9 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
   if (!turn) return next.access;
   if (next.access === "wait") return turn.access;
   if (turn.access === "wait") return next.access;
-  // "It's me" holds only while every text is of that sender; beside anything else it counts as a strong row ("allowed").
-  if (turn.access === "me" && next.access === "me") return turn.code !== null && turn.code === next.code ? "me" : null;
+  // "It's me" holds while every text is of a sender with that row (the owner's own choice, also for two of them: their
+  // other computer and their chat app); beside anything else it counts as a strong row ("allowed").
+  if (turn.access === "me" && next.access === "me") return "me";
   if (turn.access === "me" || next.access === "me") return joinAccess({ access: turn.access === "me" ? "allowed" : turn.access, code: turn.code }, { access: next.access === "me" ? "allowed" : next.access, code: next.code });
   // The owner's own prompt with a message that they said yes to: what comes in later does not make it more.
   // (Only for the same sender: the rights of a yes end when its sender loses access, and a turn knows one sender: note
