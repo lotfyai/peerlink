@@ -799,7 +799,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   }
   // "invite off": the open link is taken back (several: a list). "uninvite" is the old word: the same, and its new name.
   if (first === "invite" && /^off(?:\s|$)/i.test(rest1)) return uninvite(app, rest1.replace(/^off\s*/i, ""));
-  if (first === "uninvite") return newName(await uninvite(app, rest1), "peerlink invite off", typed);
+  // (A list is the answer: nothing stands between its question and its rows, so no "New name" line there.)
+  if (first === "uninvite") {
+    const r = await uninvite(app, rest1);
+    return r.choose ? r : newName(r, "peerlink invite off", typed);
+  }
   if (first === "email") return app.emailWords(rawRest, typed);
   if (first === "org") return orgCommand(app, rest1, typed);
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
@@ -1035,7 +1039,13 @@ async function uninvite(app: SessionApp, which: string): Promise<Record<string, 
   const label = (i: (typeof open)[number]): string => `made ${ago(i.created)}${i.where ? ` in "${i.where}"` : ""}${i.name ? ` for ${i.name}` : ""}`;
   if (!hits.length) {
     const question = "Which invite link do you take back?";
-    return { say: question, choose: { question, options: [...open.slice(0, 18).map((i) => ({ label: label(i), then: `uninvite ${i.hash.slice(0, 12)}` })), { label: "all of them", then: "uninvite all" }] } };
+    // Each row tells itself apart: the time with seconds, and "(1st)", "(2nd)" for links of the same second.
+    const clock = (t: number): string => new Date(t).toTimeString().slice(0, 8);
+    const shown = open.slice(0, 18);
+    const words = shown.map((i) => `${label(i)}, at ${clock(i.created)}`);
+    const nth = (n: number): string => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
+    const labels = words.map((w, k) => (words.filter((x) => x === w).length > 1 ? `${w} (${nth(words.slice(0, k + 1).filter((x) => x === w).length)})` : w));
+    return { say: question, choose: { question, multi: false, options: [...shown.map((i, k) => ({ label: labels[k]!, then: `uninvite ${i.hash.slice(0, 12)}` })), { label: "all of them", then: "uninvite all" }] } };
   }
   const ended = await Promise.all(hits.map((i) => app.cancelInvite(i.hash)));
   const used = ended.filter((x) => x === "used").length;

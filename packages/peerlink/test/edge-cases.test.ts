@@ -479,8 +479,14 @@ describe("accepting a link", () => {
     // Two links: a list, with one row for all.
     await a.createInvite();
     await a.createInvite();
-    const r = (await runCommand(a, "uninvite")) as { choose: { options: Array<{ label: string; then: string }> } };
-    expect(r.choose.options.map((o) => o.label)).toEqual(['made 1 minute ago in "one"', 'made 1 minute ago in "one"', "all of them"]);
+    // Each row tells itself apart (the time with seconds; "1st", "2nd" in the same second), and no line stands between the
+    // question and the rows (the "New name" line goes only with an answer that is no list).
+    const r = (await runCommand(a, "uninvite", true)) as { say: string; choose: { options: Array<{ label: string; then: string }> } };
+    expect(r.say).toBe("Which invite link do you take back?");
+    const labels = r.choose.options.map((o) => o.label);
+    expect(new Set(labels).size).toBe(3);
+    expect(labels.at(-1)).toBe("all of them");
+    for (const l of labels.slice(0, 2)) expect(l).toMatch(/^made 1 minute ago in "one", at \d\d:\d\d:\d\d(?: \((?:1st|2nd)\))?$/);
     expect(await say(a, r.choose.options[0]!.then)).toContain("does not work any more");
     delete answers.cancel_invite;
     online = false;
