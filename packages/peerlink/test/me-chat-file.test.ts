@@ -2,20 +2,18 @@
 // started in his HOME folder, for a picture in his Downloads folder. Three false refusals stopped it: the guard took a
 // grep pattern with the word peerlink for a peerlink command, the secret check took the file's path for a key, and the
 // file rule said "not in a project folder" for a file that goes back to the owner himself. Real helper, real relay and
-// chat Worker, the real guard hook, and the page's own cryptography: what the chat app receives at the end.
+// chat Worker and the real guard hook: what the chat app receives at the end (the picture itself, as content).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PAGE_FORMS } from "../../chat/src/page.ts";
 import { ChatApp } from "./fixtures/chat-app.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
-const page = new Function(`${PAGE_FORMS};return{seal,unlock}`)() as { unlock: (l: Uint8Array, k: string) => Promise<{ name: string; bytes: Uint8Array }> };
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("0000000049454e44ae426082", "hex")]);
 const ASK =
   "Please send me the picture file named peerlink-avatar-400.png from the user's Downloads folder. Send the file itself back to this chat through peerlink, as an attachment to your answer.";
@@ -79,14 +77,11 @@ function guard(tool: string, input: Record<string, unknown>): { permissionDecisi
   });
   return out.trim() ? (JSON.parse(out).hookSpecificOutput ?? null) : null;
 }
-/** The file behind the link of an answer, as the person's browser gets it: the name and the bytes. */
-async function saved(answer: string): Promise<{ name: string; bytes: Buffer }> {
-  const m = /(https?:\/\/\S+\/f\/[A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})/.exec(answer);
-  expect(m, answer).not.toBeNull();
-  const got = await fetch(`${m![1]}/get`, { method: "POST" });
-  const f = await page.unlock(new Uint8Array(await got.arrayBuffer()), m![2]!);
-  await fetch(`${m![1]}/done`, { method: "POST" });
-  return { name: f.name, bytes: Buffer.from(f.bytes) };
+/** The picture in a tool result, as the chat's model gets it: the name from its line, and the bytes of the image block. */
+function shown(r: { content: Array<{ type: string; text?: string; data?: string }> }): { name: string; bytes: Buffer } {
+  const i = r.content.findIndex((b) => b.type === "image");
+  expect(i, JSON.stringify(r.content).slice(0, 400)).toBeGreaterThan(0);
+  return { name: /^File (.+) \([^()]+\):$/.exec(r.content[i - 1]!.text ?? "")?.[1] ?? "", bytes: Buffer.from(r.content[i]!.data!, "base64") };
 }
 
 beforeAll(async () => {
@@ -126,7 +121,7 @@ describe("an answer to the owner's own chat app", () => {
 
   // The owner's whole case, from start to end: his chat app asks for the picture; the agent searches with a grep pattern
   // that has the word peerlink (the real guard hook), answers with the path in the text and the file from Downloads; the
-  // chat app gets the answer with a link, and the page gives the exact file. Then his chat app asks a second time, after
+  // chat app gets the answer and the picture itself, byte for byte, as an image. Then his chat app asks a second time, after
   // the first turn ended, with nothing typed at the computer between: the same again.
   it("the owner's case: the search, the answer with the path, the file from Downloads; and his second ask", async () => {
     const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: ASK });
@@ -144,10 +139,10 @@ describe("an answer to the owner's own chat app", () => {
     await ends();
     const got = await asked;
     expect(got.state, got.text).toBe("answered");
-    // What the chat app receives: the answer's text, then one line with a link; the page gives the exact bytes.
+    // What the chat app receives: the answer's text, then the picture itself as an image with its exact bytes. No link.
     expect(got.answer!.startsWith(`${text}\n\nFile peerlink-avatar-400.png (`)).toBe(true);
-    expect(got.answer).toMatch(/The user opens this link to save it .*: https?:\/\/\S+\/f\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}$/);
-    const f = await saved(got.answer!);
+    expect(JSON.stringify(got)).not.toMatch(/\/f\/|#[A-Za-z0-9_-]{43}/);
+    const f = shown(got);
     expect([f.name, f.bytes.equals(PNG)]).toEqual(["peerlink-avatar-400.png", true]);
 
     const again = claude.tool("peerlink_ask_session", { session: "lotfy", message: "Send it once more, please, as an attachment." });
@@ -157,7 +152,7 @@ describe("an answer to the owner's own chat app", () => {
     expect(r2.isError, r2.text).toBe(false);
     await ends();
     const got2 = await again;
-    expect((await saved(got2.answer!)).bytes.equals(PNG)).toBe(true);
+    expect(shown(got2).bytes.equals(PNG)).toBe(true);
   }, 90_000);
 
   // The owner's rule for "It's me": the message is his own. A file that goes back to that same chat app may come from any
@@ -172,7 +167,7 @@ describe("an answer to the owner's own chat app", () => {
     await ends();
     const got = await asked;
     expect(got.state, got.text).toBe("answered");
-    const f = await saved(got.answer!);
+    const f = shown(got);
     expect([f.name, f.bytes.equals(PNG)]).toEqual(["peerlink-avatar-400.png", true]);
   }, 70_000);
 

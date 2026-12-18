@@ -5,7 +5,7 @@
 // The session's name is ALWAYS in the call, and it must match exactly (packages/protocol equalName). No name, or a name
 // that is not shared with this chat app: nothing is sent, and the answer is the list. There is no "last one used".
 // Every answer names its session and the account.
-import { CHAT_TOOLS, FILE_KINDS_TEXT, chatMessageId, equalName, chatProof, fromB64, lockForPage, outsideFileName, sealCheckedFile, splitChatMessageId, ulid, type ChatPlain } from "@peerlink/protocol";
+import { CHAT_TOOLS, FILE_KINDS_TEXT, chatMessageId, equalName, chatProof, fromB64, fromB64url, lockForPage, outsideFileName, sealCheckedFile, splitChatMessageId, toB64, ulid, unlockCheckedFile, type ChatPlain } from "@peerlink/protocol";
 import { fetchFromChat, linkRefusal } from "./files.ts";
 import { authOf, cleanFolder, cleanName, hashOf, nameOf, newLink, openAnswer, sameHolds, sealFor, tagOf, type Env, type Props, type ReadAnswer, type SendAnswer, type SessionState, type SharedSession } from "./door.ts";
 
@@ -139,8 +139,10 @@ interface Listed {
   folder?: string;
   state: string;
 }
+/** One block of a tool result: text, or a picture that the chat's model sees. */
+export type Block = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export interface ToolResult {
-  content: Array<{ type: "text"; text: string }>;
+  content: Block[];
   structuredContent?: Answer | { account?: string; sessions: Listed[]; tell_user?: string };
   isError?: true;
 }
@@ -338,8 +340,13 @@ async function sealed(p: Props, session: string, tag: string, text: string, file
 const textOf = (args: Record<string, unknown>): string => (typeof args.message === "string" ? args.message.trim() : "");
 const tooLong = (text: string): boolean => new TextEncoder().encode(text).length > MAX_TEXT;
 
-/** `ms`: how long to wait (tests take less). Throws what the relay says. */
-export async function callTool(env: Env, p: Props, name: string, args: Record<string, unknown>, _gone: AbortSignal, ms = WAIT_MS): Promise<ToolResult | null> {
+/** `ms`: how long to wait (tests take less). Throws what the relay says. A file that the session gave goes in as content. */
+export async function callTool(env: Env, p: Props, name: string, args: Record<string, unknown>, gone: AbortSignal, ms = WAIT_MS): Promise<ToolResult | null> {
+  const out = await answerOf(env, p, name, args, gone, ms);
+  return out && !out.isError ? withFiles(env, out) : out;
+}
+
+async function answerOf(env: Env, p: Props, name: string, args: Record<string, unknown>, _gone: AbortSignal, ms: number): Promise<ToolResult | null> {
   const [hash, auth] = [hashOf(p.addr), authOf(p)];
   if (name === LIST) {
     const r = await env.RELAY.sessions(hash, auth);
@@ -448,3 +455,101 @@ const nameByType = (type: string): string | null => {
   const ext = EXT[type.split(";")[0]!.trim().toLowerCase()];
   return ext ? `file.${ext}` : null;
 };
+
+// ---------------------------------------------------------------- a file of the session, as content for the chat's model
+//
+// The session gives a file with its answer (packages/peerlink/src/chat-desk.ts fileFor): one line with its name, its size
+// and an inner link whose key stands only after "#". The model of the chat app SEES the file, as when the person sends it a
+// picture: this Worker takes the locked file through the session's open connection, opens it with the key of that line,
+// checks its SHA-256, and gives it as content of this one tool result (a picture as an image, a text file as text). Then the
+// link ends. The link is never shown to the chat or the person, and this Worker keeps nothing: the bytes are in memory for
+// this result only. A file that cannot be content gets one sentence.
+
+/** A picture as one image block, at most this many bytes (its base64 form is 4/3 of it). */
+export const SHOW_PICTURE_BYTES = 3_000_000;
+/**
+ * A text file as one text block, at most this many bytes. (Claude takes about 150,000 characters in one tool result,
+ * claude.com/docs/connectors/building, and the answer stands in it two times: see PART.)
+ */
+export const SHOW_TEXT_BYTES = 60_000;
+
+const FILE_LINE = /^File (.+) \(([^()\n]+)\)\. The user opens this link to save it \([^)\n]*\): (https?:\/\/[^/\s]+)\/f\/([A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})$/gm;
+
+/** A picture by its first bytes (not by its name): png, jpeg, gif, webp. */
+export function pictureType(b: Uint8Array): string | null {
+  const at = (i: number, ...x: number[]) => x.every((v, j) => b[i + j] === v);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (at(0, 0x47, 0x49, 0x46, 0x38) && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) return "image/gif";
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+  return null;
+}
+
+/** A text file: valid UTF-8 with no NUL byte (md, txt, json, yaml, csv, html, code ...). */
+export function textOfFile(b: Uint8Array): string | null {
+  if (b.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(b);
+  } catch {
+    return null;
+  }
+}
+
+/** One file as content: its blocks, and the one line that stands for it in the structured answer. */
+async function fileBlocks(env: Env, name: string, size: string, link: string, key: string): Promise<{ blocks: Block[]; line: string }> {
+  const no = (why: string) => {
+    const line = `${name} (${size}) cannot be shown in a chat: ${why}.`;
+    return { blocks: [{ type: "text", text: line }] as Block[], line };
+  };
+  const TOO_LARGE = "it is too large";
+  const KIND = "a chat shows pictures and text files only";
+  // (Its size as the session wrote it: a file that is larger than both limits is not even taken.)
+  const said = /^(\d+(?:\.\d+)?) (bytes|KB|MB)$/.exec(size);
+  if (said && Number(said[1]) * (said[2] === "MB" ? 1_000_000 : said[2] === "KB" ? 1000 : 1) > Math.max(SHOW_PICTURE_BYTES, SHOW_TEXT_BYTES) * 1.05) return no(TOO_LARGE);
+  let f: Awaited<ReturnType<typeof unlockCheckedFile>>;
+  try {
+    f = await unlockCheckedFile(await env.RELAY.fileTake(hashOf(link)), fromB64url(key));
+  } catch {
+    const line = `${name} (${size}) cannot be shown again: the chat got it before, or its session is closed.`;
+    return { blocks: [{ type: "text", text: line }], line };
+  }
+  // (The file was taken: its inner link ends, also in the session's helper.)
+  await env.RELAY.fileTaken(hashOf(link)).catch(() => {});
+  if (!f || f === "changed") {
+    const line = `${name} (${size}) cannot be shown: it did not arrive complete.`;
+    return { blocks: [{ type: "text", text: line }], line };
+  }
+  const head = `File ${f.name} (${size})`;
+  const picture = pictureType(f.bytes);
+  if (picture) {
+    if (f.bytes.length > SHOW_PICTURE_BYTES) return no(TOO_LARGE);
+    return { blocks: [{ type: "text", text: `${head}:` }, { type: "image", data: toB64(f.bytes), mimeType: picture }], line: `${head}: a picture, in this result.` };
+  }
+  const text = textOfFile(f.bytes);
+  if (text === null) return no(KIND);
+  if (f.bytes.length > SHOW_TEXT_BYTES) return no(TOO_LARGE);
+  return { blocks: [{ type: "text", text: `${head}:\n\n${text}` }], line: `${head}: a text, in this result.` };
+}
+
+/**
+ * An answer with files: each file line leaves the answer's text, and the file follows as its own blocks (a picture as an
+ * image, a text as text). The structured answer keeps one line for each file, with no link.
+ */
+async function withFiles(env: Env, out: ToolResult): Promise<ToolResult> {
+  const a = out.structuredContent as Answer | undefined;
+  if (!a?.answer) return out;
+  const own = env.ISSUER.replace(/\/+$/, "");
+  const found = [...a.answer.matchAll(FILE_LINE)].filter((m) => m[3] === own);
+  if (!found.length) return out;
+  let text = a.answer;
+  let answer = a.answer;
+  const blocks: Block[] = [];
+  for (const [line, name, size, , link, key] of found) {
+    const f = await fileBlocks(env, name!, size!, link!, key!);
+    text = text.replace(`${line}\n`, "").replace(line, "");
+    answer = answer.replace(line, f.line);
+    blocks.push(...f.blocks);
+  }
+  const first = result({ ...a, answer: text.trimEnd() });
+  return { content: [...first.content, ...blocks], structuredContent: { ...a, answer } };
+}

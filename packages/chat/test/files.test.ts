@@ -166,25 +166,47 @@ describe("peerlink_send_file with a link", () => {
 });
 
 describe("a file of the session", () => {
-  it("a file for the chat app", async () => {
+  /** The session's answer with one file, as the helper writes it (packages/peerlink/src/chat-desk.ts fileFor). */
+  const give = async (name: string, bytes: Uint8Array, text = "here it is"): Promise<string> => {
     const key = randomBytes(32);
     const link = toB64url(randomBytes(16));
-    const locked = await lockCheckedFile({ name: "report.html", bytes: photo }, key);
-    const m = relay.answer(null, "here is the report", true, { app: id, session: "shop" });
+    const locked = await lockCheckedFile({ name, bytes }, key);
+    const line = `File ${name} (${bytes.length} bytes). The user opens this link to save it (it works while this session is open, until the file is saved, at most 24 hours): ${ISSUER}/f/${link}#${toB64url(key)}`;
+    const m = relay.answer(null, `${text}\n\n${line}`, true, { app: id, session: "shop" });
     relay.links.set(chatHash(link), { dir: "out", id: "01KCST00000000000000000001", state: "open", until: Date.now() + 9999, maxBytes: 1, boxPk: "", name: lockForPage(link, "shop"), msg: m, out: locked });
-    const page = await (await app.fetch(`${ISSUER}/f/${link}`)).text();
-    // The page says which session the file is from, and has no name and no content of the file.
-    expect(page).toContain("<h1>A file from &#34;shop&#34;</h1>");
-    expect(page).toContain("Save the file");
-    expect(page).not.toContain("report");
-    expect((await put(`${ISSUER}/f/${link}/a.png`, photo)).status).toBe(410);
-    const r = await app.fetch(`${ISSUER}/f/${link}/get`, { method: "POST" });
-    expect([r.headers.get("content-type"), r.headers.get("content-disposition")]).toEqual(["application/octet-stream", "attachment"]);
-    const got = new Uint8Array(await r.arrayBuffer());
-    expect(got).toEqual(locked);
-    expect(await unlockCheckedFile(got, key)).toEqual({ name: "report.html", bytes: photo, sha256: await sha(photo) });
-    expect((await app.fetch(`${ISSUER}/f/${link}/done`, { method: "POST" })).status).toBe(200);
-    expect((await app.fetch(`${ISSUER}/f/${link}/get`, { method: "POST" })).status).toBe(410);
+    return link;
+  };
+
+  it("a picture goes to the chat's model as an image, a text file as text; no link and no page, and the file is taken one time", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const link = await give("me.png", png);
+    const r = await app.tool("peerlink_get_answer", {});
+    expect(r.content.map((b: { type: string }) => b.type)).toEqual(["text", "text", "image"]);
+    expect(r.content[0].text).toContain("here it is");
+    expect(r.content[1].text).toBe(`File me.png (${png.length} bytes):`);
+    expect(r.content[2].mimeType).toBe("image/png");
+    expect(fromB64(r.content[2].data)).toEqual(png);
+    expect(JSON.stringify(r)).not.toContain("/f/");
+    expect(r.structuredContent.answer).toBe(`here it is\n\nFile me.png (${png.length} bytes): a picture, in this result.`);
+    // The inner link ended: no page, no route, and a second read says it.
+    expect(relay.links.has(chatHash(link))).toBe(false);
+    expect((await app.fetch(`${ISSUER}/f/${link}`)).status).toBe(410);
+    expect((await app.fetch(`${ISSUER}/f/${link}/get`, { method: "POST" })).status).not.toBe(200);
+    // A text file (valid UTF-8, no NUL byte): its exact content.
+    const md = new TextEncoder().encode("# Report\n\nAll green ✓\n");
+    await give("report.md", md, "the report");
+    const t = await app.tool("peerlink_get_answer", {});
+    expect(t.content.at(-1).text).toBe(`File report.md (${md.length} bytes):\n\n# Report\n\nAll green ✓\n`);
+  });
+
+  it("a file that cannot be content: one sentence, no link (too large, or not a picture or a text)", async () => {
+    await give("data.bin", new Uint8Array([1, 0, 2, 0, 3]), "binary");
+    const bin = await app.tool("peerlink_get_answer", {});
+    expect(bin.content.at(-1).text).toBe("data.bin (5 bytes) cannot be shown in a chat: a chat shows pictures and text files only.");
+    expect(JSON.stringify(bin)).not.toContain("/f/");
+    const big = new Uint8Array(70_000).fill(65);
+    await give("big.txt", big, "big text");
+    expect((await app.tool("peerlink_get_answer", {})).content.at(-1).text).toBe("big.txt (70000 bytes) cannot be shown in a chat: it is too large.");
   });
 });
 

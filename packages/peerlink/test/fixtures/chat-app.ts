@@ -55,10 +55,10 @@ export class ChatApp {
     return this.token !== "";
   }
 
-  async tool(name: string, args: Record<string, unknown> = {}): Promise<{ status: number; state?: string; session?: string; account?: string; answer?: string; message_id?: string; link?: string; tell_user?: string; sessions?: Array<{ session: string; state: string }>; isError?: boolean; text: string }> {
+  async tool(name: string, args: Record<string, unknown> = {}): Promise<{ status: number; state?: string; session?: string; account?: string; answer?: string; message_id?: string; link?: string; tell_user?: string; sessions?: Array<{ session: string; state: string }>; isError?: boolean; text: string; content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> }> {
     const r = await fetch(this.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${this.token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
-    const b = (await r.json().catch(() => ({}))) as { result?: { structuredContent?: object; content?: Array<{ text: string }>; isError?: boolean } };
-    return { status: r.status, ...(b.result?.structuredContent ?? {}), ...(b.result?.isError ? { isError: true } : {}), text: b.result?.content?.[0]?.text ?? "" };
+    const b = (await r.json().catch(() => ({}))) as { result?: { structuredContent?: object; content?: Array<{ type: string; text?: string; data?: string; mimeType?: string }>; isError?: boolean } };
+    return { status: r.status, ...(b.result?.structuredContent ?? {}), ...(b.result?.isError ? { isError: true } : {}), text: b.result?.content?.[0]?.text ?? "", content: b.result?.content ?? [] };
   }
 }
 

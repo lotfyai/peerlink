@@ -140,22 +140,6 @@ for(const n of["dragleave","drop"])addEventListener(n,e=>{e.preventDefault();d.c
 addEventListener("drop",e=>go(e.dataTransfer.files[0]));
 addEventListener("paste",e=>go(e.clipboardData.files[0]));`;
 
-const SAVE = `
-const $=i=>document.getElementById(i),s=$("s"),k=location.hash.slice(1);const tell=t=>{s.textContent=t};
-if(!/^[\\w-]{43}$/.test(k)){$("b").hidden=true;tell("This link is not complete. Copy the whole link from the chat.")}
-$("b").onclick=async()=>{
-  $("b").disabled=true;tell("Loading …");
-  try{
-    const r=await fetch(location.pathname+"/get",{method:"POST"});
-    if(!r.ok){tell((await r.text()).trim());return}
-    let f;try{f=await unlock(new Uint8Array(await r.arrayBuffer()),k)}catch{tell("This link is not complete, or the file was changed. Copy the whole link from the chat.");$("b").disabled=false;return}
-    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([f.bytes],{type:"application/octet-stream"}));
-    a.download=f.name.split(/[\\\\/]/).pop().replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069<>:"|?*]/g,"_")||"file";
-    a.textContent="Save "+a.download+" again";document.body.append(a);a.click();a.remove();$("p").append(a);$("b").hidden=true;
-    tell("✓ "+a.download+" is saved.");
-    fetch(location.pathname+"/done",{method:"POST"}).catch(()=>{});
-  }catch{tell("The connection broke. Press the button again.");$("b").disabled=false}
-};`;
 
 function filePage(title: string, body: string, script: string, data?: object): Response {
   const nonce = crypto.randomUUID();
@@ -184,9 +168,3 @@ export const sendPage = (c: { id: string; pk: string; max: number; kinds: string
     c,
   );
 
-export const savePage = (session: string | null): Response =>
-  filePage(
-    session ? `A file from "${session}"` : "A file from your coding session",
-    `<p><button id="b">Save the file</button></p><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Your browser opens it with the key in this link: the peerlink server cannot read the file, and does not store it: it comes from the open coding session when you press the button. The company of your chat app can read the link in your chat.</p><p class="s"><strong>Open it only when your own chat gave you the link.</strong></p></div>`,
-    SAVE,
-  );
