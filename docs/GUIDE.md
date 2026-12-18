@@ -10,8 +10,10 @@ Each session is private until its owner shares it:
 
 | You type | What happens |
 | --- | --- |
-| `peerlink share with ali` | Ali can send to this session. No link, no keys. |
-| `peerlink unshare ali` | Ali loses access at once. |
+| `peerlink share with ali` | Ali can send to this session. No link, no keys. You choose one of three rows (below). |
+| `peerlink share with ali always allow` | The same with the row in the line. Also `ask first` and `it's me`. |
+| `peerlink inbox` | Shows the message that waits for your yes. `peerlink 1` or `peerlink yes` says yes, `peerlink 2` or `peerlink no` says no. |
+| `peerlink unshare ali` | Ali loses access at once, also while a turn runs. |
 | `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
 | `peerlink username sara` | Choose your username, one time: it never changes. `peerlink username` alone shows it. |
 | `peerlink email` | Check one mail address for your username (optional). In a terminal it asks for the address and then for the code from the mail; in a session type `peerlink email <address>`, then `peerlink <the 8 digits>`. `peerlink email off` removes it. |
@@ -21,6 +23,14 @@ Each session is private until its owner shares it:
 | `peerlink uninvite` | Take an invite link back that nobody used yet (a list when there are several). |
 | `peerlink sessions` | All sessions that are shared with you (online, working or closed), and your own sessions that you share. |
 | `peerlink ask sara for access` | Ask Sara for access. Her peerlink bar shows it beside the sharing status until she answers with `peerlink allow <name>` or `peerlink deny <name>`. |
+
+**The three rows.** You choose one for each sender:
+
+- **Ask first** (another person). Each message waits. You see all of it in the session, and your agent gets none of it before your yes. After your yes it is your own prompt. A reply to a message that you started comes with no question.
+- **Always allow** (another person who may give work). Everything from that sender is done at once, commands too. Your agent replies to the sender.
+- **It's me** (your other computer, your other account, your own chat app). As "Always allow", and your agent knows that you write: it talks to you.
+
+"Always allow" and "It's me" end when the session ends. The share stays, and you are asked first again; one line at the next start says so. Nothing from outside can choose or change a row: only you, with a line that you type in that session, or your own agent on your own words ("share this session with ali, always allow"). What a strong row gives: [docs/SECURITY.md](SECURITY.md).
 
 There is no mute for one person. To stop a person's messages to one session, use `peerlink unshare <name>` there. To stop them everywhere, use `peerlink block <name>`; in an open session it works at once, also while the server cannot be reached.
 
@@ -149,7 +159,7 @@ That is all: the session shows "Claude is connected to this session now". Was it
 - `peerlink mcp` shows the state and the one next step. `peerlink mcp stop` closes it at once for every chat app; `peerlink mcp stop claude` disconnects one. After a stop, the next start makes a new address, so add the new one in the chat app.
 - Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
 - When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). It belongs to one conversation: a new session in the same folder does not get its messages. `peerlink mcp start` there takes the address over, and each chat app connects again.
-- The session answers a chat by itself, with no question to you, and it can make and change normal files in its folder when the chat asks. It runs no command for a chat. A web page or a file that the chat reads can steer the chat, so its questions are outside text, like a contact's message.
+- `peerlink mcp start` asks for one of the three rows: **Ask first** (you say yes or no to each message in the session), **Always allow** (done at once) or **It's me** (your own chat app: done at once, and your agent knows that you write). `peerlink mcp it's me`, `peerlink mcp always allow` and `peerlink mcp ask first` change it. A strong row ends with the session; type the line again after you open the session again. A chat app's model writes its messages.
 - **Files and pictures.** Tell the chat: "send this picture to my coding session and save it as public/me.png". In Claude the chat shows a link: open it and choose the file (also on a phone), then write "done" in the chat. ChatGPT sends the file itself. The other way: "ask my session for the report as a file", and the chat shows a link that saves it. Pictures, PDFs, text and code, 10 MB each. Your browser encrypts the file for your computer. A link works for one file, for 30 minutes. When the session is closed, a file waits for it 24 hours only, and the chat says so.
 - **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
 - If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"

@@ -13,7 +13,8 @@ import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints, earlierHere, isEndpointId } from "./endpoints.ts";
 import { putCipher } from "./file-transfer.ts";
 import { sizeText, type CheckedFile } from "./files.ts";
-import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, usedMcp } from "./mcp-store.ts";
+import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, setChatRow, usedMcp } from "./mcp-store.ts";
+import { beforeRows, rowLabel, rowWords, type StrongRow } from "./access.ts";
 import { RelayCallError } from "./relay-client.ts";
 import type { SessionApp } from "./session-app.ts";
 
@@ -48,12 +49,57 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
   app.assertUserTurn("mcp");
   if (/^(?:stop|off|close|end)$/.test(first)) return isEndpointId(app.session) ? stop(app, name) : stopAll(app);
   if (!isEndpointId(app.session)) return { say: "Nothing was opened: each session has its own address. Type this in the session that the chat app can ask: peerlink mcp start" };
-  if (/^(?:start|on|open)$/.test(first) && !name) {
-    const make = () => start(app);
-    // Each start lets somebody in: also the second one needs the person's own words.
-    return typed ? make() : app.whenAsked({ what: `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then ask this session questions, with no other question to you.`, shows: ["chat app", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
+  // "mcp start it's me", "mcp always allow", "mcp ask first": the row of this session's chat apps (access.ts).
+  const said = rowWords(words);
+  const row = said.row && /^(?:start|on|open)?$/i.test(said.names) ? said.row : null;
+  if (row && !/^(?:start|on|open)$/i.test(said.names)) {
+    if (!(await mcpDoorOf(app.session))) return { say: answer("No chat app can ask this session", { next: step("open it", `peerlink mcp start ${rowLabel(row).toLowerCase()}`) }) };
+    const set = async () => (await setChatRow(app.session, row), { say: rowSay(row, names((await mcpDoorOf(app.session))!)) });
+    // Back to "Ask first" takes something away: no question. A strong row is the person's own choice.
+    return typed || row === "ask" ? set() : app.whenAsked({ what: rowQuestion(app.sessionLabel, row), shows: ["chat app", app.sessionLabel] }, set);
+  }
+  if (/^(?:start|on|open)$/.test(first) && (!name || row)) {
+    // No row said: the person chooses one of the three (the list changes nothing). (Tests of other features: no list.)
+    if (!row && !beforeRows()) {
+      const question = `How can your chat app use "${app.sessionLabel}"?`;
+      const r = {
+        say: question,
+        choose: {
+          question,
+          multi: false,
+          options: [
+            { label: "Ask first: you see each message and say yes or no.", then: "mcp start ask first" },
+            { label: "Always allow: the chat app may give work. Done at once, commands too.", then: "mcp start always allow" },
+            { label: "It's me: my own chat app. As row 2, and my agent knows it is me.", then: "mcp start it's me" },
+          ],
+        },
+      };
+      if (!typed) await app.listFromAgent(r, true);
+      return r;
+    }
+    const make = async () => {
+      const r = await start(app, row ?? "ask");
+      await setChatRow(app.session, row ?? "ask");
+      return r;
+    };
+    // Each start lets somebody in: also the second one needs the person's own words. A strong row: the person's yes.
+    if (!typed && row && row !== "ask") return app.whenAsked({ what: `${rowQuestion(app.sessionLabel, row)} The first chat app that uses its address gets in.`, shows: ["chat app", app.sessionLabel] }, make);
+    return typed ? make() : app.whenAsked({ what: beforeRows() ? `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then ask this session questions, with no other question to you.` : `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then write to this session, and you are asked first for each message.`, shows: ["chat app", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
   }
   return { say: "Type: peerlink mcp, peerlink mcp start or peerlink mcp stop" };
+}
+
+const rowQuestion = (session: string, row: StrongRow | "ask"): string =>
+  row === "always" ? `Always allow the chat app in "${session}"? Your agent then does at once what comes from it. Commands too.` : `Is the chat app of "${session}" you? Your agent then takes what comes from it as written by you. Commands too.`;
+
+/** The answer after the row of the chat apps changed. */
+function rowSay(row: StrongRow | "ask", apps: string[]): string {
+  const who = apps.length ? and(apps) : "Your chat app";
+  if (row === "ask") return answer(done("You are asked first for each message of the chat app"), { next: step("change it", "peerlink mcp it's me") });
+  return answer(done(row === "me" ? `${who} is you in this session` : `${who} is always allowed in this session`), {
+    notes: [row === "me" ? "Your agent takes what comes from it as written by you. Commands too." : "Your agent does at once what comes from it. Commands too.", "It holds until this session ends."],
+    next: step("be asked first again", "peerlink mcp ask first"),
+  });
 }
 
 async function everySession(): Promise<Record<string, unknown>> {
@@ -74,8 +120,8 @@ async function report(app: SessionApp, typed: boolean): Promise<Record<string, u
         ["Address", d.url],
         ["New apps", open ? `one more can connect until ${clock(d.until!)}` : "closed, peerlink mcp start lets one more in"],
       ],
-      notes: ["It answers a chat by itself, and can work on normal files. It runs no command."],
-      next: step("close it", "peerlink mcp stop"),
+      notes: [d.row === "me" ? "It is you: your agent does at once what comes from it. Commands too." : d.row === "always" ? "Always allowed: your agent does at once what comes from it. Commands too." : beforeRows() ? "It answers a chat by itself, and can work on normal files. It runs no command." : "You are asked first: each message waits for your yes."],
+      next: d.row ? step("be asked first again", "peerlink mcp ask first") : step("close it", "peerlink mcp stop"),
     }),
   };
 }
@@ -90,7 +136,7 @@ const lockedLabel = (id: string, label: string): string => toB64(secretSeal(utf8
 const idOf = (url: string | undefined): string | undefined => /\/s\/([A-Za-z0-9_-]{22})$/.exec(url ?? "")?.[1];
 
 /** Open the address of this session for one new chat app, for 10 minutes. The apps that are connected stay. */
-async function start(app: SessionApp): Promise<Record<string, unknown>> {
+async function start(app: SessionApp, row: StrongRow | "ask" = "ask"): Promise<Record<string, unknown>> {
   if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who opens the MCP. Open it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.");
   const old = await mcpDoorOf(app.session);
   // The address of the last conversation in this folder moves here, with no app in it: each app connects again.
@@ -131,7 +177,7 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
   const before = last ? doors.get(from!.id)! : [];
   return {
     say: [
-      `Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`,
+      ...(beforeRows() ? [`Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`] : [`${row === "me" ? "Your chat app is you in this session" : row === "always" ? "Your chat app is always allowed in this session" : "You are asked first for each message of your chat app"}`, "", `  Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`]),
       "",
       `  ${url}`,
       "",

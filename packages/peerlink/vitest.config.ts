@@ -17,6 +17,9 @@ export default defineConfig({
       PEERLINK_PASSPHRASE: "test passphrase 123",
       PEERLINK_TEST_FAST_KDF: "1",
       PEERLINK_NO_CLIPBOARD: "1",
+      // The tests of other features: a person with no grant has the kind "answer" (the data guard: read, answer, normal
+      // files), not "notify only". The tests of the access kinds set this to "" (access.ts).
+      PEERLINK_TEST_KIND: "answer",
       PEERLINK_ZSH_DIRS: "",
       XDG_DATA_HOME: path.join(os.tmpdir(), "peerlink-tests-no-data"),
       SHELL: "/bin/sh",

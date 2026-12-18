@@ -34,6 +34,16 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "CronCreate|ScheduleWakeup|RemoteTrigger",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" Scheduled",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
