@@ -951,7 +951,7 @@ async function waitsScreen(app: SessionApp): Promise<Record<string, unknown>> {
   if (pending.length) return requestRows(app, pending[0]!, more);
   const code = codes[0]!;
   const question = `${code} wrote to you and is not a contact${more}`;
-  return { say: question, choose: { question, multi: false, options: [{ label: "Take as a contact", then: `accept ${code}` }, { label: "No", then: `deny ${code}` }] } };
+  return { say: question, choose: { question, multi: false, options: [{ label: `Take as a contact, with the name ${code}`, then: `accept ${code}` }, { label: "No", then: `deny ${code}` }] } };
 }
 
 /**
@@ -1205,7 +1205,8 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
     if (!open.length) return { say: answer("You have no contacts to share with yet", { next: step("invite someone", "peerlink invite") }) };
     const words = alone.row === "always" ? "always allow" : alone.row === "me" ? "it's me" : "ask first";
-    const question = `Share "${ep.name}" with whom, ${alone.row === "always" ? "always allowed" : alone.row === "me" ? "as you" : "asked first"}?`;
+    // (The row's own name, as the rows of every list say it: SEL-035.)
+    const question = `Share "${ep.name}" with whom, as ${rowLabel(alone.row)}?`;
     const r = { say: question, choose: { question, multi: false, options: open.slice(0, 18).map((c) => ({ label: c.name, then: `share ${short(c)} ${words}` })) } };
     if (!typed) await app.listFromAgent(r, true);
     return r;

@@ -3049,16 +3049,18 @@ export class PeerApp {
     if (!got.length && !sent.length) return { say: "No files in this session" };
     // A number for each file that waits: the number gets it (into peerlink's own folder, never into the project).
     const open = got.filter((f) => f.state === "waiting");
+    // With rows: the last line is the question, right above them, and it says what a row does (SEL-038).
+    const question = "Download which file? It goes to peerlink's folder, not into the project.";
     return {
-      say: answer("Files", {
+      say: `${answer("Files", {
         groups: [
           { title: "Sent to this session", rows: got.filter((f) => f.state !== "waiting").map((f) => [f.name, `${on(f.state)}, ${sizeText(f.size)}, from ${f.from_name}`]) },
           { title: "You sent", rows: sent.map((f) => [f.name, `${f.state === "uploaded" ? off("not downloaded yet") : f.state === "downloaded" ? on("downloaded") : off(f.state)}, to ${f.to_name}${f.note ? `, ${f.note}` : ""}`]) },
         ],
         notes: open.length ? [`Not downloaded yet: ${open.length === 1 ? "1 file" : `${open.length} files`}.`] : [],
-      }),
+      })}${open.length ? `\n\n${question}` : ""}`,
       // (An older file with the same name keeps its id in its row: the number gets that one.)
-      ...(open.length ? { choose: { question: "Files", options: open.map((f) => ({ label: `${f.name}   ${sizeText(f.size)}, from ${f.from_name}${handle(f) === f.name ? "" : `, ${handle(f)}`}`, then: `get ${handle(f)}` })) } } : {}),
+      ...(open.length ? { choose: { question, multi: false, options: open.map((f) => ({ label: `${f.name}   ${sizeText(f.size)}, from ${f.from_name}${handle(f) === f.name ? "" : `, ${handle(f)}`}`, then: `get ${handle(f)}` })) } } : {}),
     };
   }
 

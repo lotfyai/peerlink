@@ -189,7 +189,7 @@ describe("files: a number for each file that waits; get is a row of it; save int
     await fs.writeFile(path.join(dirs.get(sara)!, "b.md"), "# notes from sara\n");
     expect(await typed(sara, "/peer send ali b.md")).toMatch(/^✓ b\.md sent to ali\/\S+, /);
     const list = String(await until(() => typed(ali, "/peer files"), (s) => /b\.md/.test(String(s))));
-    expect(list).toMatch(/^Files\n\n[\s\S]*Not downloaded yet: 1 file\.\n\n {4}1 {2}b\.md {3}\S+ \S+, from Sara\n\n {2}Type the number: peerlink 1$/);
+    expect(list).toMatch(/^Files\n\n[\s\S]*Not downloaded yet: 1 file\.\n\nDownload which file\? It goes to peerlink's folder, not into the project\.\n\n {4}1 {2}b\.md {3}\S+ \S+, from Sara\n\n {2}Type the number: peerlink 1$/);
     const got1 = String(await typed(ali, "/peer 1"));
     expect(got1).toMatch(/^✓ b\.md is saved, /);
     expect(got1).not.toContain(dirs.get(ali)!);
