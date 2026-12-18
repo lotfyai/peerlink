@@ -7,7 +7,7 @@ import { existsSync, promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_LIMITS, leadingZeroBits, mailPartOf, orgWork } from "@peerlink/protocol";
+import { DEFAULT_LIMITS, leadingZeroBits, mailPartOf, openPartOf, orgWork } from "@peerlink/protocol";
 import { ADDRESS_QUESTION, CODE_QUESTION, IN_A_TERMINAL, NOT_REACHED, NOT_TYPED, NO_ORGS, cachedList, codeMarker, forgetList, individualText, joinedText, listText, markWaiting, onlyCode, orgCode, orgLeave, orgNow, orgProve, orgQuestions, orgReport, orgStart, unmark, waitsForCode, type OrgInfo, type OrgIo } from "../src/org.ts";
 import { colleague, colleagueNotice, forgetNotices, sameName } from "../src/org-command.ts";
 import { punycodeNote, readableDomain, shownDomain } from "../src/org-names.ts";
@@ -749,14 +749,18 @@ describe("the documents", () => {
       "- the account's code and username, and the day of joining;",
       "- two keyed hashes of the mail address (never the address);",
       "- for 15 minutes after a mail: a keyed hash of the code in the mail;",
-      "- for one day: how often this account asked for the list, and how many new colleagues it sent a notice to (numbers).",
-      "**Stored for an org:** its state, the day of the last check of its domain, and for 30 days how many mails went to that domain and how many mailboxes joined (numbers). For one day: a keyed hash of each mailbox that got a mail (the count of 5 a day).",
+      "- for one day: how often this account asked for the list, and how many new colleagues it sent a notice to (numbers);",
+      // After the audit (F-O02, F-O03): what the new rules keep.
+      "- for 7 days after an org mail that nobody answered: how many there were, the time of the last one, and the keyed hashes of its address and of that day's network (gone at a right code).",
+      "**Stored for an org:** its state, the day of the last check of its domain, for 30 days how many mails went to that domain (numbers), and for 30 days a keyed hash of each mailbox that joined (so a mailbox that leaves and comes back takes no new place; also after a leave). For one day: a keyed hash of each mailbox that got a mail (the count of 5 a day). For 7 days after its first org mail, and for 90 days after a right code: a keyed hash of each mailbox that got an org mail, with a number and two times (the count of 2 mails in 7 days). For one day: how many org mails of each network (a keyed hash) nobody answered yet.",
       "**Seen, not stored:** the mail address, for the moment when the mail goes out.",
       "Each request for the org or its list is a signed request of one account, so the server sees who asks, and which code's keys a helper asks for.",
       // ORG-155, the mail company.
       "**Other parties:** Cloudflare's mail service sends the mail, so it sees the address, and it keeps its own records of sent mails for up to 30 days. peerlink cannot delete them.",
       // ORG-152, the operator with the secret key.
       "**The operator:** with the secret key of the server, the operator can test if a domain or an address that the operator guesses is in the table. A stolen database without the key shows no domain and no address. An alert about a paused org names its domain.",
+      // F-O05: the log.
+      "the Worker's log never holds a domain, an address or a code: when no operator gets the alert, the log names the keyed id of the org only.",
       "**Removal:** `peerlink org leave` and `peerlink uninstall` delete the rows at once.",
     ])
       expect(part, line).toContain(line);
@@ -775,6 +779,28 @@ describe("the documents", () => {
     expect(text).toContain("in Codex it can at most use up one of the 5 tries of a code, because only the reader of the mailbox knows the code");
     // ORG-112/113: the attack on a day's mails is said plainly.
     expect(text).toContain(`Org mails have their own part of the relay's day (${mailPartOf(l.mailsPerDay, "org")} of ${l.mailsPerDay} mails), ${l.orgMailsPerDomainDay} a day to the addresses of one domain, ${l.orgMailsPerIpDay} a day from one network, ${l.mailsPerCodeDay} a day for an account`);
+  });
+
+  it("after the audit: F-O01, the one case that nothing can catch; F-O02, the numbers of the mail rules are the relay's defaults; F-O03, F-O04, F-O08", () => {
+    const text = doc("docs/SECURITY.md");
+    const l = DEFAULT_LIMITS;
+    const keptOfDomain = l.orgMailsPerDomainDay - openPartOf(l.orgMailsPerDomainDay, l.orgKeptPercent);
+    const part = mailPartOf(l.mailsPerDay, "org");
+    expect(text).toContain("a typed line of only 8 digits is the code in every session of Claude Code and Codex");
+    expect(text).toContain("**The one case that nothing can catch:** 8 digits typed where no code waits (after the 15 minutes, on another computer, in another program). Such a code alone is useless to anybody: it works only for the account that asked, on its computer, for 15 minutes, one time, with 5 tries; another account that types it opens nothing.");
+    expect(text).toContain(`a mailbox that never answered an org code gets at most ${l.orgMailsPerNewAddressWeek} org mails in 7 days`);
+    expect(text).toContain(`and after the third it gets no org mail for 7 days`);
+    expect(l.orgUnansweredPerCode).toBe(3);
+    expect(text).toContain(`at most ${l.orgOpenMailsPerIpDay} org mails a day that nobody answered yet (${l.orgOpenMailsPerIpDay * 2} for an IPv6 /56, ${l.orgOpenMailsPerIpDay * 4} for a /48)`);
+    expect(text).toContain(`the last ${keptOfDomain} of a domain's ${l.orgMailsPerDomainDay} mails, and the last ${part - openPartOf(part, l.orgKeptPercent)} of the relay's ${part}, are only for a clean request`);
+    expect(text).toContain(`with ${2 ** l.orgKeptWorkBits} times the work`);
+    expect(text).toContain(`the first ${openPartOf(l.orgMailsPerDomainDay, l.orgKeptPercent)} colleagues of a day join at any time; the next ${keptOfDomain} join one after the other`);
+    expect(text).toContain("The 25 new ones in 30 days count mailboxes, not joins: a member who leaves and comes back takes no new place");
+    expect(text).toContain("A colleague's notice never uses your own looks at the list.");
+    expect(text).toContain("peerlink shows the readable form beside it only when its letters cannot look like other letters");
+    expect(doc("docs/PROTOCOL.md")).toContain(`40% of a domain's day and of the relay's org part (\`orgKeptPercent\`: ${keptOfDomain} of ${l.orgMailsPerDomainDay}, ${part - openPartOf(part, l.orgKeptPercent)} of ${part})`);
+    expect(l.orgKeptPercent).toBe(40);
+    expect(doc("docs/GUIDE.md")).toContain("in Claude Code or Codex you type the digits alone, in any session, while the code waits");
   });
 
   it("the numbers of an org in PROTOCOL.md, CAPACITY.md and RELEASING.md are the relay's defaults; ORG-183, a person's own relay", () => {
