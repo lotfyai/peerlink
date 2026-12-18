@@ -10,7 +10,8 @@ import { Asks, type Asked } from "./ask.ts";
 import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo, inClosingLine, inOwnClosingLine, inPersonRead, NOT_READ, inOwnLine } from "./app.ts";
 import { CHAT_CODE, dropOldLevels, type Source } from "../../../plugin/hooks/approval.mjs";
 import { goneAnswer } from "./gone.ts";
-import { FENCE_AFTER_MS, READS_ONLY, fenceSay, fencedSomewhere, passesFence, type Fence } from "./fence.ts";
+import { noteNow as keeperNote } from "./keep.ts";
+import { FENCE_AFTER_MS, READS_ONLY, fenceSay, fencedSomewhere, passesFence, waitsForOwnTurn, type Fence } from "./fence.ts";
 
 /** The source of a pushed or held event. */
 function sourceOfMeta(meta: Record<string, string>): Source {
@@ -991,13 +992,15 @@ export class SessionApp extends PeerApp {
    * wait, as lines for the person only. The hooks show them at the next prompt, at the end of a turn, and after
    * a peerlink command. The model never gets them this way, so no turn needs a guard.
    */
-  private async takeWaitingLines(): Promise<{ notices: string[]; undelivered?: () => void }> {
+  private async takeWaitingLines(own = true): Promise<{ notices: string[]; undelivered?: () => void }> {
     // The lines that the person must read (a typed line that did not go out): in every Claude Code window, also with a
-    // monitor or the channel. They wait again when the hook could not show them.
-    const mine = this.personLines;
-    this.personLines = [];
+    // monitor or the channel. They wait again when the hook could not show them. (own false: only the messages that wait,
+    // under a peerlink answer; the notices wait for a calm place.)
+    const mine = own ? this.personLines : [];
+    if (own) this.personLines = [];
     // This window has the bar: a notice is one line for the person here (the bar holds only its short form).
     const forBar = (): string[] => {
+      if (!own) return [];
       const l = this.lineNotices;
       this.lineNotices = [];
       return l;
@@ -1007,14 +1010,15 @@ export class SessionApp extends PeerApp {
     if (this.channelOn) return only(forBar());
     // A monitor needs a moment to connect after the start.
     if ((this.monitorSeen && !this.monitorStopped) || this.bridge.isAttached || this.fileMonitor() !== null) {
+      if (!own) return only();
       this.userNotices = [];
       return only(forBar());
     }
-    this.lineNotices = [];
+    if (own) this.lineNotices = [];
     if (Date.now() - this.startedAt < 5000) return only();
     const list = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.linesShown.has(h.id)).slice(0, 5);
-    const own = [...mine, ...this.takeUserNotices()];
-    const lines = [...own];
+    const notes = own ? [...mine, ...this.takeUserNotices()] : [];
+    const lines = [...notes];
     const read = new Set<string>();
     for (const h of list) {
       this.linesShown.add(h.id);
@@ -1034,9 +1038,11 @@ export class SessionApp extends PeerApp {
     }
     if (read.size) await updateState((s) => void (s.held = (s.held ?? []).filter((h) => !read.has(h.id))));
     if (list.some((h) => !read.has(h.id))) lines.push("To read a whole message, ask: read my peerlink messages");
-    return { ...this.givenBack(own, list), notices: lines };
+    return { ...this.givenBack(notes, list), notices: lines };
   }
   private linesShown = new Set<string>();
+  /** A peerlink answer went to the hook just now (RunCommand): whether it was a question, a list or a refusal. */
+  private answerOut: { at: number; quiet: boolean } | null = null;
 
   /** An answer for a hook; when the hook stopped waiting (its time limit), everything in it waits again. */
   private givenBack(notices: string[], held: NonNullable<StateFile["held"]>): { notices: string[]; undelivered: () => void } {
@@ -1844,6 +1850,8 @@ export class SessionApp extends PeerApp {
       this.turn = guard;
       if (this.agy) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
     }
+    // (Lines that the helper before this one kept, and whose turn is over already: they go now.)
+    this.keptAfterProof();
     this.printMode = args !== null && withoutScreen(args, "claude");
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
@@ -2225,31 +2233,60 @@ export class SessionApp extends PeerApp {
   }
 
   /**
-   * The person typed a message while the agent works. It cannot run inside that turn (the turn may hold somebody
-   * else's text, and its guard must stay), so it waits and goes out by itself when the turn ends.
+   * The person typed a send (a message, a reply, a file, a picture) while the agent works. It cannot run inside that turn
+   * (the turn may hold somebody else's text, and its guard must stay), so it is kept and goes out by itself when the turn
+   * ends: the person's own turn at its end, a turn that a text from outside started only when the agent program proved
+   * its end (endProven). Kept in the keeper's note too (noteForNext): a helper that starts again in the turn has them.
    */
   private afterTurn: Array<{ raw: string; typed: string; prefixed: boolean; replyTo?: string | null }> = [];
 
-  private async afterThisTurn(raw: string, a: string, prefixed: boolean): Promise<{ handled: boolean; say?: string }> {
+  private async afterThisTurn(raw: string, a: string, prefixed: boolean, typed = raw): Promise<{ handled: boolean; say?: string }> {
+    const again = `peerlink ${unwrapPastes(typed.trim()).text.trim().replace(/^peerlink\s+/i, "").replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120)}`;
     const named = /^(?:message|tell)\s+([^:\n]{1,80}?)\s*:\s*\S/i.exec(a)?.[1]?.trim();
     const noName = /^(?:message|tell)\b/i.test(a) && (!named || named.split(/\s+/).length >= 3);
-    const to = noName ? await this.lastTarget() : (named ?? null);
-    // Nobody to send it to yet (a name is missing, and a list cannot be answered later): as before, the person sends it again.
-    if ((/^(?:message|tell)\b/i.test(a) && !to) || this.afterTurn.length >= 5)
-      return { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends,\n  press Enter again (your text is still in the input box)." };
-    const where = to ? `Then it goes to ${oneLine(to)}.` : "Then it goes out.";
-    if (this.afterTurn.some((x) => x.typed === raw)) return { handled: true, say: `✓ It already waits for the end of this turn\n\n  ${where} Nothing more to do.` };
+    const fileTo = /^send\s+(\S{1,40})\s+the\s+files?\s/i.exec(a)?.[1] ?? /^file\s+([^:/\s]{1,40})\s*:/i.exec(a)?.[1] ?? null;
+    let to = noName ? await this.lastTarget() : (named ?? fileTo);
+    // Nobody to send it to yet (a name is missing, and a list cannot be answered later): the person names one.
+    if (/^(?:message|tell)\b/i.test(a) && !to) return { handled: true, say: answer(failed("Not sent"), { notes: ["Your text has no name, and this conversation wrote to nobody yet."], next: step("send it", "peerlink message <name>: <text>") }) };
+    if (this.afterTurn.length >= 5) return { handled: true, say: answer(failed("Not sent"), { notes: ["5 lines already wait for the end of this turn."], next: step("send it when the turn has ended", again) }) };
+    // Who gets a reply is fixed now, when the person typed it: the message that is the newest one now (another one that
+    // comes meanwhile does not get it).
+    const replyTo = /^reply\b/i.test(a) ? await this.replyTarget(/^reply\s+([^:\n]{1,40}?)\s*:/i.exec(a)?.[1] ?? "", true).catch(() => null) : undefined;
+    if (replyTo !== undefined) {
+      const said = /^reply\s+([^:\n]{1,40}?)\s*:/i.exec(a)?.[1]?.trim();
+      const id = replyTo ?? (await this.replyTarget("", true).catch(() => null));
+      // (Nothing waits for an answer here: said now, as the same line says when no turn runs.)
+      if (!id) return { handled: true, say: "✗ Nothing to answer\n\n  This session has no message that waits for an answer.\n  To write to someone: peerlink message <name>: <text>" };
+      const from = (await loadState()).sessions[this.session]?.inbox[id]?.from;
+      const c = from ? (await loadContacts()).find((x) => isPerson(x, from) && !x.blocked) : undefined;
+      to = replyTo && said ? said : (c ? typedName(c) : null);
+    }
+    const head = (kept: string) => `✓ ${kept}: it goes ${to ? `to ${oneLine(to)} ` : "out "}when this turn ends`;
+    // A turn that a text from outside started: the line goes when the agent program proved that turn's end.
+    const guarded = this.turn.tainted && this.turn.access !== "wait";
+    const why = guarded ? `\n\n  This turn handles a message from ${this.turn.from || "another person"}. peerlink\n  sends your text when it sees that the turn has ended.` : "\n\n  Nothing more to do.";
+    if (this.afterTurn.some((x) => x.typed === typed)) return { handled: true, say: `${head("Already kept")}${why}` };
     // What the same line would answer now when no turn ran (nobody shares a session with you, a name that is no contact):
-    // it is said now, and the text stays in the input box. (A session can still close before the turn ends: endTurn.)
-    const cannot = to && /^(?:message|tell|task)\b/i.test(a) ? await this.cannotSendTo(to).catch(() => null) : null;
+    // it is said now. (A session can still close before the turn ends: the answer at the end says it.)
+    const cannot = to && !replyTo && /^(?:message|tell|send|file)\b/i.test(a) ? await this.cannotSendTo(to).catch(() => null) : null;
     if (cannot) return { handled: true, say: `${cannot}\n\n  Your text is still in the input box.` };
-    // Who gets it is fixed now, when the person typed it: a text with no name goes to the one that the answer names,
-    // and a reply answers the message that is the newest one now (another one that comes meanwhile does not get it).
+    // A text with no name goes to the one that the answer names.
     const m = noName && to ? /^(message|tell)\s+([\s\S]+)$/i.exec(unwrapPastes(raw.trim()).pastes ? "" : raw.trim().replace(/^peerlink\s+/i, "")) : null;
     const fixed = m ? `${(await this.lastWasReply()) ? "reply" : "message"} ${to}: ${m[2]}` : raw;
-    const replyTo = /^reply\b/i.test(a) ? await this.replyTarget(/^reply\s+([^:\n]{1,40}?)\s*:/i.exec(a)?.[1] ?? "", true).catch(() => null) : undefined;
-    this.afterTurn.push({ raw: fixed, typed: raw, prefixed: m ? true : prefixed, ...(replyTo !== undefined ? { replyTo } : {}) });
-    return { handled: true, say: `✓ It goes out when this turn ends\n\n  ${where} Nothing more to do.` };
+    // (A pasted or dragged picture is found now, while the person's prompt is the newest one in Claude Code's record.)
+    if (fixed !== raw && hasPicture(fixed)) void this.picturesFor(fixed, true).catch(() => {});
+    this.afterTurn.push({ raw: fixed, typed, prefixed: m ? true : prefixed, ...(replyTo !== undefined ? { replyTo } : {}) });
+    this.keptNoted();
+    return { handled: true, say: `${head("Kept")}${why}` };
+  }
+
+  /** The kept lines are in the keeper's file at once (kept.ts): a helper that is killed now loses none. */
+  private keptNoted(): void {
+    try {
+      keeperNote(this.noteForNext());
+    } catch {
+      /* the keeper writes it within 200 ms */
+    }
   }
 
   /** "✗ Not sent ..." when a message to these words cannot go (as the same line answers when no turn runs), else null. */
@@ -2276,9 +2313,27 @@ export class SessionApp extends PeerApp {
    * The turn ended: what the person typed meanwhile runs now, in order, as their own words: before any line of a
    * message that waited for the end of that turn is shown (endTurn), so it never runs inside another sender's turn.
    */
-  private async sendAfterTurn(): Promise<void> {
-    while (this.afterTurn.length && !this.turnRuns()) {
+  private sendAfterTurn(): Promise<void> {
+    // (One run at a time, so two kept lines go out in their order. A proof that comes later starts it again.)
+    this.keptRun ??= this.sendTypedKept().finally(() => {
+      this.keptRun = null;
+      this.keptNoted();
+    });
+    return this.keptRun;
+  }
+  private keptRun: Promise<void> | null = null;
+  /** The agent program proved the end of a turn: kept lines that waited for that proof go now. */
+  private keptAfterProof(): void {
+    if (this.afterTurn.length && !this.turnRuns() && !this.guardedTurnRuns()) void this.sendAfterTurn().catch((e) => this.log(`after the turn: ${(e as Error).message}`));
+  }
+
+  private async sendTypedKept(): Promise<void> {
+    // A turn that a text from outside started holds them until the agent program proved its end (endProven; the rows
+    // code's one answer: guardedTurnRuns). A Stop alone is not that proof.
+    while (this.afterTurn.length && !this.turnRuns() && !this.guardedTurnRuns()) {
       const { raw, typed, prefixed, replyTo } = this.afterTurn.shift()!;
+      // (Out of the keeper's note before it goes: a helper that starts again never sends it a second time.)
+      this.keptNoted();
       if (replyTo !== undefined) {
         const a = unwrapPastes(raw.trim()).text.trim().replace(/^peerlink\s+/i, "");
         const now = await this.replyTarget(/^reply\s+([^:\n]{1,40}?)\s*:/i.exec(a)?.[1] ?? "", true).catch(() => null);
@@ -2380,8 +2435,10 @@ export class SessionApp extends PeerApp {
     // replaced and never cleared by a typed line: another person's text may be in it, and its guard must stay.
     //  - A line that takes access away runs at once (below), and touches no state of the turn.
     //  - The message that waits for a yes is shown and refused here, by the hook itself: it never goes to the model.
-    //  - A message or reply waits and goes out by itself when the turn ends.
-    //  - Everything else goes to the model, as a prompt inside that turn.
+    //  - A send (message, reply, file, picture, a row that sends) is kept, and goes out by itself when the turn ends; in a
+    //    turn that a text from outside started, when the agent program proved its end (sendTypedKept).
+    //  - The person's own turn (no text from outside in it): every other line runs at once, as when no turn runs.
+    //  - A turn that a text from outside started: what only reads runs at once; the rest waits for the person's own turn.
     const closing = PeerApp.CLOSING.test(a);
     // The fence (fence.ts): while a turn that can start programs runs here or in another session (by the rows code's proof:
     // guardedTurnRuns), or right at its end, a typed line cannot be told from keys that a program of that turn typed (tmux,
@@ -2405,20 +2462,34 @@ export class SessionApp extends PeerApp {
         const r = await this.answerAsk(/^yes$/i.test(ask[1]!), ask[2] ?? null).catch((e) => ({ say: (e as Error).message }));
         return { handled: true, say: String(r.say) };
       }
-      if (longOk) return this.afterThisTurn(raw, a, opts.prefixed === true);
+      // "message", "message sara", "reply": no text yet, so no send: the list or the question shows (below).
+      const noText = /^(?:message|tell|reply)\s*$/i.test(a) || (/^(?:message|tell)\s+[^\s:]{1,40}$/i.test(a) && (await this.findContact(a.split(/\s+/)[1]!).then((r) => (r as { exact: unknown[] }).exact.length === 1, () => false)));
+      // A row of a list ("2", "2: thanks"): what the row does decides. It is read now: the list can be gone at the end.
+      if (!noText && opts.prefixed && NUMBER.test(a)) {
+        let row: string;
+        try {
+          row = await fromNumber(this, a);
+        } catch (e) {
+          return { handled: true, say: (e as Error).message };
+        }
+        if (SENDS.test(row)) return this.afterThisTurn(row, row, true, raw);
+      } else if (!noText && longOk) return this.afterThisTurn(raw, a, opts.prefixed === true);
+      // A send in other words ("tell sara: ...", "send sara the file ...", "file sara: ..."): kept the same way.
+      else if (!noText && opts.prefixed && /^(?:tell\s+\S|send\s+\S|file\s+\S)/i.test(a)) return this.afterThisTurn(raw, a, true);
+      const line = a.replace(/^peerlink\s+/i, "");
       // A line for peerlink, typed while a turn runs that another person's text is in: it never goes to the model there
       // (as a prompt it would be read beside that text). What only reads is answered here, for the person; everything
       // else waits for the person's own turn.
-      const line = a.replace(/^peerlink\s+/i, "");
-      if (this.turn.tainted && this.turn.access !== "wait" && (opts.prefixed || line !== a)) {
+      if (guarded && (opts.prefixed || line !== a)) {
         if (READS_ONLY.test(line)) {
           const { runCommand } = await import("./command.ts");
           const r = await inPersonRead(() => runCommand(this, line, true)).catch((e) => ({ say: (e as Error).message }) as Record<string, unknown>);
           return { handled: true, say: typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : "Nothing to show." };
         }
-        return { handled: true, say: `✗ Not done\n\n  A turn is running that handles a message from ${this.turn.from || "another person"}.\n  When it has ended, type it again: peerlink ${line.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120)}` };
+        return { handled: true, say: waitsForOwnTurn(this.turn.from || "another person", line) };
       }
-      return { handled: false };
+      if (guarded) return { handled: false };
+      // The person's own turn: the line runs now, as when no turn runs (below). The turn keeps its state.
     }
     if (this.lastHookRun && Date.now() - this.lastHookRun.at > 30_000) this.lastHookRun = null;
     let args: string | null = null;
@@ -2569,9 +2640,10 @@ export class SessionApp extends PeerApp {
     // A choice (which of Sara's sessions): a numbered list.
     const list = await withNumbers(this, r, say, false, args);
     say = list.say;
-    // What the tool path adds to an answer (a contact request waits, a message was dropped): the person types only commands.
+    // What the tool path adds to an answer (a contact request waits, a message was dropped) is of another topic: for the
+    // person it is a notice of its own, at a calm place (TakeNotices), never under this answer.
     const hint = this.takeHint();
-    if (hint) say = `${clearLines(say)}\n\n  ${hint}`;
+    if (hint) for (const l of hint.split("\n").filter(Boolean)) this.userNotice(l.replace(/\.$/, ""));
     // Only something that was done counts as "already done": a question, a choice or a refusal can be typed again at once.
     const done = !list.listed && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
     // (Only a send that went out: one that was refused can be typed again at once. A file send keeps the hash of each file.)
@@ -2918,6 +2990,16 @@ export class SessionApp extends PeerApp {
           this.agyAgain = false;
           return this.reachLine().then((l) => this.givenBack([...(l ? [l] : []), ...this.takeUserNotices()], []));
         }
+        // Right after a peerlink answer (the hook asks in the same moment): a notice of another topic is never glued under it.
+        // It waits for a calm place: the next prompt that is no peerlink line, or the end of a turn, as a line of its own.
+        if (this.answerOut && Date.now() - this.answerOut.at < 3000) {
+          const { quiet } = this.answerOut;
+          this.answerOut = null;
+          // (A window with no monitor: the messages of other people still show after a command, but never under a question, a
+          // list or a refusal.)
+          return this.agentNow === "claude-code" && !quiet ? this.takeWaitingLines(false) : { notices: [] };
+        }
+        this.answerOut = null;
         return this.agentNow === "claude-code" ? this.takeWaitingLines() : this.givenBack(this.takeUserNotices(), []);
       case "Scheduled": {
         // The agent scheduled these prompts for later: when one comes, it is not the person's own typed line.
@@ -2942,6 +3024,12 @@ export class SessionApp extends PeerApp {
         this.hookLine = { session: typeof s.session_id === "string" ? s.session_id : null, bare: s.bare_code === true };
         return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true || s.bare_code === true, proof: this.endProven(s) })
           .then((r) => this.withState(r))
+          .then((r) => {
+            // The hook asks for the notices right after this answer: they never stand under it (TakeNotices).
+            const say = r.handled && typeof r.say === "string" ? clearLines(r.say) : "";
+            this.answerOut = { at: Date.now(), quiet: !say || /^\s*✗/.test(say) || OPEN_QUESTION.test(say) || /\?\s*$/.test(say.split("\n")[0] ?? "") || /^ {2,6}\d{1,2} {2}/m.test(say) };
+            return r;
+          })
           .finally(() => (this.hookLine = null));
       case "ShellCommand":
         if (this.away) return { ok: false, say: ASLEEP };
@@ -2982,6 +3070,7 @@ export class SessionApp extends PeerApp {
         // A proof that the turn ended: the person stopped it (Esc, the agent's own mark), or OpenCode's own events (M1).
         // (The Esc mark counts only when it is newer than this turn's start: a record that lags can show the one before. MF3.)
         if ((s.interrupted === true && this.transcript !== null && lastTurnStopped(this.transcript, this.turnStartTime)) || this.agentNow === "opencode") this.endSeenAt = ++this.eventNo;
+        this.keptAfterProof();
         // (user_typed: a typed prompt ended the turn before it, and runs now.)
         if (this.agy && s.user_typed !== true) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
         // (WAKE, Codex: the turn of a run through Codex's own background program ended. With no Codex window open, this helper
@@ -3018,6 +3107,7 @@ export class SessionApp extends PeerApp {
         // when it saw that after the last turn started (MF3): a text that peerlink handed in meanwhile started a turn.
         this.modSeen = true;
         if (typeof s.at === "number" && s.at > this.turnStartTime) this.endSeenAt = ++this.eventNo;
+        this.keptAfterProof();
         return { ok: true };
       case "SessionEnd":
         // /clear and /resume end a conversation, not the session.
@@ -3617,6 +3707,8 @@ export class SessionApp extends PeerApp {
       reading: [...this.startedThisTurn],
       waiting: [...this.pendingStart],
       sources: [...this.announced].slice(-50),
+      // (The person's lines that wait for the end of this turn: afterThisTurn.)
+      ...(this.afterTurn.length ? { kept: this.afterTurn.map((x) => ({ ...x })) } : {}),
     };
   }
 
@@ -3637,6 +3729,14 @@ export class SessionApp extends PeerApp {
     for (const [id, o] of x.reading ?? []) this.startedThisTurn.set(id, o);
     for (const [id, o] of x.waiting ?? []) this.pendingStart.set(id, o);
     for (const [id, o] of x.sources ?? []) this.announced.set(id, o);
+    // The person's lines that waited for the end of the turn wait here now, in their order. (A turn with a guard holds
+    // them until the proof of its end, as before: the guard of the turn came back above, or from its file.)
+    const kept = Array.isArray((x as { kept?: unknown }).kept) ? ((x as { kept: unknown[] }).kept) : [];
+    for (const k of kept.slice(0, 5)) {
+      const e = k as SessionApp["afterTurn"][number];
+      if (!e || typeof e.raw !== "string" || typeof e.typed !== "string" || this.afterTurn.some((y) => y.typed === e.typed)) continue;
+      this.afterTurn.push({ raw: e.raw, typed: e.typed, prefixed: e.prefixed === true, ...(typeof e.replyTo === "string" || e.replyTo === null ? { replyTo: e.replyTo } : {}) });
+    }
     // Nobody listened for longer than a hook waits (plugin/hooks/lib.mjs): the end of the turn can be lost. A helper must
     // never think that a turn still runs when it may be over, because then no message wakes the window. So the turn counts
     // as ended: its messages are "read". Its guard stays until the person's next prompt, in the helper and in the guard's file.

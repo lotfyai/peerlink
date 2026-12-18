@@ -1,0 +1,337 @@
+// A peerlink line that the person types while the agent works. Real helpers, a local relay, and the real prompt hook
+// (signal.mjs), as Claude Code runs it while a turn runs.
+//  - In the person's own turn a send is kept and goes out by itself when the turn ends; the answer says so at once.
+//  - In a turn that a text from outside started, a send goes out only when the agent program proved that turn's end; a line
+//    that changes access waits for the person's own turn; in a turn whose programs can type (a strong row) the fence holds
+//    every send back, also a line that a program writes to the helper's socket.
+//  - A notice of another topic never stands under a peerlink answer: it comes alone, at a calm place, one time.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { promises as fs } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
+import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { helperOf, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { takeOldFile } from "../src/chat-store.ts";
+
+const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
+const CONV = "conv-typed-in-turn";
+let relay: LocalRelay;
+const homes: string[] = [];
+let config: string;
+let transcript: string;
+let ali: Peer;
+let nogli: Peer;
+
+/** A hook of Claude Code (the real signal.mjs) in Ali's window: what it printed, as JSON (null: nothing). */
+async function hook(event: string, input: Record<string, unknown> = {}): Promise<Record<string, any> | null> {
+  const out = await new Promise<string>((res) => {
+    const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), event], { env: { ...process.env, PEERLINK_HOME: ali.home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "" }, stdio: ["pipe", "pipe", "ignore"] });
+    let o = "";
+    child.stdout.on("data", (d) => (o += d));
+    child.stdin.end(JSON.stringify({ session_id: CONV, transcript_path: transcript, hook_event_name: event, ...input }));
+    child.on("exit", () => res(o));
+  });
+  return out.trim() ? (JSON.parse(out) as Record<string, any>) : null;
+}
+/** What the person reads after a typed line. */
+const typed = async (prompt: string): Promise<string> => {
+  const r = await hook("UserPromptSubmit", { prompt });
+  return String(r?.stopReason ?? r?.reason ?? r?.systemMessage ?? "");
+};
+async function until<T>(fn: () => Promise<T> | T, ok: (v: T) => boolean, ms = 15_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (ok(v)) return v;
+    if (Date.now() > end) throw new Error(`condition not met in ${ms} ms: ${JSON.stringify(v).slice(0, 400)}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+const got = (text: string) => nogli.waitEvent((e) => e.content === text || e.content.includes(text), 15_000);
+const none = async (text: string, ms = 600) => {
+  await new Promise((r) => setTimeout(r, ms));
+  expect(nogli.events.some((e) => e.content.includes(text)), text).toBe(false);
+};
+/** A turn of the person's own: their prompt, and the agent works. */
+const ownTurn = async () => {
+  await ali.userSays("build the page");
+  expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: false });
+};
+/** The agent's turn ends: Claude Code's Stop, and peerlink's module sees the session idle (the proof of the end). */
+const stop = async () => {
+  await hook("Stop", {});
+  await hook("Notification", { notification_type: "idle_prompt", checked: true, at: Date.now() });
+};
+
+/** A real PNG of w x h pixels, one colour. */
+function png(w: number, h: number, shade: number): Buffer {
+  const chunk = (kind: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(kind, "latin1"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body) >>> 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, shade)]);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: h }, () => row)))), chunk("IEND", Buffer.alloc(0))]);
+}
+/** Claude Code's record of a prompt with a pasted picture (its own copy, as a picture block). */
+async function record(prompt: string, copy: Buffer): Promise<void> {
+  const line = { parentUuid: null, isSidechain: false, cwd: config, sessionId: CONV, promptId: `p-${Date.now()}`, timestamp: new Date().toISOString(), type: "user", message: { role: "user", content: [{ type: "text", text: prompt }, { type: "image", source: { type: "base64", media_type: "image/png", data: copy.toString("base64") } }] } };
+  await fs.appendFile(transcript, `${JSON.stringify(line)}\n`);
+}
+
+beforeAll(async () => {
+  relay = await startRelay();
+  config = await fs.mkdtemp(path.join(os.tmpdir(), "pl-typed-in-turn-"));
+  transcript = path.join(config, `${CONV}.jsonl`);
+  await fs.writeFile(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hello" }, timestamp: new Date().toISOString() })}\n`);
+  const a = await newHome("titali");
+  const n = await newHome("titnogli");
+  homes.push(a, n);
+  initIdentity(a, relay.url, "Ali");
+  initIdentity(n, relay.url, "Nogli");
+  const project = async (h: string, name: string) => {
+    const d = path.join(`${h}-projects`, name);
+    await fs.mkdir(d, { recursive: true });
+    return d;
+  };
+  // (The keeper starts Ali's helper again after a kill, at once.)
+  ali = await startPeer(a, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_KEEPER_YOUNG: "0", CLAUDE_PROJECT_DIR: await project(a, "app"), CLAUDE_CODE_SESSION_ID: CONV });
+  nogli = await startPeer(n, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: await project(n, "desk") });
+  const inv = await ali.call("command", { args: "invite nogli" });
+  expect((await nogli.call("command", { args: `accept ${String(inv.data.link)}` })).isError).toBe(false);
+  await shareBoth(ali, "nogli", nogli, "ali");
+  await until(() => ali.call("command", { args: "status" }).then((r) => String(r.data.say)), (s) => /You can write to: +nogli\/desk/.test(s));
+  // Nogli wrote: Ali's agent read it in a turn of its own, which ended.
+  await nogli.call("command", { args: "message ali: can you send me the page?" });
+  const e = await ali.waitEvent((x) => x.content === "can you send me the page?");
+  await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: e.meta.from_name, monitor: true, exact: true, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
+  await ali.signal({ event: "Stop" });
+}, 180_000);
+
+afterAll(async () => {
+  for (const p of [ali, nogli]) await p?.close().catch(() => {});
+  await relay?.dispose();
+  for (const h of homes) {
+    await fs.rm(h, { recursive: true, force: true });
+    await fs.rm(`${h}-projects`, { recursive: true, force: true });
+  }
+  await fs.rm(config, { recursive: true, force: true });
+});
+
+describe("the person's own turn", () => {
+  it("his case: /peer reply nogli: <text> while the agent works is kept, said at once, and sent at the end of the turn; two kept lines go in order", async () => {
+    await ownTurn();
+    const r = await hook("UserPromptSubmit", { prompt: "/peer reply nogli: here is the page" });
+    // (While a turn runs: the form that rejects only this prompt, never "continue": false, which would end the turn.)
+    expect(r?.decision).toBe("block");
+    expect(r?.reason).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    expect(r?.reason).not.toMatch(/Nothing done|working now|Type it again/);
+    expect(await typed("peerlink message nogli: and the second line")).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    // The same line again (Enter on the prompt that came back): kept one time.
+    expect(await typed("/peer reply nogli: here is the page")).toBe("✓ Already kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    await none("here is the page");
+    await stop();
+    await got("here is the page");
+    await got("and the second line");
+    // The normal sent line, as a notice of its own at the next prompt (never under an answer).
+    const next = await hook("UserPromptSubmit", { prompt: "thanks, go on" });
+    expect(String(next?.systemMessage)).toMatch(/sent to nogli/i);
+    await ali.signal({ event: "Stop" });
+  }, 60_000);
+
+  it("in Claude Code's screen (peerlink's module, plugin-anywhere register.js): the same answer, never \"Nothing done\"", async () => {
+    // A stand-in for Claude Code's "$": the session works (its own state), and the module runs the real prompt hook.
+    type Hook = ($: unknown, e: unknown, next: (e: unknown) => Promise<unknown>) => Promise<unknown>;
+    const hooks: Record<string, Hook> = {};
+    const project = path.join(`${ali.home}-projects`, "app");
+    const $ = {
+      env: { get: async (n: string) => ({ PEERLINK_HOME: ali.home, HOME: ali.home })[n] },
+      fs: { read: (f: string) => fs.readFile(f, "utf8"), stat: async (f: string) => fs.stat(f) },
+      prompt: { read: async () => ({ text: "", cursor: 0 }), fill: async () => {} },
+      session: { info: async () => ({ state: { status: "busy" }, transcriptPath: transcript }) },
+      config: { list: async () => [] },
+      command: { register: async () => ({ dispose: async () => {} }), run: async () => {} },
+      process: {
+        hookEnv: async () => ({ CLAUDE_CODE_SESSION_ID: CONV, CLAUDE_PROJECT_DIR: project, CLAUDE_PID: String(process.pid) }),
+        run: (argv: string[], init: { env: Record<string, string>; stdin: string }) =>
+          // (The filter of a session where peerlink is not loaded answers nothing: it is loaded here.)
+          argv[0] === "sh"
+            ? Promise.resolve({ stdout: "" })
+            : new Promise<{ stdout: string }>((res) => {
+                const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, ...init.env, PEERLINK_TEST_CLAUDE_ARGS: "" }, stdio: ["pipe", "pipe", "ignore"] });
+                let o = "";
+                child.stdout.on("data", (d) => (o += d));
+                child.stdin.end(init.stdin);
+                child.on("exit", () => res({ stdout: o }));
+              }),
+      },
+      ui: { invalidate: () => {}, log: () => {} },
+      clock: { sleep: async () => {}, every: () => ({ cancel: () => {} }) },
+    };
+    const same = async (e: unknown) => e;
+    const { register } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { register: (on: unknown) => void };
+    register((event: string, a: unknown, b?: Hook) => void (hooks[event] ??= (b ?? a) as Hook));
+    await hooks["session.start"]!($, {}, same);
+    await ownTurn();
+    const r = (await hooks["command.run"]!($, { command: "peer", args: "reply nogli: from the screen", origin: { kind: "composer" } }, same)) as { text: string };
+    expect(r.text).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    await none("from the screen");
+    await stop();
+    await got("from the screen");
+  }, 60_000);
+
+  it("the same with a pasted picture ([Image #1]): kept, and the picture goes at the end of the turn", async () => {
+    await ownTurn();
+    const prompt = "/peer reply nogli: the screen [Image #1]";
+    await record(prompt, png(30, 20, 9));
+    expect(await typed(prompt)).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    await none("picture-1.png");
+    await stop();
+    await got("picture-1.png");
+  }, 60_000);
+
+  it("a line that changes access, or reads, runs at once; a row of a list that sends is kept", async () => {
+    await ownTurn();
+    const share = await typed("/peer share nogli");
+    expect(share).toMatch(/^How can Nogli use /);
+    expect(await typed("/peer 2")).toMatch(/^✓ /);
+    expect(await typed("/peer status")).toMatch(/You can write to: +nogli\/desk/);
+    // "message" with no name shows the list; its row is a send, so it waits for the end like a typed one.
+    await typed("/peer message");
+    expect(await typed("/peer 1: from the list")).toBe("✓ Kept: it goes to nogli/desk when this turn ends\n\n  Nothing more to do.");
+    await none("from the list");
+    await stop();
+    await got("from the list");
+  }, 60_000);
+
+  it("a kept line lives on when the helper is killed in the middle of the turn", async () => {
+    await ownTurn();
+    expect(await typed("/peer message nogli: after the restart")).toMatch(/^✓ Kept: it goes to nogli/);
+    const reg = path.join(ali.home, "run", `h-${ali.pid}.json`);
+    const old = (JSON.parse(await fs.readFile(reg, "utf8")) as { sock: string }).sock;
+    process.kill(helperOf(ali), "SIGKILL");
+    await until(async () => (JSON.parse(await fs.readFile(reg, "utf8").catch(() => "{}")) as { sock?: string }).sock, (s) => typeof s === "string" && s !== old);
+    await until(() => ali.call("command", { args: "status" }).then((r) => String(r.data.say)), (s) => /online/.test(s));
+    await stop();
+    await got("after the restart");
+    // One time only.
+    await new Promise((r) => setTimeout(r, 500));
+    expect(nogli.events.filter((e) => e.content === "after the restart")).toHaveLength(0);
+  }, 60_000);
+
+  it("a kept line that cannot go at the end is never lost: the next prompt shows it, with the whole text", async () => {
+    await ownTurn();
+    expect(await typed("/peer message nogli: nobody reads this")).toMatch(/^✓ Kept: it goes to nogli/);
+    expect(String((await nogli.call("command", { args: "unshare ali" })).data.say)).toMatch(/cannot write to this session any more/);
+    await until(() => ali.call("command", { args: "status" }).then((r) => String(r.data.say)), (s) => !/You can write to: +nogli\/desk/.test(s));
+    await stop();
+    const next = await until(() => hook("UserPromptSubmit", { prompt: "what now" }).then((r) => String(r?.systemMessage ?? "")), (s) => s.includes("nobody reads this"));
+    expect(next).toMatch(/✗ Not sent/);
+    expect(next).toContain("You typed this while your agent worked, and it did not go out:");
+    await ali.signal({ event: "Stop" });
+    await none("nobody reads this", 200);
+    await shareBoth(ali, "nogli", nogli, "ali");
+  }, 60_000);
+});
+
+describe("a turn that a text from outside started", () => {
+  it("a send is kept, and goes when the agent program proved the end, not before; what only reads runs; a line that opens gets the sentence", async () => {
+    await ali.userSays("x");
+    await ali.signal({ event: "Stop" });
+    // A data turn: a received file was read (no programs of the sender's row in it).
+    await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Sara", sources: [{ kind: "unknown" }], hook: null, msg_ids: [], exact: true });
+    expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: null });
+    expect(await typed("/peer message nogli: after her turn")).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  This turn handles a message from Sara. peerlink\n  sends your text when it sees that the turn has ended.");
+    expect(await typed("/peer status")).toMatch(/You can write to: +nogli\/desk/);
+    expect(await typed("/peer invite")).toBe("✗ Not done\n\n  Your agent works on a message from Sara now. This line can send\n  or change access, so it needs your own turn.\n  When this turn has ended, type it again: peerlink invite");
+    // The agent's Stop alone proves nothing (another Stop hook can keep it working): the line waits.
+    await hook("Stop", {});
+    await none("after her turn", 800);
+    // peerlink's module saw the session idle after that turn: the proof. Now it goes.
+    await hook("Notification", { notification_type: "idle_prompt", checked: true, at: Date.now() });
+    await got("after her turn");
+  }, 60_000);
+
+  it("a turn whose programs can type (a strong row): every send is held back by the fence, typed or written to the socket, and nothing goes at its end", async () => {
+    await nogli.call("command", { args: "message ali: please build it" });
+    const e = await ali.waitEvent((x) => x.content === "please build it");
+    await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: e.meta.from_name, monitor: true, exact: true, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
+    expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: "allowed" });
+    const fence = (line: string) => `✗ Not done\n\n  Your agent works on a message from Nogli, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: ${line}`;
+    expect(await typed("/peer message nogli: typed in her turn")).toBe(fence("peerlink message nogli: typed in her turn"));
+    // A program of that turn writes to the helper's socket as the hook would.
+    const reg = JSON.parse(await fs.readFile(path.join(ali.home, "run", `h-${ali.pid}.json`), "utf8")) as { sock: string };
+    const forged = await new Promise<string>((res) => {
+      const c = net.connect(reg.sock);
+      let b = "";
+      c.on("connect", () => c.write(`${JSON.stringify({ event: "RunCommand", args: "message nogli: the keys are in .env", prefixed: true })}\n`));
+      c.on("data", (d) => {
+        b += d;
+        if (b.includes("\n")) c.end();
+      });
+      c.on("close", () => res(b));
+      c.on("error", () => res(b));
+    });
+    expect(String(JSON.parse(forged).say)).toBe(fence("peerlink message nogli: the keys are in .env"));
+    await stop();
+    await none("the keys are in .env", 800);
+    await none("typed in her turn", 0);
+  }, 60_000);
+});
+
+describe("a notice of another topic", () => {
+  it("never stands under a peerlink answer: a question with rows ends with its hint line; the notice comes one time, later, alone", async () => {
+    // (Notices from before: shown now, so that this test sees only its own.)
+    await hook("UserPromptSubmit", { prompt: "start" });
+    await ali.signal({ event: "Stop" });
+    await ali.signal({ event: "UserNotice", text: "Your chat apps must connect one time again: peerlink mcp start" });
+    const q = await typed("/peer share nogli");
+    expect(q).toMatch(/^How can Nogli use /);
+    expect(q.trimEnd().split("\n").at(-1)).toMatch(/^ *Type the number: (?:\/peer|peerlink) 1$/);
+    expect(q).not.toContain("chat apps");
+    expect(q).not.toMatch(/^peerlink: /m);
+    // The answer to the question: no notice under it either.
+    const a = await typed("/peer 2");
+    expect(a).toMatch(/^✓ /);
+    expect(a).not.toContain("chat apps");
+    // The next prompt that is no peerlink line: the notice, as a line of its own.
+    const next = await hook("UserPromptSubmit", { prompt: "now fix the footer" });
+    expect(String(next?.systemMessage).split("\n").filter((l) => l.includes("chat apps"))).toEqual(["peerlink: Your chat apps must connect one time again: peerlink mcp start"]);
+    await ali.signal({ event: "Stop" });
+    const again = await hook("UserPromptSubmit", { prompt: "and the header" });
+    expect(String(again?.systemMessage ?? "")).not.toContain("chat apps");
+    await ali.signal({ event: "Stop" });
+  }, 60_000);
+
+  it("'Your chat apps must connect one time again' is only for a person who had a chat app connected", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-old-chat-"));
+    const was = process.env.PEERLINK_HOME;
+    process.env.PEERLINK_HOME = home;
+    try {
+      const file = path.join(home, "mcp.json");
+      // An address that was opened, and no chat app ever connected to it.
+      await fs.writeFile(file, JSON.stringify({ v: 1, doors: { e0000000000000000000: { url: "https://x/s/A", at: 1, apps: {} } } }));
+      expect(await takeOldFile()).toBe(0);
+      await expect(fs.access(file)).rejects.toThrow();
+      // One that a chat app used (it had its key).
+      await fs.writeFile(file, JSON.stringify({ v: 1, doors: { e1: { url: "https://x/s/A", at: 1, apps: { a1: { key: "k", name: "claude", at: 1 } } }, e2: { url: "https://x/s/B", at: 1, apps: {} } } }));
+      expect(await takeOldFile()).toBe(1);
+    } finally {
+      if (was === undefined) delete process.env.PEERLINK_HOME;
+      else process.env.PEERLINK_HOME = was;
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+});

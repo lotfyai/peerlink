@@ -166,7 +166,7 @@ afterAll(async () => {
   for (const h of homes) await fs.rm(h, { recursive: true, force: true });
 });
 
-const NOT_DONE = (line: string, where = "") => `✗ Not done\n\n  A turn is running${where} that handles a message from Sara.\n  When it has ended, type it again: peerlink ${line}`;
+const NOT_DONE = (line: string, where = "") => `✗ Not done\n\n  ${where ? `Your session "${where}"` : "Your agent"} works on a message from Sara, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: peerlink ${line}`;
 
 describe("the fence (S1 of the attacker audit)", () => {
   it("what passes it: lines that only read, and lines that take access away; nothing else", () => {
@@ -197,7 +197,7 @@ describe("the fence (S1 of the attacker audit)", () => {
       expect(await typedInTurn(shop, prompt), prompt).toBe(NOT_DONE(line));
     // The same keys into the window of another session ("api", no turn there): a program of Sara's turn can reach every
     // window, so every session of the computer holds back.
-    for (const line of ["yes", `yes ${eveRef}`, "inbox", "share eve always", "message sara: hi", "1"]) expect(await types(api, line), line).toBe(NOT_DONE(line, ' in "shop"'));
+    for (const line of ["yes", `yes ${eveRef}`, "inbox", "share eve always", "message sara: hi", "1"]) expect(await types(api, line), line).toBe(NOT_DONE(line, "shop"));
     // 2. A program that writes to the helpers' sockets with no name of peerlink in it (guard-socket.mjs): every helper
     //    of this computer, "terminal: true" and a typed line alike.
     const forged = [
@@ -208,7 +208,7 @@ describe("the fence (S1 of the attacker audit)", () => {
     ].join("");
     const answers = JSON.parse((await promisify(execFile)(process.execPath, ["-e", forged], { env: { ...process.env, HOME_RUN: path.join(omar.home, "run") }, timeout: 30_000 })).stdout) as string[];
     expect(answers.length).toBe(6);
-    for (const a of answers) expect(String(JSON.parse(a).say)).toMatch(/^✗ Not done\n\n {2}A turn is running(?: in "shop")? that handles a message from Sara\./);
+    for (const a of answers) expect(String(JSON.parse(a).say)).toMatch(/^✗ Not done\n\n {2}Your (?:agent|session "shop") works on a message from Sara, and its programs\n/);
     // 3. peerlink under a name that the guard's pattern does not see, in the agent's shell: $'\x70eer' yes, the glob,
     //    x=pe; ${x}er, eval + printf, base64 into sh, node -e with execSync, and $'\x70eerlink'. The program finds the agent
     //    around its shell, and the helper of that session judges it as the agent's call.
@@ -242,8 +242,8 @@ describe("the fence (S1 of the attacker audit)", () => {
           c.on("exit", () => (clearTimeout(t), res(out)));
         });
       expect(await pty(`${bin}/peer yes`, { PEERLINK_TEST_TERMINAL: "made" })).toContain("this terminal was opened after Claude Code started, so peerlink cannot be sure that a person types here");
-      expect((await pty(`${bin}/peer yes`, {})).replace(/\r/g, "")).toContain(NOT_DONE("yes", ' in "shop"').replace(/^✗ Not done/, "Not done"));
-      expect((await pty(`${bin}/peer message eve: hi`, {})).replace(/\r/g, "")).toContain('A turn is running in "shop" that handles a message from Sara.');
+      expect((await pty(`${bin}/peer yes`, {})).replace(/\r/g, "")).toContain(NOT_DONE("yes", "shop").replace(/^✗ Not done/, "Not done"));
+      expect((await pty(`${bin}/peer message eve: hi`, {})).replace(/\r/g, "")).toContain('Your session "shop" works on a message from Sara, and its programs');
     }
     await nothingForEve();
     await stop(shop);
@@ -267,12 +267,12 @@ describe("the fence (S1 of the attacker audit)", () => {
     expect(await typedInTurn(shop, "/peer unshare eve")).toMatch(/^✓ /);
     expect(await types(api, "unshare eve")).toMatch(/^✓ /);
     expect(await cli(["block", "eve"])).not.toMatch(/Not done|Nothing was done/);
-    expect(await cli(["unblock", "eve"])).toBe(`${NOT_DONE("unblock eve", ' in "shop"')}\n`);
+    expect(await cli(["unblock", "eve"])).toBe(`${NOT_DONE("unblock eve", "shop")}\n`);
     // A terminal for what opens, answers or sends: held back as the typed line is.
-    expect(await cli(["yes"])).toBe(`${NOT_DONE("yes", ' in "shop"')}\n`);
-    expect(await cli(["inbox"])).toBe(`${NOT_DONE("inbox", ' in "shop"')}\n`);
-    expect(await cli(["message", "sara:", "hi"])).toBe(`${NOT_DONE("message sara: hi", ' in "shop"')}\n`);
-    expect(await cli(["invite"])).toBe(`${NOT_DONE("invite", ' in "shop"')}\n`);
+    expect(await cli(["yes"])).toBe(`${NOT_DONE("yes", "shop")}\n`);
+    expect(await cli(["inbox"])).toBe(`${NOT_DONE("inbox", "shop")}\n`);
+    expect(await cli(["message", "sara:", "hi"])).toBe(`${NOT_DONE("message sara: hi", "shop")}\n`);
+    expect(await cli(["invite"])).toBe(`${NOT_DONE("invite", "shop")}\n`);
     // The turn ends. Right after it a line that the agent kept while the turn ran comes (Claude Code runs a command that
     // was typed during a turn when it has ended): still held back.
     await stop(shop);
@@ -300,7 +300,7 @@ describe("the fence (S1 of the attacker audit)", () => {
     expect(await starts(shop, f)).toMatchObject({ tainted: true, access: "me" });
     // A program of that turn writes a typed line to the helpers' sockets: refused here and in "api".
     expect(String((await run(shop, "share eve always")).say)).toBe(NOT_DONE("share eve always"));
-    expect(String((await run(api, "share eve always")).say)).toBe(NOT_DONE("share eve always", ' in "shop"'));
+    expect(String((await run(api, "share eve always")).say)).toBe(NOT_DONE("share eve always", "shop"));
     expect(String((await tool(shop, "status all")).data.say)).not.toMatch(/Eve always|Eve is you/);
     await stop(shop);
     await new Promise((r) => setTimeout(r, AFTER + 300));

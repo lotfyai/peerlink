@@ -742,8 +742,9 @@ describe("more than one chat app, and the end", () => {
   }, 30_000);
 
   it("the old file", async () => {
-    // mcp.json of the version before (one address for each session): read one time and deleted; the person hears the one step.
-    await fs.writeFile(path.join(home, "mcp.json"), JSON.stringify({ v: 1, doors: { e0000000000000000000: { url: `${relay.url}/s/${"A".repeat(22)}`, at: 1, apps: {} } } }));
+    // mcp.json of the version before (one address for each session), with a chat app that connected: read one time and
+    // deleted; the person hears the one step. (An address that no app used needs no step: typed-in-turn.test.ts.)
+    await fs.writeFile(path.join(home, "mcp.json"), JSON.stringify({ v: 1, doors: { e0000000000000000000: { url: `${relay.url}/s/${"A".repeat(22)}`, at: 1, apps: { a1: { key: "k", name: "claude", at: 1 } } } } }));
     const p = await session("upgrade");
     await until(async () => !(await fs.access(path.join(home, "mcp.json")).then(() => true, () => false)), "the old file is deleted");
     // (The bar shows it as the notice of this session; a chat app that connected in the last 10 minutes stands before it there.)

@@ -116,6 +116,13 @@ export function slept(hello: string | null): void {
   save();
 }
 
+/** The same, written at once: a line that the person typed must not wait 50 ms (session-app.ts keptNoted). */
+export function noteNow(n: unknown): void {
+  if (!file) return;
+  now.note = n;
+  save();
+}
+
 /** The session's note for the next helper. */
 export function note(n: unknown): void {
   if (!file) return;
