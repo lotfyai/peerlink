@@ -2244,7 +2244,14 @@ async function main() {
   if (taint.access === "allowed" || taint.access === "me" || taint.access === "yes") {
     input ??= await readInput();
     const at = typeof input?.cwd === "string" ? input.cwd : process.cwd();
-    if (opensInbox(input?.tool_input, at)) {
+    // (A write into the received folder is refused below in every turn, and does nothing: it does not change the turn.)
+    const t = input?.tool_name;
+    const ti = input?.tool_input ?? {};
+    const intoReceived =
+      t === "Bash" || t === "PowerShell"
+        ? writesReceived(typeof ti.command === "string" ? ti.command : "", at)
+        : (WRITES.has(t) || t === "apply_patch") && (t === "apply_patch" ? patchPaths(ti) : [ti.file_path, ti.notebook_path, ti.path]).some((p) => writesReceivedPath(p, at));
+    if (!intoReceived && opensInbox(input?.tool_input, at)) {
       const file = inboxPathOf(input?.tool_input, at);
       const rs = await Promise.all(findHelpers(input?.session_id).map((h) => request(h, { event: "UntrustedRead", from: "a received file", ...(file ? { path: file } : {}) }, 1500, "timeout")));
       const keep = rs.length > 0 && rs.every((r) => r && typeof r === "object" && r.tainted === true && r.access === taint.access);

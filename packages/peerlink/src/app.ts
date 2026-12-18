@@ -2535,6 +2535,12 @@ export class PeerApp {
         msg_id: env.id,
       };
     }
+    // `hidden` (a session that is not shared with us, as the one that wrote: a reply): the server does not say if it is
+    // open; its helper says it when it takes the message (the same as a text: deliver).
+    if (r.hidden) {
+      const first = await this.firstReceipt(r.id);
+      if (first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
+    }
     const at = this.targetNames.get(env.id);
     const where = at && at !== c.name ? `${shortName(c)}/${at}` : c.name;
     // "✓ Sent to nogli", then one line that names what went: "With notes.md (4 KB).", "With 2 pictures and 2 files: notes.md,
