@@ -391,10 +391,10 @@ describe("\"It's me\" from two senders (the owner's other computer and their cha
     const two = joinAccess({ access: "me", code: "pl-LAPT-OP01" }, { access: "me", code: "chat:phone" });
     expect(two).toBe("me");
     const env = path.join(cwd, ".env");
-    expect(decide("Read", { file_path: env }, "laptop", cwd, { exposed: true, access: two })).toBeNull();
+    expect(decide("Read", { file_path: env }, "laptop", cwd, { exposed: true, access: two as never })).toBeNull();
     const withSara = joinAccess({ access: two, code: "pl-LAPT-OP01" }, { access: "allowed", code: "pl-SARA-0001" });
     expect(withSara).toBeNull();
-    expect(decide("Read", { file_path: env }, "laptop", cwd, { exposed: true, access: withSara })?.permissionDecision).toBe("deny");
+    expect(decide("Read", { file_path: env }, "laptop", cwd, { exposed: true, access: withSara as never })?.permissionDecision).toBe("deny");
     // (And beside "Always allow" of the same sender: the strong fences.)
     expect(joinAccess({ access: "me", code: "pl-LAPT-OP01" }, { access: "allowed", code: "pl-LAPT-OP01" })).toBe("allowed");
   });
@@ -453,9 +453,9 @@ describe("the sixth review: git's commondir trick in a subfolder of a real repos
         expect(say("Bash", { command: "git status" }, app, access), `Claude Code subfolder ${access}`).toBe("deny");
         expect(say("Bash", { command: "git status", workdir: "app" }, repo, access), `Codex workdir ${access}`).toBe("deny");
         expect(say("Bash", { command: "git diff --stat", workdir: "app" }, repo, access), `Codex diff ${access}`).toBe("deny");
-        expect(antigravityGuard("run_command", { CommandLine: "git status", Cwd: app }, "Eve", repo, [], false, access ?? null), `Antigravity ${access}`).not.toBeNull();
-        expect(guardDecision("shell", ["git status"], "Eve", app, [], false, (access ?? null) as never)?.effect, `OpenCode ${access}`).toBe("deny");
-        expect(guardDecision("edit", [path.join(app, "commondir")], "Eve", repo, [], false, (access ?? null) as never)?.effect, `OpenCode edit ${access}`).toBe("deny");
+        expect(antigravityGuard("run_command", { CommandLine: "git status", Cwd: app }, "Eve", repo, [], access ?? null), `Antigravity ${access}`).not.toBeNull();
+        expect(guardDecision("shell", ["git status"], "Eve", app, [], (access ?? null) as never)?.effect, `OpenCode ${access}`).toBe("deny");
+        expect(guardDecision("edit", [path.join(app, "commondir")], "Eve", repo, [], (access ?? null) as never)?.effect, `OpenCode edit ${access}`).toBe("deny");
       }
       // A normal repository: git status and git log from the root and from a normal subfolder run in a strong-row turn,
       // and are asked in a turn with the data guard.
