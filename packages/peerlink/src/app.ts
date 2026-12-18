@@ -1303,6 +1303,12 @@ export class PeerApp {
     // they asked for: it comes as data, as before. (A task of an older peerlink is a normal message: the same rules.)
     let kind: ReturnType<typeof accessOfMessage> = this.openAccess ? accessOfMessage({ shares: [c.code], ...(this.openRow === "always" ? { rows: { [c.code]: { row: "always", since: 0, key: keyMark(c) } } } : {}) }, { ...c, verified: "invite" }, plain) : accessOfMessage(await endpointById(this.session), c, plain, process.pid);
     if (kind.access === "wait" && !kind.late && (await this.answersOwnMessage(c, plain))) kind = { access: null };
+    // An answer to a message that the owner started in this session: the result that the owner's own task waited for (as a
+    // helper's report comes back to its agent). Its line says so, and the agent goes on with the owner's task.
+    const answersOwn =
+      typeof plain.reply_to === "string" &&
+      ULID_RE.test(plain.reply_to) &&
+      ((await loadState()).outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session && o.own === true && Date.now() - o.sent_at < 24 * 3_600_000);
     // Files never enter the session: one line each; the receiver asks to get or read them. Under "Ask first" not even
     // that: their descriptions stay in memory with the message, nothing is downloaded, and no list names them.
     const held: FileIn[] = [];
@@ -1322,6 +1328,7 @@ export class PeerApp {
         msg_id: env.id,
         ...(fileLines.length ? { files: String(fileLines.length) } : {}),
         reply_to: plain.reply_to,
+        ...(answersOwn ? { answers_own: "true" } : {}),
         hop: plain.hop,
         ...(c.verified === "unverified" ? { unverified: "true" } : {}),
         ...(kind.access ? { access: kind.access } : {}),

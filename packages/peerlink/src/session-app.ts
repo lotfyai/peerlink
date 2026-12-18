@@ -1377,7 +1377,7 @@ export class SessionApp extends PeerApp {
     if (meta.access === "wait") return `peerlink: a message from ${who} waits for the user's yes (#${ref})`;
     // (A sender with a strong row has the same line as before: what the row means for the agent comes from the hook, and
     // the bar says the row all the time.)
-    const base = `peerlink: ${meta.chat_app === "true" ? "question" : "new message"} from ${who}${where}${files} (#${ref})`;
+    const base = `peerlink: ${meta.chat_app === "true" ? "question" : meta.answers_own === "true" ? "answer" : "new message"} from ${who}${where}${files} (#${ref})`;
     // The message itself, so the person reads it at once (the model's turn comes after and must not
     // repeat it). Cleaned like every peer text (no tags, one line), at most 200 characters; a longer
     // message or one with files ends with "…" and is read with read_held.

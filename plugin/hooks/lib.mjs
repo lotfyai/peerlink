@@ -868,7 +868,7 @@ export function peerlinkLinesOnly(prompt) {
 const MONITOR_LINE = {
   // The line may end with the message itself: ...(#id): "text" (the helper cleans it; one line).
   // A question of a chat app ("peerlink mcp") has the same form with its own words.
-  peer: /^peerlink: (?:new message|question) from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
+  peer: /^peerlink: (?:new message|question|answer) from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
   // A message that asks the owner first: the line has no text of its sender.
   wait: /^peerlink: a message from (.{1,200}?) waits for the user's yes \(#([0-9A-Za-z]{6,40})\)$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})"(?: with the file [^()"#]{1,90})? \(#([0-9A-Za-z]{6,40})\)$/,
