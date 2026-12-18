@@ -3100,7 +3100,9 @@ export class SessionApp extends PeerApp {
         }
         // Right after a peerlink answer (the hook asks in the same moment): a notice of another topic is never glued under it.
         // It waits for a calm place: the next prompt that is no peerlink line, or the end of a turn, as a line of its own.
-        if (this.answerOut && Date.now() - this.answerOut.at < 3000) {
+        // (Codex draws the notices as an entry of their own beside the answer, never in its text (FORM-010, signal.mjs
+        // block): there they come with the answer, and the answer's form does not change (FORM-006/007).)
+        if (this.agentNow !== "codex" && this.answerOut && Date.now() - this.answerOut.at < 3000) {
           // (Also the lines of messages in a window with no monitor: added to an answer they would change how it is drawn.)
           this.answerOut = null;
           return { notices: [] };

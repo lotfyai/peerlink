@@ -1196,7 +1196,7 @@ export function peerlinkLists(ctx, dir, since = Date.now()) {
     return null;
   };
   const dialog = (q) => {
-    const own = q.then.findIndex((t) => /^not (?:now|yet)$/i.test(t.trim()));
+    const own = q.then.findIndex((t) => /^not (?:now|yet)\\b/i.test(t.trim()));
     const options = q.then.map((t, i) => ({ title: String(i + 1) + "  " + (clean(q.labels[i]) || clean(t)), value: i === own ? NOT_NOW : String(i) }));
     if (own < 0) options.push({ title: "Not now: change nothing", value: NOT_NOW });
     return { title: clean(q.question) || "Choose one:", options, current: NOT_NOW };

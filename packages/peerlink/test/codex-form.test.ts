@@ -82,16 +82,17 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
   it("the form has the question, the rows with the numbers of the text, and 'Not now' marked; the hint says that the list opens", async () => {
     const n = forms.list.length;
     const say = await type(app, "share with sara");
-    expect(say).toMatch(/^How can Sara use "app[^"]*"\?\n\n {4}1 {2}Ask first[^\n]*\n {4}2 {2}Always allow[^\n]*\n {4}3 {2}It's me[^\n]*\n\n {2}Choose a row with the arrow keys and Enter, or type its number\.$/);
+    // (The share list's own fourth row "Not now: share nothing." (ux-owner) is the marked row of the form, in its place.)
+    expect(say).toMatch(/^How can Sara use "app[^"]*"\?\n\n {4}1 {2}Ask first[^\n]*\n {4}2 {2}Always allow[^\n]*\n {4}3 {2}It's me[^\n]*\n {4}4 {2}Not now[^\n]*\n\n {2}Choose a row with the arrow keys and Enter, or type its number\.$/);
     expect(OPEN_QUESTION.test(say)).toBe(true);
     const f = await forms.next(n);
     expect(f.params.message).toMatch(/^How can Sara use "app[^"]*"\?$/);
-    expect(rowsOf(f).map((r) => r.const)).toEqual(["1", "2", "3", "0"]);
+    expect(rowsOf(f).map((r) => r.const)).toEqual(["1", "2", "3", "4"]);
     expect(rowsOf(f)[1]!.title).toMatch(/^Always allow: /);
-    expect(rowsOf(f)[3]!.title).toBe("Not now: change nothing");
-    expect(f.params.requestedSchema.properties.row.default).toBe("0");
+    expect(rowsOf(f)[3]!.title).toBe("Not now: share nothing.");
+    expect(f.params.requestedSchema.properties.row.default).toBe("4");
     // Enter by habit: the marked row. Nothing changes, and the typed number still works.
-    f.answer({ action: "accept", content: { row: "0" } });
+    f.answer({ action: "accept", content: { row: "4" } });
     await sleep(300);
     await noShare();
     expect(forms.list.length).toBe(n + 1);

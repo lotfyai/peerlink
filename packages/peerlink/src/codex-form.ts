@@ -29,7 +29,8 @@ const OPEN_MS = 10 * 60_000;
 /** A form that comes back sooner was answered by Codex itself (approval "never", codex exec), not by a person. */
 const BY_ITSELF_MS = 250;
 /** The words of a list's own row that changes nothing. */
-const NOTHING = /^not (?:now|yet)$/i;
+// ("not now", and a list's own forms of it: "not now share", "not now inbox", "not now save <file>".)
+const NOTHING = /^not (?:now|yet)\b/i;
 /** The value of the row that changes nothing. */
 const NOT_NOW = "0";
 /** The hook's answer goes to Codex first; then the form opens over it. */

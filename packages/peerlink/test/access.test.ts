@@ -251,8 +251,8 @@ describe("contacts vs session access", () => {
     // (ux-rows SEL-009, SEL-018: a request is one list, and its rows are the answers: the rows of a share, No and Not now.)
     expect(req.data.choose.options.map((o: { label: string; then: string }) => [o.label, o.then])).toEqual([
       ["Ask first: you see each message and say yes or no.", "share omar ask first"],
-      ["Always allow: Omar may give work. Done at once, commands too.", "share omar always allow"],
-      ["It's me: this is my own account. Runs as my prompt.", "share omar it's me"],
+      ["Always allow: may give work, done at once. Commands too.", "share omar always allow"],
+      ["It's me: only for yourself. Runs as yours, no peerlink block.", "share omar it's me"],
       ["No: do not share", "deny omar"],
       ["Not now", "not now inbox"],
     ]);
