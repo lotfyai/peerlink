@@ -521,23 +521,22 @@ describe("closed, busy, and the end of a share", () => {
     expect((await endpoint("shop")).chats).toHaveLength(1);
   }, 60_000);
 
-  it("a strong row ends with the session", async () => {
+  it("the owner's steps: \"It's me\" for claude chat, then peerlink starts again in the same conversation (an update and /reload-plugins, or the window closed and the conversation opened again): the row holds, and claude chat's next message needs no yes", async () => {
     await typed(shop, "share with claude chat it's me");
     await until(async () => (await bar(shop, "shop")).includes("claude chat is you"), "the bar");
     const conv = shop.conv;
+    // /reload-plugins after an update: Claude Code ends peerlink's helper and starts a new one in the same conversation.
     await shop.close();
     shop = await session("shop", { CLAUDE_CODE_SESSION_ID: conv }, { waitOnline: false });
-    // The start says it one time, in the line that a person's strong row has too.
     const started = (await shop.signal({ event: "SessionStart", source: "resume", session_id: conv })) as { news?: string[] };
-    expect(started.news).toContain("claude chat is asked first again: a strong row ends with the session. To allow claude chat always: peerlink share claude chat always");
+    expect(started.news ?? []).toEqual([]);
     await shop.waitOnline();
-    // "the same conversation again": the share is back, as Ask first.
     await until(async () => (await listSessions(claude)).sessions?.[0]?.state === "open", "open again");
     expect((await endpoint("shop")).chats).toHaveLength(1);
-    expect((await endpoint("shop")).rows).toBeUndefined();
-    expect(await typed(shop, "mcp")).toContain("shop (ask first)");
-    await until(async () => mark("claude chat").test(await bar(shop, "shop")), "the bar");
-    expect((await answered(claude, shop, "shop", "after the restart", "ok")).e.meta).toMatchObject({ access: "wait" });
+    expect(Object.keys((await endpoint("shop")).rows ?? {})).toHaveLength(1);
+    expect(await typed(shop, "mcp")).toContain("shop (it's me)");
+    // The next message of claude chat is the owner's own prompt: no "waits for the user's yes".
+    expect((await answered(claude, shop, "shop", "after the restart", "ok")).e.meta).toMatchObject({ access: "allowed", row: "me" });
   }, 60_000);
 
   it("a new conversation", async () => {
@@ -554,10 +553,12 @@ describe("closed, busy, and the end of a share", () => {
     await until(async () => (await listSessions(claude)).sessions?.length === 0, "the list is empty");
     expect((await askSession(claude, "shop", "hello?")).state).toBe("not_shared");
     expect(shop.events.filter((e) => e.meta.chat_app === "true")).toEqual([]);
-    // "the same conversation again": the earlier conversation has its share back.
+    // "the same conversation again": the earlier conversation has its share back, and its "It's me" ended with the new
+    // conversation: it asks first.
     await shop.close();
     shop = await session("shop", { CLAUDE_CODE_SESSION_ID: first.conv });
     await until(async () => (await listSessions(claude)).sessions?.[0]?.state === "open", "the share is back");
+    expect((await endpoint("shop")).rows).toBeUndefined();
     expect((await answered(claude, shop, "shop", "back again", "yes")).got.answer).toBe("yes");
   }, 90_000);
 });

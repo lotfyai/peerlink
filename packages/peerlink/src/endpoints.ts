@@ -248,6 +248,8 @@ export async function openConversation(dir: string, agent: string | null, win: A
     const mine = (e: Endpoint): boolean => win !== null && sameWindow(e.holder, win);
     const open = (e: Endpoint): boolean => e.holder !== undefined && !e.holder.soft && !mine(e) && windowOpen(e.holder);
     const knows = (e: Endpoint): boolean => conv !== null && (e.convs ?? []).includes(conv);
+    // (A conversation that no session of this computer knows: a new one. The agent's own word "new" counts too.)
+    const newConversation = as.fresh === true || (conv !== null && !Object.values(f.byDir).some(knows));
     const hasPast = (e: Endpoint): boolean => e.shares.length > 0 || Object.keys(e.unshared ?? {}).length > 0 || past.used.has(e.id) || past.doors.has(e.id) || past.hooks.has(e.id);
     const take = (e: Endpoint): void => {
       if (win) e.holder = holderOf(win, as.soft === true);
@@ -269,6 +271,13 @@ export async function openConversation(dir: string, agent: string | null, win: A
     const retire = (k: string, e: Endpoint): void => {
       delete f.byDir[k];
       for (const x of ["holder", "pending", "carry", "news", "named", "fid"] as const) delete e[x];
+      // A new conversation here ends the strong rows of the one that it parks: opened again later, that one asks first.
+      // (Another conversation that is opened again does not: only a new one.)
+      if (newConversation && e.rows) {
+        const codes = Object.keys(e.rows).filter((c) => e.shares.includes(c) || (c.startsWith("mcp:") && (e.chats ?? []).includes(c.slice(4))));
+        delete e.rows;
+        if (codes.length) e.news = { ended: codes };
+      }
       if (!(e.convs?.length || past.doors.has(e.id) || past.hooks.has(e.id)) || !hasPast(e)) return void ended.push(e);
       e.window = true;
       e.parked = Date.now();
@@ -361,6 +370,8 @@ export async function openConversation(dir: string, agent: string | null, win: A
     if (!own && win && !win.screen) return take(add(freeName(base.name), {}));
     if (!own && !open(base) && !hasPast(base) && !twice) {
       delete base.convs;
+      // (A strong row never goes to another conversation.)
+      delete base.rows;
       return take(base);
     }
     if (conv === null && !as.fresh && !as.soft) {
@@ -425,6 +436,24 @@ export async function endRows(id: string, keep: ReadonlySet<string> = new Set())
     if (ended.length) e.news = { ...e.news, ended: [...new Set([...(e.news?.ended ?? []), ...ended])] };
   });
   return ended;
+}
+
+/**
+ * A helper that starts in this session takes its strong rows over (Grant.by): the session is one conversation, so this is
+ * the same conversation (an update, /reload-plugins, a crash, the window opened again). A strong row holds until the
+ * person takes it away or starts a new conversation here (openConversation ends it then). Returns the codes.
+ */
+export async function takeRows(id: string, helper = process.pid): Promise<Set<string>> {
+  const kept = new Set<string>();
+  if (!Object.keys((await endpointById(id))?.rows ?? {}).length) return kept;
+  await updateEndpoint(id, (e) => {
+    for (const [code, g] of Object.entries(e.rows ?? {})) {
+      if (!g || typeof g !== "object") continue;
+      g.by = helper;
+      kept.add(code);
+    }
+  });
+  return kept;
 }
 
 /** What the person must hear once at the start of this session, or null. */

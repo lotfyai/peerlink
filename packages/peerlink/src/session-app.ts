@@ -48,7 +48,7 @@ import { codeNotHere } from "./org-command.ts";
 import { codexState } from "./codex-state.ts";
 import type { BarLive } from "../../../plugin/hooks/colors.mjs";
 import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
-import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
+import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint, takeRows } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
 import { chatGrant, chatLine, chatNewsLine, chatRowOf, chatTagHere } from "./chat-share.ts";
@@ -394,6 +394,12 @@ export class SessionApp extends PeerApp {
       const c = contacts.find((x) => isPerson(x, code) && !x.blocked);
       if (c && ep) void this.tellContact(c, "share", { endpoint: ep.id, name: ep.name }).catch(() => {});
     }
+  }
+  /** This helper takes over the strong rows of its session (takeRows), and the record of a hand-over says so (WAKE). */
+  private async keepStrongRows(session: string): Promise<void> {
+    if (!isEndpointId(session)) return;
+    const kept = await takeRows(session).catch(() => new Set<string>());
+    if (kept.size) await this.wake.rowsTaken(session).catch(() => {});
   }
   /** The prompts (SHA-256) that an agent scheduled for later (signal.mjs "Scheduled"): kept for 30 days. */
   private scheduled = new Set<string>();
@@ -1617,7 +1623,7 @@ export class SessionApp extends PeerApp {
         if (this.convPending) {
           // (WAKE: now this helper knows its conversation: a held one or a keeper restart gives the rows back first.)
           await this.wake.begin();
-          await this.endStrongRows(this.session, await this.wake.mine());
+          await this.keepStrongRows(this.session);
         }
         // No new connection here: the people of the conversation that was closed hear it now. (Else a connection says it.)
         void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
@@ -1759,8 +1765,9 @@ export class SessionApp extends PeerApp {
     // the window takes has no strong row left from an earlier holder.
     if (!this.convPending) await this.endStrongRows(old);
     for (const m of this.asks.keepFor(ep.id)) this.askEnded(m.id, { from: m.code, session: m.session }, m);
-    // (WAKE: a conversation that the background service holds, opened again here: its rows come back to this window.)
-    await this.endStrongRows(ep.id, await this.wake.heldFor(ep.id));
+    // The session that the window takes is the same conversation opened again (a new one has no strong row): its rows are
+    // this window's now. (WAKE: also a conversation that the background service holds.)
+    await this.keepStrongRows(ep.id);
     await this.moveTo(ep.id, ep.name, async () => {
       this.dropQuestions();
       this.pendingStart.clear();
@@ -1824,10 +1831,10 @@ export class SessionApp extends PeerApp {
       this.log("peerlink was loaded again in this window: the helper before this one gave what it knew");
       this.takeNote(older);
     }
-    // A strong row ends with the session: a helper that starts for it again finds none. (A helper that does not know its
-    // conversation yet has no session of its own: toConversation does it then.)
-    // (WAKE: not the rows that this helper took over: a keeper restart in this window, or a held conversation opened again.)
-    if (!this.convPending) await this.endStrongRows(this.session, await this.wake.mine());
+    // A strong row holds until the person takes it away or starts a new conversation here (openConversation ends it then):
+    // a helper that starts in the same conversation (an update, /reload-plugins, a crash, the window opened again) takes
+    // it over. (A helper that does not know its conversation yet has no session of its own: toConversation does it then.)
+    if (!this.convPending) await this.keepStrongRows(this.session);
     for (const x of (await loadState()).scheduled ?? []) if (Date.now() - x.at < 30 * 24 * 3_600_000) this.scheduled.add(x.h);
     // Lines about messages wait until the process of Claude Code is known (the guard's file has its id).
     let known = (): void => {};
@@ -3926,10 +3933,10 @@ export class SessionApp extends PeerApp {
       await this.moving;
       if (!isEndpointId(this.session)) return;
       const further = (await endpointById(this.session))?.window === true;
-      // This helper's own strong rows go to the background service, which holds the session from now on: their senders
-      // are not told "asked first again" (with no service the set is empty, and the rows end here).
-      const kept = await this.wake.close();
-      await this.endStrongRows(this.session, kept);
+      // A strong row holds after the window closed: only the person (unshare, a new row) or a new conversation here ends it.
+      // This helper's own strong rows go to the background service, which holds the session from now on; with no service
+      // they stay in the session, for the same conversation opened again.
+      await this.wake.close();
       for (const m of this.asks.clear()) this.askEnded(m.id, { from: m.code, session: m.session }, m);
       // (Their senders hear it before the connection ends, when there is time.)
       await Promise.race([this.receiptChain, new Promise((r) => setTimeout(r, 1200))]);

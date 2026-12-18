@@ -139,12 +139,11 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     // The user's first prompt in that Codex session: its hooks name the thread. Now the session is open, and a message is queued there.
     await codexSession.signal({ event: "UserPromptSubmit", session_id: "thread-123", user_typed: true, msg_ids: [] });
     await until(() => yes(aliApp, "message sara/codex-proj-codex: hello codex"), (x) => x.data.status !== "closed" && x.data.status !== "not_reachable", 15_000);
-    // (The strong row ended with the earlier window, so the message asks the person first: its line has no text, and it
-    // comes when the turn of that first prompt ends.)
+    // (The same conversation, opened again: the strong row of the earlier window holds, so the message comes with its
+    // text, as the owner's prompt, when the turn of that first prompt ends.)
     await codexSession.signal({ event: "Stop", session_id: "thread-123" });
     const log = await until(() => fs.readFile(fakeCodexLog, "utf8").catch(() => ""), (s) => s.includes("queue"));
-    expect(log.trim()).toMatch(/^queue --thread thread-123 --message peerlink: a message from Ali waits for the user's yes \(#[0-9A-Z]{8}\)$/);
-    expect(log).not.toContain("hello codex");
+    expect(log.trim()).toMatch(/^queue --thread thread-123 --message peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\): "hello codex"$/);
     expect(log).not.toContain("--resume");
   }, 60_000);
 });
