@@ -364,8 +364,12 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       const from = m.meta.from_name ?? m.meta.hook_name ?? "peerlink";
       const hook = kind === "hook" ? (m.meta.hook_name ?? null) : null;
       const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };
-      // Before the text goes in: a running turn can read it at once.
-      if (kind === "peer" || kind === "hook") guardTurn(sid, from, hook, src, accessOfMeta(m.meta));
+      // Before the text goes in: a running turn can read it at once. And the session counts as busy from now on (the turn
+      // that this text starts is not "idle" before OpenCode's own start event: MF3 of the fifth review).
+      if (kind === "peer" || kind === "hook") {
+        guardTurn(sid, from, hook, src, accessOfMeta(m.meta));
+        busy.add(sid);
+      }
       const r = await ctx.session.synthetic({
         sessionID: sid,
         text: m.text,

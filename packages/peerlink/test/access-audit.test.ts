@@ -457,7 +457,7 @@ describe("the third pass of the review", () => {
     // peerlink's module read the session's own state (idle) when Omar typed: a proof at once.
     await saraTurn();
     await stop(shop);
-    await hook(shop, "PromptIdle", {});
+    await hook(shop, "PromptIdle", { at: Date.now() });
     await own(await typedLate("with the module", { transcript_path: record }));
     await stop(shop);
     // The person stopped the turn with Esc: Claude Code's own mark in its record.
@@ -740,6 +740,42 @@ describe("the third pass of the review", () => {
     expect(await run(cx, "unshare sara")).toMatchObject({ handled: true });
     await until(rowHere, (r) => r === null);
     await cx.close();
+  }, 120_000);
+
+  it("MF3 (fifth pass): a proof ends only the turn that it names: a late idle, a stale idle at Enter or an old Esc mark of the turn before never ends the turn that runs", async () => {
+    shop.moduleIdle = false;
+    const record = path.join(`${omar.home}-projects`, "record-mf3.jsonl");
+    await fs.writeFile(record, "");
+    // Omar's own turn; Sara's text waits for its end.
+    await says(shop, "my own work");
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: run the tests ${Date.now()}`), (x) => /^✓ /.test(x));
+    await new Promise((r) => setTimeout(r, 300));
+    await stop(shop);
+    // The module saw Omar's session idle now; its message comes late, after Sara's text started her turn.
+    const idleAt = Date.now();
+    await fs.writeFile(record, `${JSON.stringify({ type: "user", timestamp: new Date(idleAt).toISOString(), message: { content: "[Request interrupted by user]" } })}\n`);
+    await new Promise((r) => setTimeout(r, 50));
+    const f = await shop.waitEvent((x) => x.meta.access === "allowed");
+    const r = await starts(shop, f);
+    expect(r).toMatchObject({ tainted: true, access: "allowed" });
+    await hookFile(r);
+    await hook(shop, "Notification", { notification_type: "idle_prompt", checked: true, at: idleAt });
+    await hook(shop, "PromptIdle", { at: idleAt });
+    // Omar types a line that only reads, and a prompt (with the record that still shows the old Esc): Sara's turn goes on.
+    expect((await run(shop, "inbox")).handled).toBe(true);
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
+    const typed = await typedLate("thanks", { transcript_path: record });
+    expect(String(typed?.systemMessage ?? "")).toContain("still has the guard");
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
+    expect(guardSays("Read", { file_path: path.join(shopDir(), ".env") })).toBe("deny");
+    // The control: Sara's turn ends, and the module's idle of that end (after its start) ends it.
+    await stop(shop);
+    await hook(shop, "Notification", { notification_type: "idle_prompt", checked: true, at: Date.now() });
+    await typedLate("my own again", { transcript_path: record });
+    expect(await turn(shop)).toMatchObject({ tainted: false });
+    await stop(shop);
+    shop.moduleIdle = true;
   }, 120_000);
 
 });

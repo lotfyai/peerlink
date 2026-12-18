@@ -2048,7 +2048,7 @@ export class SessionApp extends PeerApp {
     this.turn.by = access === "allowed" || access === "yes" ? (this.turn.by ?? kind.code) : null;
   }
 
-  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; notice: boolean; task: boolean; allow: string[]; access: TurnAccess } {
+  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; notice: boolean; task: boolean; allow: string[]; access: TurnAccess; turn: number } {
     const t = this.turn;
     return {
       task: t.tainted && this.taskTurn !== null,
@@ -2059,6 +2059,7 @@ export class SessionApp extends PeerApp {
       hook: t.tainted ? t.hook : null,
       notice: this.noticeIsNewer,
       access: t.tainted ? t.access : null,
+      turn: this.turnNo,
     };
   }
 
@@ -2510,6 +2511,8 @@ export class SessionApp extends PeerApp {
     if (!opts.queued && !this.turnRuns() && (!guarded || opts.proof === true)) {
       this.turn = cleanTurn();
       this.turnStartAt = ++this.eventNo;
+      this.turnStartTime = Date.now();
+      this.turnNo++;
       this.lastUserPromptAt = Date.now();
       this.noticeIsNewer = false;
       this.lastSaid = args.slice(0, 200);
@@ -2743,6 +2746,7 @@ export class SessionApp extends PeerApp {
         const over = this.endProven(s);
         const midTurn = this.turnRuns() && !over;
         this.turnStartAt = ++this.eventNo;
+        this.turnStartTime = Date.now();
         this.setStatus("busy");
         // Is it the answer to an open question? Before this turn's own messages count, and in the order of events.
         let unanswered: string | null = null;
@@ -2801,7 +2805,9 @@ export class SessionApp extends PeerApp {
         }
         // The result of a subagent or a task is text from outside too: no strong row holds beside it.
         if ((s.agent_ids ?? []).some((id) => this.board.byAgent(id) || this.watchers.has(id) || this.guardedAgents.has(id))) named.push({ access: null, code: null });
+        const before = this.turn;
         const turn = this.updateTurn(s, midTurn, named, false, over);
+        if (this.turn !== before) this.turnNo++;
         if (this.turn.tainted && typeof s.turn_id === "string") this.turnIds().add(s.turn_id.slice(0, 200));
         // The person's own prompt that stays in a guarded turn: they read it, never a silent refusal later.
         const stays = s.user_typed && s.tainted !== true && guardedBefore && this.turn.tainted && this.turn.access !== "wait" ? this.guardStays() : null;
@@ -2832,8 +2838,12 @@ export class SessionApp extends PeerApp {
       {
         const over = this.endProven(s);
         this.turnStartAt = ++this.eventNo;
+        this.turnStartTime = Date.now();
         this.textOutAt = 0;
-        return this.updateTurn(s, this.turnRuns() && !over, [], true, over);
+        const before = this.turn;
+        const info = this.updateTurn(s, this.turnRuns() && !over, [], true, over);
+        if (this.turn !== before) this.turnNo++;
+        return info;
       }
       case "TurnState":
         this.toolSignal();
@@ -2947,7 +2957,8 @@ export class SessionApp extends PeerApp {
         if (typeof s.last === "string") this.noteAgentAnswer(s.last);
         this.endTurn();
         // A proof that the turn ended: the person stopped it (Esc, the agent's own mark), or OpenCode's own events (M1).
-        if (s.interrupted === true || this.agentNow === "opencode") this.endSeenAt = ++this.eventNo;
+        // (The Esc mark counts only when it is newer than this turn's start: a record that lags can show the one before. MF3.)
+        if ((s.interrupted === true && this.transcript !== null && lastTurnStopped(this.transcript, this.turnStartTime)) || this.agentNow === "opencode") this.endSeenAt = ++this.eventNo;
         // (user_typed: a typed prompt ended the turn before it, and runs now.)
         if (this.agy && s.user_typed !== true) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
         break;
@@ -2963,15 +2974,22 @@ export class SessionApp extends PeerApp {
           // Claude Code finished responding a minute ago and the person typed nothing since: a proof that the turn ended,
           // when that turn's Stop came and no tool call followed it (a question to the person is a tool call). peerlink's
           // module says the same when it read the session's own state (checked). M1.
-          if (s.checked === true || (this.stopAt > this.turnStartAt && this.toolAt <= this.stopAt)) this.endSeenAt = ++this.eventNo;
+          // A proof only for the turn that it ends (MF3 of the fifth review): the module saw the session idle after this turn
+          // started (it names the moment, at); else this turn's Stop came and no tool call followed it. A late idle of the
+          // turn before neither proves nor changes anything of a turn that started after it.
           if (s.checked === true) this.modSeen = true;
-          this.endTurn(false); // the user stopped the turn (Esc): no Stop hook came
+          const at = typeof s.at === "number" && Number.isFinite(s.at) ? s.at : 0;
+          if (s.checked === true && at > 0 ? at > this.turnStartTime : this.stopAt > this.turnStartAt && this.toolAt <= this.stopAt) {
+            this.endSeenAt = ++this.eventNo;
+            this.endTurn(false);
+          }
         }
         break;
       case "PromptIdle":
-        // peerlink's module in Claude Code: the session's own state was idle when the person typed this prompt (M1).
+        // peerlink's module in Claude Code: the session's own state was idle when the person typed this prompt (M1). Only
+        // when it saw that after the last turn started (MF3): a text that peerlink handed in meanwhile started a turn.
         this.modSeen = true;
-        this.endSeenAt = ++this.eventNo;
+        if (typeof s.at === "number" && s.at > this.turnStartTime) this.endSeenAt = ++this.eventNo;
         return { ok: true };
       case "SessionEnd":
         // /clear and /resume end a conversation, not the session.
@@ -3002,6 +3020,10 @@ export class SessionApp extends PeerApp {
   /** When the last prompt came (a turn started or went on), and when the agent program last proved that a turn ended. */
   private turnStartAt = 0;
   private endSeenAt = 0;
+  /** When the last prompt came, by the clock (the module and the agent's record name their moments by it: MF3). */
+  private turnStartTime = 0;
+  /** The number of the turn that runs: one more at each prompt that starts a new turn (turnNumber). */
+  private turnNo = 0;
   /** Codex: the turn ids that the hooks named while this turn (the object) was guarded: a new turn starts with none. */
   private guardTurnIds = new Set<string>();
   private idsOf: object | null = null;
@@ -3036,6 +3058,10 @@ export class SessionApp extends PeerApp {
    */
   guardedTurnRuns(): boolean {
     return this.turn.tainted && this.turn.access !== "wait" && !this.endProven();
+  }
+  /** The number of the turn that runs (one more at each prompt that starts a new turn): for other modules, and in the guard file. */
+  turnNumber(): number {
+    return this.turnNo;
   }
   /** The person's prompt runs in a turn whose end no proof showed: one line says so, and how to give it as their own. */
   private guardStays(): string {

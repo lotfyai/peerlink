@@ -269,6 +269,8 @@ async function main() {
           exposed: state.exposed === true,
           hook: typeof state.hook === "string" ? state.hook : null,
           ...(["wait", "allowed", "yes"].includes(state.access) ? { access: state.access } : {}),
+          // (The helper's number of this turn, for other programs that read the guard file.)
+          ...(typeof state.turn === "number" ? { turn: state.turn } : {}),
         });
       }
       else clearTaint();
@@ -308,11 +310,12 @@ async function main() {
       return;
     case "Notification":
       // (checked: peerlink's module in Claude Code read the session's own state, idle.)
-      await signal(helper, { ...base, notification_type: input.notification_type, ...(input.checked === true ? { checked: true } : {}) });
+      await signal(helper, { ...base, notification_type: input.notification_type, ...(input.checked === true ? { checked: true } : {}), ...(typeof input.at === "number" ? { at: input.at } : {}) });
       return;
     case "PromptIdle":
       // peerlink's module in Claude Code: the session's own state was idle when the person typed (session-app.ts endProven).
-      if (helper) await request(helper, base, 1500);
+      // (at: when the module saw the session idle; the helper counts it only for a turn that started before it. MF3.)
+      if (helper) await request(helper, { ...base, ...(typeof input.at === "number" ? { at: input.at } : {}) }, 1500);
       return;
     case "SessionEnd":
       clearTaint();
