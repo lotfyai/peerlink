@@ -5,6 +5,7 @@ import { typedName } from "./names.ts";
 import { answer, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { randomBytes } from "node:crypto";
+import { withAnswers } from "./yesno.ts";
 import { isPerson, loadContacts, loadState, updateState, type PickList } from "./store.ts";
 
 const OPEN_MS = 10 * 60_000;
@@ -68,6 +69,9 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
   // (A longer list is cut, and says so: SEL-025.)
   const cut = all.length > MAX ? `\n  ${all.length - MAX} more ${all.length - MAX === 1 ? "is" : "are"} not shown. For one of them, type its name in the line.` : "";
   if (!options.length) {
+    // A question with yes or no: its rows are the list now (yesno.ts), and the list before it closes.
+    const asked = await withAnswers(app, r, say, byAgent);
+    if (asked !== null) return { say: asked, listed: false };
     if (!byAgent) await closePicks(app.session);
     return { say, listed: false };
   }

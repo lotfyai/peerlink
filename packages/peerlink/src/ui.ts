@@ -218,27 +218,34 @@ export function menuKeys(state: MenuState, keys: string, rows: number): MenuStat
   return { i, digits };
 }
 
+/** A list's own words: rows with no numbers (a yes/no question), its hint line, letters that take a row at once. */
+export interface MenuOptions {
+  numbers?: boolean;
+  hint?: string;
+  letters?: Record<string, number>;
+}
+
 /** The lines of a list in a terminal: the marked row in bold with "❯", long rows wrap under their own words. */
-export function menuLines(labels: string[], i: number): string[] {
+export function menuLines(labels: string[], i: number, o: MenuOptions = {}): string[] {
   const wide = String(labels.length).length;
   const lines = labels.flatMap((label, k) => {
-    const head = `  ${k === i ? "❯" : " "} ${String(k + 1).padStart(wide)}  `;
+    const head = `  ${k === i ? "❯" : " "} ${o.numbers === false ? "" : `${String(k + 1).padStart(wide)}  `}`;
     const [first = "", ...more] = wrap(label, 76 - head.length);
     return [`${head}${k === i ? bold(first) : first}`, ...more.map((x) => `${" ".repeat(head.length)}${k === i ? bold(x) : x}`)];
   });
-  return [...lines, "", `  ${dim("Choose a row with the arrow keys, or type its number. q or Esc: stop")}`];
+  return [...lines, "", `  ${dim(o.hint ?? "Choose a row with the arrow keys, or type its number. q or Esc: stop")}`];
 }
 
 /**
  * A list of rows in a terminal: the person chooses with the arrow keys and Enter, or types the number. Returns the index
  * of the row, or null when the person stopped (q, Esc, Ctrl+C, or the input ended).
  */
-export async function chooseRow(labels: string[], io: { input: NodeJS.ReadableStream & { setRawMode?: (on: boolean) => unknown }; output: { write: (s: string) => unknown } } = { input: process.stdin, output: process.stdout }): Promise<number | null> {
+export async function chooseRow(labels: string[], io: TerminalIo = { input: process.stdin, output: process.stdout }, o: MenuOptions = {}): Promise<number | null> {
   if (!labels.length) return null;
   let state: MenuState = { i: 0, digits: "" };
   let drawn = 0;
   const show = (): void => {
-    const lines = menuLines(labels, state.i);
+    const lines = menuLines(labels, state.i, o);
     io.output.write(`${drawn ? `\x1b[${drawn}A\r\x1b[J` : ""}${lines.join("\n")}\n`);
     drawn = lines.length;
   };
@@ -253,7 +260,16 @@ export async function chooseRow(labels: string[], io: { input: NodeJS.ReadableSt
       resolve(v);
     };
     const on = (d: Buffer | string): void => {
-      const next = menuKeys(state, typeof d === "string" ? d : decoder.write(d), labels.length);
+      let keys = typeof d === "string" ? d : decoder.write(d);
+      // (A letter of the list, "y" or "n": that row at once.)
+      const letter = o.letters && keys.length === 1 && Object.hasOwn(o.letters, keys.toLowerCase()) ? o.letters[keys.toLowerCase()]! : null;
+      if (letter !== null) {
+        state = { i: letter, digits: "" };
+        show();
+        return done(letter);
+      }
+      if (o.numbers === false) keys = keys.replace(/\d/g, "");
+      const next = menuKeys(state, keys, labels.length);
       const moved = next.i !== state.i;
       state = next;
       if (moved || next.end === "take") show();
@@ -266,6 +282,28 @@ export async function chooseRow(labels: string[], io: { input: NodeJS.ReadableSt
     io.input.on("end", ended);
     io.input.resume();
   });
+}
+
+/** Where a list of a terminal reads its keys and draws its rows (a test gives a fake terminal). */
+export type TerminalIo = { input: NodeJS.ReadableStream & { setRawMode?: (on: boolean) => unknown }; output: { write: (s: string) => unknown } };
+
+/** The hint under the two rows of a yes/no question in a terminal. */
+export const YES_NO_HINT = "Choose a row with the arrow keys and Enter, or type y or n.";
+
+/**
+ * A yes/no question in a real terminal: two rows for the arrow keys. The first row is the one that changes nothing, and
+ * it is marked (the list owns the keyboard: Enter by habit changes nothing). y and n answer at once; q, Esc, Ctrl+C and
+ * the end of the input are no. `question`: a line above the rows (null: the screen shows it already). Where no list can
+ * be drawn (a pipe, TERM=dumb, PEERLINK_PLAIN=1, no raw mode) `plain` asks as before, word for word.
+ */
+export async function chooseYes(question: string | null, rows: readonly [no: string, yes: string], plain: () => Promise<boolean>, io?: TerminalIo): Promise<boolean> {
+  // (No raw mode, as a terminal that a program fakes over a pipe: the keys come as lines, so the typed question.)
+  if (!io && (!interactive() || typeof process.stdin.setRawMode !== "function")) return plain();
+  const out = io?.output ?? process.stdout;
+  if (question) out.write(`  ${bold(question)}\n\n`);
+  const i = await chooseRow([rows[0], rows[1]], io, { numbers: false, hint: YES_NO_HINT, letters: { n: 0, y: 1 } });
+  out.write("\n");
+  return i === 1;
 }
 
 /** A yes/no question; the default is the safe answer. */

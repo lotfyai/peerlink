@@ -116,6 +116,13 @@ export interface PickList {
   labels?: string[];
   /** The question of the list, in one line ("How can sara use "shop"?"). */
   question?: string;
+  /** A question with yes or no (yesno.ts): each row sends its words as they are ("no", "yes #AB12CD34"), never a number. */
+  words?: true;
+  /**
+   * The first row of such a question, which runs nothing of peerlink: it closes the list ("Not yet: keep it waiting"), or
+   * sends `prompt` to the agent as the person's own prompt (a coding task, "add stripe").
+   */
+  first?: { label: string; prompt?: string };
 }
 
 /** A file someone sent to one of this person's sessions. */

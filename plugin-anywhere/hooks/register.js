@@ -63,6 +63,8 @@ let endedAt = 0;
 let dismissedAt = 0;
 /** The words that replace "Type the number: /peer 1" where the list is open (a test reads them). */
 export const CHOOSE_LINE = "Choose a row with the arrow keys and Enter, or type its number.";
+/** The same for a question with yes or no (yesno.ts CHOOSE_ANSWER): its rows have no numbers. */
+export const CHOOSE_ANSWER = "Choose a row with the arrow keys and Enter, or type:";
 
 /** No sign of a terminal in a text that another person can have written (a name of a session). */
 const clean = (t) =>
@@ -94,7 +96,9 @@ function pointed(text, q) {
 
 /** The list of a waiting question: one row for each answer, in the words that the question showed. */
 function questionMenu(q, text, i) {
-  const rows = q.then.map((then, k) => ({ n: k + 1, then: String(then), label: clean(q.labels[k]), text: String(k + 1), about: "" }));
+  // (A question with yes or no can have a first row that runs nothing of peerlink: "Not yet", or a prompt for the agent.)
+  const first = q.words && q.first && typeof q.first.label === "string" ? [{ then: "", label: clean(q.first.label), first: true, prompt: typeof q.first.prompt === "string" ? q.first.prompt : null }] : [];
+  const rows = [...first, ...q.then.map((then, k) => ({ then: String(then), label: clean(q.labels[k]) }))].map((x, k) => ({ ...x, n: k + 1, text: String(k + 1), about: "" }));
   return { text, head: "", rows, exact: false, i, moved: i >= 0, title: clean(q.question) || "Choose one:", front: false, state: null, ask: { at: q.at, words: q.words === true, text: typeof q.text === "string" && q.text.trim() !== "" ? q.text : null } };
 }
 
@@ -186,6 +190,25 @@ async function take($) {
   // that the person saw cannot.) A row that needs a text ("message sara/web:") goes into the box, and the person writes
   // the text after it; a text that the question kept ("Who gets "hi"?") goes with the row.
   if (menu.ask) {
+    // A question with yes or no: its words answer the newest question of this session. Is the list still that question?
+    // (A newer question replaced it: nothing is sent, and the newer one opens.)
+    if (menu.ask.words) {
+      const now = await waiting($).catch(() => null);
+      if (now?.at !== menu.ask.at) {
+        menu = null;
+        await refresh($).catch(() => {});
+        $.ui.invalidate("ui.render");
+        return null;
+      }
+    }
+    // "Not yet": the list closes, and the question stays ("/peer yes #ID" still answers it). A prompt row: the person's
+    // own words go to the agent as their prompt.
+    if (row.first) {
+      endQuestion(menu.ask.at);
+      if (row.prompt) await $.prompt.fill({ text: row.prompt, cursor: row.prompt.length });
+      $.ui.invalidate("ui.render");
+      return row.prompt ?? null;
+    }
     const kept = !menu.ask.words && row.then.endsWith(":") ? menu.ask.text : null;
     const needs = !menu.ask.words && row.then.endsWith(":") && !kept;
     endQuestion(menu.ask.at);
@@ -453,6 +476,30 @@ async function offer($) {
   }
 }
 
+/**
+ * A question came by itself (a message that waits for the person's yes, shown by peerlink's hook): its list is not open
+ * yet over the empty box. The first Up or Down opens it, and marks a row.
+ */
+async function waitsHere($) {
+  try {
+    if ((await $.prompt.read()).text !== "") return false;
+    await refresh($);
+    return Boolean(menu?.ask);
+  } catch {
+    return false;
+  }
+}
+
+/** Later, after a hook of this prompt showed a question: its list opens over the empty box. */
+async function soon($) {
+  try {
+    await $.clock.sleep(1500);
+    if ((await $.prompt.read()).text === "") await refresh($);
+  } catch {
+    /* no list: the words still work */
+  }
+}
+
 /** The line is not complete yet: it goes back into the box, with the list open. */
 async function ask($, words) {
   await $.clock.sleep(60);
@@ -510,13 +557,15 @@ function question(h, Box, Text, m) {
   const from = Math.max(0, Math.min(m.i - SHOWN + 1, m.rows.length - SHOWN));
   const rows = m.rows.slice(from, from + SHOWN);
   const wide = String(m.rows.length).length;
+  // (Yes or no: the rows are words, with no numbers: a number never answers such a question.)
+  const num = (x) => (m.ask?.words ? "" : `${String(x.n).padStart(wide)}  `);
   return h(
     Box,
     { flexDirection: "column", paddingLeft: 2, marginTop: 1 },
     h(Text, { bold: true }, m.title),
     ...rows.map((x) => {
       const here = x.n - 1 === m.i;
-      return h(Text, here ? { color: AZURE, bold: true } : null, `${here ? "❯" : " "} ${String(x.n).padStart(wide)}  ${x.label}`);
+      return h(Text, here ? { color: AZURE, bold: true } : null, `${here ? "❯" : " "} ${num(x)}${x.label}`);
     }),
     h(Text, { dimColor: true }, `↑ ↓ choose   Enter select   Esc close${m.rows.length > SHOWN ? `   ${m.i + 1} of ${m.rows.length}` : ""}`),
   );
@@ -608,6 +657,8 @@ export const register = (on) => {
     // The answer is a new question: its list opens over the empty box, and the answer says so.
     if ((await waiting($).catch(() => null)) && text) {
       text = text.replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`);
+      // (yes or no: the list has the rows; "Press Enter again" is no answer here, the box is empty.)
+      text = text.replace(/^( *)To answer: (\S+ yes {3}or {3}\S+ no)$/m, `$1${CHOOSE_ANSWER} $2`).replace(/\n {2}A coding task\? Press Enter again\.(?=\n)/, "").replace("Your yes counts after you read it here: type it again.", "Your yes counts after you read it here: choose Yes again.");
       void offer($);
     }
     // Turned on in this project just now: peerlink does the one step that is left.
@@ -634,12 +685,14 @@ export const register = (on) => {
   });
 
   on("ui.key", { component: "Prompt", key: "up" }, async ($, e, next) => {
-    if (!menu || e.shift || e.ctrl || e.meta) return next(e);
+    if (e.shift || e.ctrl || e.meta) return next(e);
+    if (!menu && !(await waitsHere($))) return next(e);
     step($, -1);
     return {};
   });
   on("ui.key", { component: "Prompt", key: "down" }, async ($, e, next) => {
-    if (!menu || e.shift || e.ctrl || e.meta) return next(e);
+    if (e.shift || e.ctrl || e.meta) return next(e);
+    if (!menu && !(await waitsHere($))) return next(e);
     step($, 1);
     return {};
   });
@@ -709,6 +762,8 @@ export const register = (on) => {
   // peerlink's guard that is the proof that the turn ended (session-app.ts endProven), at the moment it ended.
   on("session.state", async ($, e, next) => {
     if (e?.status === "idle") void idleState($).catch(() => {});
+    // (A question that a hook showed meanwhile: its list opens over the empty box.)
+    if (!menu) void soon($);
     return next(e);
   });
 
@@ -719,7 +774,11 @@ export const register = (on) => {
     if (!e?.command) endQuestion((await waiting($).catch(() => null))?.at);
     // (A prompt never waits for, or fails because of, a picture.)
     if (new RegExp(`^\\s*${R}\\s+(message|msg|reply|send|tell)\\b`, "i").test(e.text)) void start($, "out");
-    else if (/peerlink: (new message|question|new webhook event) /.test(e.text)) void start($, "in");
+    else if (/peerlink: (new message|question|new webhook event) /.test(e.text)) {
+      void start($, "in");
+      // (Its hook can show a message that waits for the person's yes: the list of that question.)
+      void soon($);
+    }
     return next(e);
   });
 

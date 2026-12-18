@@ -6,8 +6,9 @@ import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { loadsItself } from "./anywhere.ts";
-import { askLine, chooseRow, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle } from "./ui.ts";
+import { askLine, chooseRow, chooseYes, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
+import { questionRows } from "./yesno.ts";
 import { ANSWER_WORDS, answer, done, failed, step as nextStep, type Entry } from "./say.ts";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
@@ -273,7 +274,8 @@ async function chooseUsername(wanted: string | undefined, tty: boolean): Promise
     // A typing mistake would stay for ever: the person looks at the name one time.
     const name = usernameOf(typed);
     // (Enter is No, as in `peerlink username`: a choice for ever needs a typed yes. Audit B-B2.)
-    if (name && !/^(?:y|yes)$/i.test((await askLine(`Take "${name}" for ever? (yes or no)`, "no")) ?? "no")) {
+    // (A real terminal: two rows, "No" first and marked. Elsewhere the typed question, as before.)
+    if (name && !(await chooseYes(`Take "${name}" for ever?`, ["No: choose another name", `Yes: take "${name}" for ever`], async () => /^(?:y|yes)$/i.test((await askLine(`Take "${name}" for ever? (yes or no)`, "no")) ?? "no")))) {
       suggestion = "";
       continue;
     }
@@ -367,7 +369,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
     ))
       line(l);
     line();
-    if (!(await confirm("Remove peerlink?"))) {
+    if (!(await chooseYes("Remove peerlink?", ["No: keep peerlink", "Yes: remove peerlink from this computer"], () => confirm("Remove peerlink?")))) {
       line("Nothing was removed.");
       line();
       return;
@@ -464,7 +466,7 @@ export async function emailScreen(): Promise<void> {
     if (!address) break;
     const s = step("Asking for a code…");
     let r = await emailStart(id, address).finally(() => s.clear());
-    if (!r.ok && r.typo) r = (await confirm(`Is ${r.typo} right?`)) ? await emailStart(id, address, undefined, true) : { ...r, say: "Nothing was sent. Type the address again." };
+    if (!r.ok && r.typo) r = (await chooseYes(`Is ${r.typo} right?`, ["No: type the address again", `Yes: ${r.typo.length > 40 ? "it" : r.typo} is right. Send the code`], () => confirm(`Is ${r.typo} right?`))) ? await emailStart(id, address, undefined, true) : { ...r, say: "Nothing was sent. Type the address again." };
     if (!r.sent) {
       show(r.say);
       if (r.ok || !r.again) break;
@@ -517,7 +519,8 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
         // (Also with PEERLINK_PLAIN=1 and TERM=dumb: a question needs a person, not colors.)
         // The question itself comes once, as the terminal prompt below.
         process.stdout.write(`${paintAnswer(clearLines(String(r.say ?? "")).replace(new RegExp(`\\n*\\s*${ANSWER_WORDS}\\s*$`), ""))}\n\n`);
-        const yes = await confirm(r.change || r.opens ? "Do it?" : "Send it?");
+        // (A real terminal: the two rows of the question, the one that changes nothing first. yesno.ts)
+        const yes = await chooseYes(null, questionRows(clearLines(String(r.say ?? "")).trim().split("\n")[0] ?? ""), () => confirm(r.change || r.opens ? "Do it?" : "Send it?"));
         // The person typed the answer here, after the question.
         r = await app.answerOpenQuestion(yes, true);
       }
