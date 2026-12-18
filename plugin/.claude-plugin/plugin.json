@@ -1,6 +1,6 @@
 {
   "name": "peerlink",
-  "version": "0.3.0-rc.21",
+  "version": "0.3.0",
   "description": "Your agent has friends now. Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.",
   "author": {
     "name": "Lotfy",

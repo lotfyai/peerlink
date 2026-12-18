@@ -1,45 +1,21 @@
 # Changelog
 
-## 0.3.0-rc.21
+## 0.3.0
 
-A test version of the client for the owner's findings. The server and the chat Worker are the same as in 0.3.0-rc.20. Update every computer: `npx -y peerlink-cli@next setup`.
-
-- **Rows everywhere:** each question of peerlink is a list of rows (yes and no too), in Claude Code's input box, as Codex's own form and as OpenCode's own list. A row says what it does; the row that changes nothing is first or marked. A text that you typed stays with the list: its number sends it. "Not now" changes nothing.
-- **A line typed while your agent works** is kept and goes out when the turn ends; a slow command says where its result shows. A private line (a mail address, a code) never reaches the model.
-- **A turn after a single yes runs no commands** (the data guard); "Always allow" and "It's me" keep the guard's fixed refusals, with a clearer rule for names that look like peerlink.
-- **One open question at a time:** a line of your own ends an older question, but a line that only reads (status, help) does not.
-- **Setup** leaves no command of an older peerlink; webhooks have their own screens (`/peer webhook <name>`); a closed Codex session opens through plain `codex exec`.
-
-## 0.3.0-rc.20
-
-Everything of 0.3.0-rc.19 (below; it was not published on npm), and the repairs of the last security review. Update every computer: `npx -y peerlink-cli@next setup`, then connect your chat app again.
-
-- **A plain `opencode` loads peerlink** after setup, as `claude`, `codex` and `agy` do. `peerlink opencode` only says how to start it.
-- **Chat apps:** the chat Worker proves each sign-in, so the server cannot act as your chat app; each answer is locked to its message and session; sharing with a chat app and `/peer mcp start` need your own line. Connect your chat app again after the update.
-- **The fence holds in an "It's me" turn too**, and its moment after a turn starts at every end of the turn, also after Esc.
-- **Guard:** Codex's AGENTS.override.md and Antigravity's .agent folder are guarded; a scheduled prompt cannot hold a peerlink line where peerlink is not loaded; on Windows every name rule sees a path as Windows opens it; a turn that came from outside writes only inside its own project.
-- **A closed session that opens by itself** loses no message on a busy computer, and its background service listens in a new, private place at each start. Taking a strong row away while the window is closed says "Not done completely" when the service cannot be told.
-- **Webhooks:** a stranger at the same service can never pause your real events. **Invites:** a link's end is judged by a time that no server can move. The server counts every frame before any work.
-- **Orgs:** a bare `/peer share` lists your colleagues after your contacts (Ask first).
-- **A deleted account stays deleted**, and its contacts hear that it left. `peerlink uninstall` leaves no file.
-- The bar says "opening" for a message to a closed session that its service took. New slogan: "Your agent has friends now."
-
-## 0.3.0-rc.19
-
-The first version where peerlink's server stores nothing of what you send. (0.3.0-rc.18 was never published.) Details: docs/GUIDE.md, docs/SECURITY.md, docs/WHAT-THE-SERVER-SEES.md.
+The first release where peerlink's server stores nothing of what you send. Update every computer: `npx -y peerlink-cli setup`, then connect your chat app again. An older peerlink is refused by the server with "update peerlink". Details: docs/GUIDE.md, docs/SECURITY.md, docs/WHAT-THE-SERVER-SEES.md.
 
 - **Nothing stored on the server.** A message, a file, a webhook event and a chat app's question go only to a session that is open now, or they are refused at once. An invite keeps no words at the server.
-- **`/peer` in front of every command** (Codex: `$peerlink`; a terminal: `peer` or `peerlink`). A plain line is never a command; the invite line `peer accept <link>` is pasted as it is.
-- **Three rows for each sender:** `/peer share sara` (ask first), `/peer share sara always`, `/peer share laptop me`. "It's me" asks a plain question first, and runs as your own prompt.
-- **A guarded turn ends only when your agent program shows that it ended**, and every guard hook fails closed. In a strong row's turn, a line that opens access waits: type it again when the turn has ended.
-- **One chat app connector for all sessions:** `/peer mcp start`, then `/peer share claude chat`.
-- **A closed session can open by itself** for a sender with "Always allow" or "It's me" (Claude Code and Codex): `/peer service`, `/peer service stop`.
-- **Org accounts:** `/peer org <work address>` shows the colleagues at your company domain.
-- **Webhooks with nothing stored:** the signing secret stays on your computer; `peerlink hook send` seals an event for you. A file that a message from outside changed stops the webhooks' commands until you looked: `/peer webhook resume`.
-- **A turn with the data guard writes only inside its own project** (no "..", no link out; the home folder, a whole disk and /tmp are no project). In a strong row's turn, git beyond a read asks.
-- **The server counts every frame before any work**, and a server notice goes to an open helper or nowhere: only an offline operator's usage alerts (numbers only) and a webhook turned off while closed stay until the next login.
-- **Tasks are gone:** "Always allow" does that work. A busy network gets usernames with a little more work, and Enter at "Take X for ever?" is No.
-- **Update every computer:** `npx -y peerlink-cli@next setup`. An older peerlink is refused by the server with "update peerlink"; connect a chat app again.
+- **`/peer` in front of every command** (Codex: `$peerlink`; a terminal: `peer` or `peerlink`). A plain line is never a command. The invite line `peer accept <link>` is pasted as it is.
+- **Three rows for each sender:** Ask first, Always allow and It's me (`/peer share sara`, `/peer share sara always`, `/peer share laptop me`). "It's me" asks a plain question first. Tasks are gone: "Always allow" does that work.
+- **Each question is a list of rows:** in Claude Code's input box, as Codex's own form and as OpenCode's own list. A row says what it does, and the row that changes nothing is first or marked. A text that you typed stays with the list: its number sends it.
+- **Your own lines are safe while your agent works.** A line that you type during a turn is kept and goes out when the turn ends. In a turn of a strong row, a line that opens access waits. A private line (a mail address, a code) never reaches the model. A turn after a single yes runs no commands.
+- **A closed session can open by itself** for a sender with "Always allow" or "It's me" (Claude Code and Codex), through a small background service: `/peer service`, `/peer service stop`.
+- **One chat app connector for all sessions:** `/peer mcp start`, then `/peer share claude chat`. The chat Worker proves each sign-in.
+- **Org accounts:** `/peer org <work address>` shows your colleagues at your company domain. A bare `/peer share` lists them after your contacts.
+- **Webhooks with nothing stored:** the signing secret stays on your computer, and each webhook has its own screen (`/peer webhook <name>`).
+- **Every agent starts with its own command:** `claude`, `codex`, `agy` or `opencode`.
+- **A safer guard:** a turn that came from outside writes only inside its own project, and every guard hook fails closed.
+- New slogan: "Your agent has friends now."
 
 ## 0.3.0-rc.17
 

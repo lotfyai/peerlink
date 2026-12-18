@@ -66,7 +66,7 @@ Assumed for one active person and day: 10 logins, 60 turns of an agent, 20 messa
 | | Object requests for one person a day | People a day inside the plan | One more dollar |
 | --- | --- | --- | --- |
 | Before | about 340, and about 134 GB-s of time | about 100 | - |
-| Now, helpers of 0.3.0-rc.13 | about 100 | about 320 | about 2,200 more people a day |
+| Now, helpers of an earlier test version | about 100 | about 320 | about 2,200 more people a day |
 | Now, helpers of this version | about 75 | about 440 | about 2,900 more people a day |
 
 **One message, counted** (`packages/relay/test/rows.test.ts`, "what an action costs"): a message between two open sessions with its two receipts ("being read", "read") is 3 calls between the two people's objects and 8 incoming frames on their connections (20 frames are billed as 1 request): **3.4 billed object requests, and no row**. The server keeps no message (docs/WHAT-THE-SERVER-SEES.md), so a message for a closed session is one call to the receiver's object and one frame, and ends there. A later step can make this about 0.2: the sender's helper opens a second connection to the receiver's object (a "guest connection"), so no call between objects is needed. It is not built; it changes only the cost.
