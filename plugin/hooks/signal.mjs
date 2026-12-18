@@ -234,10 +234,11 @@ async function main() {
         } catch {
           /* the run folder cannot be written: answered below */
         }
-        const r = req ? await request(helper, { ...req, session_id: input.session_id }, 20000, "timeout") : null;
+        // (The tests make the wait short: session-app.ts HOOK_ANSWER_MS.)
+        const r = req ? await request(helper, { ...req, session_id: input.session_id }, (process.env.VITEST && Number(process.env.PEERLINK_TEST_HOOK_WAIT_MS)) || 20000, "timeout") : null;
         scheduledByAgent = Boolean(r && typeof r === "object" && r.handled === false && r.scheduled === true);
         if (r === "timeout") {
-          block("peerlink still works on this\n\n  To see the result in a moment: peerlink status", isCodexHook());
+          block("○ This takes longer than usual\n\n  The result comes here by itself.", isCodexHook());
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {

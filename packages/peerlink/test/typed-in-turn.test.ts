@@ -436,3 +436,73 @@ describe("a private line typed while the agent works never reaches the model (fo
     }
   }, 60_000);
 });
+
+describe("FORM-006: a notice that waits never changes the form of a peerlink answer", () => {
+  it("an accepted invite waits; /peer status still has its own form (the stop form, no line under it); the notice comes alone later", async () => {
+    await hook("UserPromptSubmit", { prompt: "first" });
+    await ali.signal({ event: "Stop" });
+    await ali.signal({ event: "UserNotice", text: "Lina accepted your invite" });
+    const out = await hook("UserPromptSubmit", { prompt: "/peer status" });
+    // (No turn runs: the stop form, as when no notice waits. Not the block form that puts the line back in the box.)
+    expect(out?.continue).toBe(false);
+    expect(out?.decision).toBeUndefined();
+    expect(String(out?.stopReason)).not.toContain("accepted");
+    const next = await hook("UserPromptSubmit", { prompt: "go on" });
+    expect(String(next?.systemMessage).split("\n").filter((l) => l.includes("accepted"))).toEqual(["peerlink: Lina accepted your invite"]);
+    await ali.signal({ event: "Stop" });
+  }, 60_000);
+});
+
+describe("FORM-007: a command slower than the hook waits: the whole result comes, one time", () => {
+  it("invite, mcp start and webhook start: the first answer says it takes longer; the whole result comes at the next prompt, or in /peer status", async () => {
+    const home = await newHome("titslow");
+    homes.push(home);
+    initIdentity(home, relay.url, "Slow");
+    const conv = "conv-slow";
+    const dir = path.join(`${home}-projects`, "slowapp");
+    await fs.mkdir(dir, { recursive: true });
+    // (Each command of this helper takes 1.5 s; the hook waits 0.8 s.)
+    const slow = await startPeer(home, "", { PEERLINK_NAME: "", CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: conv, PEERLINK_TEST_SLOW_MS: "1500", PEERLINK_TEST_HOOK_WAIT_MS: "800" });
+    more.push(slow);
+    const run = async (prompt: string) =>
+      new Promise<Record<string, any> | null>((res) => {
+        const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "", PEERLINK_TEST_HOOK_WAIT_MS: "800" }, stdio: ["pipe", "pipe", "ignore"] });
+        let o = "";
+        child.stdout.on("data", (d) => (o += d));
+        child.stdin.end(JSON.stringify({ session_id: conv, hook_event_name: "UserPromptSubmit", prompt }));
+        child.on("exit", () => res(o.trim() ? JSON.parse(o) : null));
+      });
+    const results: Record<string, string> = {};
+    for (const line of ["invite", "webhook start github", "mcp start"]) {
+      const first = await run(`/peer ${line}`);
+      expect(String(first?.reason ?? first?.stopReason), line).toBe("○ This takes longer than usual\n\n  The result comes here by itself.");
+      await new Promise((r) => setTimeout(r, 2000));
+      // The whole answer, as its own notice at the next prompt that is no peerlink line.
+      const next = await run(`now the next thing ${line}`);
+      const shown = String(next?.systemMessage ?? "");
+      expect(shown, line).toContain(`peerlink: The result of "peerlink ${line}":`);
+      results[line] = shown;
+      // One time.
+      await slow.signal({ event: "Stop" });
+      const again = await run(`and more ${line}`);
+      expect(String(again?.systemMessage ?? ""), line).not.toContain("The result of");
+      await slow.signal({ event: "Stop" });
+    }
+    // Every line of it: the invite link, the webhook's address and secret, the chat app's address.
+    expect(results.invite).toMatch(/https:\/\/peerlink-cli\.com\/i\/#\S+/);
+    expect(results["webhook start github"]!.split("\n").length).toBeGreaterThan(4);
+    expect(results["webhook start github"]).toMatch(/https?:\/\/\S+/);
+    expect(results["webhook start github"]).toMatch(/Secret: +[0-9a-f]{64}/);
+    expect(results["mcp start"]).toMatch(/https:\/\/chat\.peerlink-cli\.com\/m\/\S+/);
+    // /peer status shows it too, until it was shown once.
+    expect(String((await run("/peer invite"))?.reason)).toMatch(/takes longer than usual/);
+    await new Promise((r) => setTimeout(r, 2000));
+    // (Status is not made slow by the test's switch.)
+    const st = await run("/peer status");
+    const status = String(st?.stopReason ?? st?.reason);
+    expect(status).toMatch(/The result of "peerlink invite":/);
+    expect(status).toMatch(/https:\/\/peerlink-cli\.com\/i\/#\S+/);
+    const after = await run("one more prompt");
+    expect(String(after?.systemMessage ?? "")).not.toContain("The result of");
+  }, 120_000);
+});
