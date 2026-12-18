@@ -4176,7 +4176,7 @@ export class PeerApp {
   }
 
   /** Refuse outgoing text that looks like it carries a secret, or the contents of a secret file. Always, for everyone. */
-  protected checkOutgoing(text: string): void {
+  protected checkOutgoing(text: string, chat = false): void {
     const file = findSecretFileContent(text);
     if (file) {
       throw new UserError(
@@ -4187,7 +4187,7 @@ export class PeerApp {
     const hit = Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? findSecretPattern(text) : findSecret(text);
     if (hit) {
       throw new UserError(
-        `Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${/possible/.test(hit.kind) ? " Is it no secret, for example the hash of a file? Put the text in a file. To send it: peerlink send <name> the file <path>" : ""}`,
+        `Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${!/possible/.test(hit.kind) ? "" : chat ? " Is it no secret, for example the hash of a file? Put the text in a file, and send that file with this reply (files)." : " Is it no secret, for example the hash of a file? Tell the user: they can put it in a file and send it themselves: peerlink send <name> the file <path>"}`,
       );
     }
   }
@@ -5441,7 +5441,7 @@ export class PeerApp {
   /** The answer to a chat app: the same rule as for a person. */
   private async replyToChat(code: string, msgId: string, text: string, files: string[] = []): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
-    this.checkOutgoing(text);
+    this.checkOutgoing(text, true);
     const app = await chatApp(code);
     if (!app || !(await chatSharesOf(this.session)).some((x) => x.app === app.id)) throw new UserError(NOT_SHARED_CHAT);
     const held = this.heldReason(code);
