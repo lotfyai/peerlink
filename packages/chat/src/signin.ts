@@ -145,7 +145,7 @@ async function start(req: Request, env: Env): Promise<Response> {
   let pk: string;
   try {
     pk = await env.RELAY.ownerPk(hash);
-    const a = await newApp(pk, { host: who.loopback ? "" : who.host, local: who.loopback });
+    const a = await newApp(pk, { host: who.loopback ? "" : who.host, local: who.loopback }, addr);
     key = a.key;
     app = (await env.RELAY.letIn(hash, { keyHash: a.keyHash, host: who.loopback ? "an app on a computer" : who.host, known: who.known, box: a.box })).app;
   } catch (e) {

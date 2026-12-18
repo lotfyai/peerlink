@@ -148,7 +148,7 @@ describe("connect one time", () => {
       ["ask", 'It can write to "shop", and you are asked first.', 'It can write to "shop", and you are asked first.'],
     ] as const) {
       const id = toB64url(randomBytes(16));
-      relay.addrs.set(chatHash(id), { takes: true, used: false, closed: false, first: lockChatFirst(id, { session: "shop", row }), app: toB64url(randomBytes(16)) });
+      relay.addrs.set(chatHash(id), { takes: true, used: false, closed: false, first: lockChatFirst(id, { session: "shop", row }), app: toB64url(randomBytes(16)), id });
       const app = new ChatApp(urlOf(id), relay);
       const first = await app.begin();
       const html = await first.clone().text();
@@ -158,7 +158,7 @@ describe("connect one time", () => {
     }
     // Words that were locked for another address do not open: the page then promises no session.
     const [x, y] = [toB64url(randomBytes(16)), toB64url(randomBytes(16))];
-    relay.addrs.set(chatHash(x), { takes: true, used: false, closed: false, first: lockChatFirst(y, { session: "payments", row: "me" }), app: "a".repeat(22) });
+    relay.addrs.set(chatHash(x), { takes: true, used: false, closed: false, first: lockChatFirst(y, { session: "payments", row: "me" }), app: "a".repeat(22), id: x });
     const html = await (await new ChatApp(urlOf(x), relay).begin()).text();
     expect([html.includes("payments"), html.includes("It reaches no coding session now")]).toEqual([false, true]);
   });

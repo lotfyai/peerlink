@@ -60,6 +60,46 @@ export function equalName(s: string): string {
 
 /** The hash of an address id or of a link id: all that the relay ever gets of it. */
 export const chatHash = (id: string): string => toHex(sha256(utf8(id)));
+
+/**
+ * The version of what a helper and the relay say about chat apps (mcp_open, mcp_list). 4: the box of a sign-in carries
+ * the chat Worker's proof (chatConnectProof). A helper of an older version hears "update peerlink" and opens nothing.
+ */
+export const CHAT_PROTOCOL = 4;
+
+/** Two values in time that does not depend on where they differ. */
+const sameText = (a: string, b: string): boolean => {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+};
+
+/**
+ * What the chat Worker seals for the owner's computer when a chat app signed in with an address: the app's key, the host
+ * that the sign-in checked, and the PROOF that the chat Worker made it (M5 of the sixth review). The proof is an HMAC with a
+ * key from the plain address id: only the person's computer (it made the address) and the chat Worker (the chat app's
+ * requests come to it with the address) have that id. The relay gets only chatHash(id) and lockChatFirst (other labels), so
+ * it can make no sign-in: not its own key as a chat app, and not a real box for another address.
+ */
+export interface ChatConnected {
+  /** 32 bytes, base64. */
+  key: string;
+  host: string;
+  local: boolean;
+  /** chatConnectProof (hex). */
+  proof: string;
+}
+const connectKey = (addr: string): Uint8Array => sha256(utf8(`peerlink chat connect\n${addr}`));
+const connectText = (b: { key: string; host: string; local: boolean }): string => `v1\n${b.key}\n${b.host}\n${b.local ? 1 : 0}`;
+export const chatConnectProof = (addr: string, b: { key: string; host: string; local: boolean }): string => toHex(hmac(sha256, connectKey(addr), utf8(connectText(b))));
+/** The box of a sign-in, opened: the values when the proof holds for this address, else null. */
+export function checkChatConnected(addr: string, v: unknown): ChatConnected | null {
+  const b = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  if (!CHAT_ADDR_RE.test(addr) || typeof b.key !== "string" || typeof b.host !== "string" || typeof b.proof !== "string" || !/^[0-9a-f]{64}$/.test(b.proof)) return null;
+  const local = b.local === true;
+  return sameText(b.proof, chatConnectProof(addr, { key: b.key, host: b.host, local })) ? { key: b.key, host: b.host, local, proof: b.proof } : null;
+}
 /** The hash of an app's key: all that the relay has of it. */
 export const chatKeyHash = (key: Uint8Array): string => toHex(sha256(key));
 

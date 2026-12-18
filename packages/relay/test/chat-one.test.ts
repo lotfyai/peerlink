@@ -3,7 +3,7 @@
 // (chat-helper.ts). The server keeps no question, no answer and no file: every test here that reads the storage checks it.
 import { runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { chatHash, chatKeyHash, chatNameTag, chatProof, lockChatFirst, lockChatName, lockCheckedFile, lockForPage, randomBytes, sealBox, sealCheckedFile, toB64, toB64url, toHex, ulid, unlockCheckedFile, utf8, type ChatPlain, type Limits } from "@peerlink/protocol";
+import { CHAT_PROTOCOL, chatHash, chatKeyHash, chatNameTag, chatProof, lockChatFirst, lockChatName, lockCheckedFile, lockForPage, randomBytes, sealBox, sealCheckedFile, toB64, toB64url, toHex, ulid, unlockCheckedFile, utf8, type ChatPlain, type Limits } from "@peerlink/protocol";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ChatApp, ISSUER } from "../../chat/test/client.ts";
 import { keys as addresses } from "../src/shards.ts";
@@ -55,8 +55,8 @@ describe("connect one time", () => {
     expect(await rows(omar, "chat_shares")).toEqual([]);
     expect(await list(claude)).toBe("No coding session is shared with this chat app. The user shares one in that coding session: peerlink share");
     expect((await ask(claude, "shop")).content[0].text).toBe('Nothing was sent. No coding session with the name "shop" is shared with this chat app. No coding session is shared with this chat app. The user shares one in that coding session: peerlink share');
-    expect((await shop.op("mcp_list", { v: 3 })).data.apps).toEqual([{ app: claude.id, connected: true, new_until: 0, created: expect.any(Number), last: expect.any(Number), sessions: [] }]);
-    expect((await shop.op("mcp_list", { v: 3 })).data.apps[0].last).toBeGreaterThan(0); // it was used: it called the list
+    expect((await shop.op("mcp_list", { v: CHAT_PROTOCOL })).data.apps).toEqual([{ app: claude.id, connected: true, new_until: 0, created: expect.any(Number), last: expect.any(Number), sessions: [] }]);
+    expect((await shop.op("mcp_list", { v: CHAT_PROTOCOL })).data.apps[0].last).toBeGreaterThan(0); // it was used: it called the list
   });
 
   it("an address works one time, for ever", async () => {
@@ -157,7 +157,7 @@ describe("connect one time", () => {
     const app = new ChatApp(urlOf(addr), door(), "Claude");
     expect((await app.press(await app.begin())).status).toBe(200);
     // (`last` is 0: "never used".)
-    expect((await h.op("mcp_list", { v: 3 })).data.apps).toMatchObject([{ app: a.made.get(addr), connected: true, last: 0, sessions: [] }]);
+    expect((await h.op("mcp_list", { v: CHAT_PROTOCOL })).data.apps).toMatchObject([{ app: a.made.get(addr), connected: true, last: 0, sessions: [] }]);
     // The address is used.
     expect((await page(addr)).title).toBe("This address was used already");
     expect((await h.op("mcp_close", { app: a.made.get(addr) })).data).toEqual({ ok: true, was_open: true });
@@ -171,7 +171,7 @@ describe("connect one time", () => {
     await runInDurableObject(env.MAILBOX.getByName(a.c.code), (i: Mailbox) => limit(i, { mcpApps: 2 }));
     await connectApp(h);
     await connectApp(h, CHATGPT);
-    expect(await h.op("mcp_open", { app: toB64url(randomBytes(16)), hash: chatHash("x".repeat(22)), session: "e-one", v: 3 })).toMatchObject({ ok: false, error: "rate_limited", message: "max 2 chat apps for one account" });
+    expect(await h.op("mcp_open", { app: toB64url(randomBytes(16)), hash: chatHash("x".repeat(22)), session: "e-one", v: CHAT_PROTOCOL })).toMatchObject({ ok: false, error: "rate_limited", message: "max 2 chat apps for one account" });
     await h.close();
   });
 
@@ -182,7 +182,7 @@ describe("connect one time", () => {
     const app = toB64url(randomBytes(16));
     a.made.set(addr, app);
     const first = lockChatFirst(addr, { session: "shop", row: "me" });
-    expect((await h.op("mcp_open", { app, hash: chatHash(addr), session: "e-one", first, v: 3 })).ok).toBe(true);
+    expect((await h.op("mcp_open", { app, hash: chatHash(addr), session: "e-one", first, v: CHAT_PROTOCOL })).ok).toBe(true);
     // The relay has the words locked: the key comes from the plain address, and it has only the hash.
     expect((await rows(a, "chat_apps"))[0]).toMatchObject({ first, opener: "e-one" });
     expect(await dump(a)).not.toContain("shop");
@@ -461,7 +461,7 @@ describe("closed, busy, nobody there", () => {
     await sql(a, "UPDATE chat_shares SET at = at - ?", 31 * 86_400_000);
     await sql(a, "DELETE FROM sessions WHERE name = 'e-shop'");
     const other = await a.open("e-other", "other");
-    await other.op("mcp_list", { v: 3 });
+    await other.op("mcp_list", { v: CHAT_PROTOCOL });
     expect(await rows(a, "chat_shares")).toEqual([]);
     expect(await list(app)).toContain("No coding session is shared");
     // At its next login the helper says its list again: the share is back.
@@ -639,7 +639,7 @@ describe("the end", () => {
     await h.share(app.id);
     // The person disconnected the connector inside the chat app: peerlink does not hear it. 90 days with no call.
     await sql(a, "UPDATE chat_apps SET last = ?, created = ?", Date.now() - 91 * 86_400_000, Date.now() - 200 * 86_400_000);
-    expect((await h.op("mcp_list", { v: 3 })).data.apps).toEqual([]);
+    expect((await h.op("mcp_list", { v: CHAT_PROTOCOL })).data.apps).toEqual([]);
     expect([await rows(a, "chat_apps"), await rows(a, "chat_shares")]).toEqual([[], []]);
     await h.close();
   });
@@ -729,7 +729,7 @@ describe("attacks", () => {
     const a = await Account.make();
     const h = await a.open("e-one");
     await runInDurableObject(env.MAILBOX.getByName(a.c.code), (i: Mailbox) => limit(i, { mcpApps: 0 }));
-    expect(await h.op("mcp_open", { app: toB64url(randomBytes(16)), hash: chatHash("z".repeat(22)), session: "e-one", v: 3 })).toMatchObject({ ok: false, error: "mcp_off", message: "this peerlink server has no chat apps" });
+    expect(await h.op("mcp_open", { app: toB64url(randomBytes(16)), hash: chatHash("z".repeat(22)), session: "e-one", v: CHAT_PROTOCOL })).toMatchObject({ ok: false, error: "mcp_off", message: "this peerlink server has no chat apps" });
     await h.close();
   });
 });
@@ -789,7 +789,7 @@ describe("a person with no chat app", () => {
     const [a, b] = [await Account.make(), await Account.make()];
     const [ha, hb] = [await a.open("e-mine"), await b.open("e-theirs")];
     const addr = await ha.start();
-    const r = await hb.op("mcp_open", { app: toB64url(randomBytes(16)), hash: chatHash(addr), session: hb.id, v: 3 });
+    const r = await hb.op("mcp_open", { app: toB64url(randomBytes(16)), hash: chatHash(addr), session: hb.id, v: CHAT_PROTOCOL });
     expect(r).toMatchObject({ ok: false, error: "conflict" });
     expect(await inDirectory(chatHash(addr))).toBe(a.c.code);
     expect(await tables(b)).toEqual(["chat_apps", "chat_links", "chat_shares"]);

@@ -32,7 +32,7 @@ const sha = (b: Uint8Array): string => createHash("sha256").update(b).digest("he
 const ep = (id: string, name: string, more: Partial<Endpoint> = {}): Endpoint => ({ id, name, dir: `/tmp/${id}`, shares: [], created_at: Number(id.slice(-1)) || 1, ...more });
 const SHOP = "e000000000000000001";
 const PAY = "e000000000000000002";
-async function files(endpoints: Endpoint[], apps: Record<string, object> = { [APP]: { url: `https://chat.test/m/${"x".repeat(22)}`, name: "claude chat", host: "claude.ai", key: toB64(key), at: 1, until: 0, connected: 1 }, [GPT]: { url: "", name: "chatgpt chat", host: "chatgpt.com", key: toB64(other), at: 2, until: 0, connected: 2 } }): Promise<void> {
+async function files(endpoints: Endpoint[], apps: Record<string, object> = { [APP]: { url: `https://chat.test/m/${"x".repeat(22)}`, name: "claude chat", host: "claude.ai", key: toB64(key), at: 1, until: 0, connected: 1, proven: 1 }, [GPT]: { url: "", name: "chatgpt chat", host: "chatgpt.com", key: toB64(other), at: 2, until: 0, connected: 2, proven: 1 } }): Promise<void> {
   await fs.writeFile(path.join(home, "chat.json"), JSON.stringify({ v: 2, apps }));
   await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: Object.fromEntries(endpoints.map((e) => [e.dir, e])) }));
 }
