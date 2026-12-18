@@ -9,6 +9,7 @@
 // antigravity-plugin.ts.) `uninstall` removes every file, the keychain item and the identity at the server.
 import { LAUNCHER_MARKER, processInfo, terminalRootChanged } from "../../../plugin/hooks/lib.mjs";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -619,21 +620,46 @@ export async function removeOldVersions(current: string): Promise<string[]> {
   const names = await fs.readdir(appsDir()).catch(() => [] as string[]);
   if (!names.some((d) => d !== current)) return kept;
   const live = await liveAppDirs();
+  // Setup never waits for the deletion: each old copy is first renamed (one quick step), and a small program of its own
+  // deletes the renamed folders after setup ended. (On the owner's Windows the deletion alone took 213 seconds: the
+  // system's virus scan looks at each file that goes.)
+  const trash: string[] = [];
   for (const d of names) {
     if (d === current) continue;
     const full = path.join(appsDir(), d);
+    // (A folder that an earlier setup renamed and could not delete yet.)
+    if (/^\.trash-/.test(d)) {
+      trash.push(full);
+      continue;
+    }
     const temp = /\.(tmp|old)-(\d+)$/.exec(d);
     if (temp ? pidAlive(Number(temp[2])) : live === null || live.has(full)) {
       kept.push(d);
       continue;
     }
-    // (Windows: a file of it can be open for a moment more. A later setup deletes it then.)
-    await fs.rm(full, { recursive: true, force: true, maxRetries: 3 }).catch((e: unknown) => {
+    const gone = path.join(appsDir(), `.trash-${d}-${process.pid}-${Date.now().toString(36)}`);
+    try {
+      await fs.rename(full, gone);
+      trash.push(gone);
+    } catch (e) {
+      // (Windows: a file of it is open. A later setup deletes it then.)
       if (process.platform !== "win32") throw e;
       kept.push(d);
-    });
+    }
   }
+  if (trash.length) deleteLater(trash);
   return kept;
+}
+
+/** Delete folders in a small program of their own that goes on after setup ended (nothing waits for it). */
+function deleteLater(dirs: string[]): void {
+  const script = `const fs=require("node:fs");for(const d of JSON.parse(process.argv[1])){try{fs.rmSync(d,{recursive:true,force:true,maxRetries:3})}catch{}}`;
+  try {
+    const child = spawn(process.execPath, ["-e", script, JSON.stringify(dirs)], { detached: true, stdio: "ignore", windowsHide: true });
+    child.unref();
+  } catch {
+    /* a later setup tries again: the renamed folders stay until then */
+  }
 }
 
 const onPath = (dir: string): boolean => (process.env.PATH ?? "").split(path.delimiter).some((p) => p && path.resolve(p) === path.resolve(dir));
