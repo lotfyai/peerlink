@@ -239,6 +239,8 @@ export function answers(words) {
   if (!w) return true;
   // ("2: hello": a row of the list that peerlink showed.)
   if (/^(?:(?:message|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
+  // ("message <text>" with no name goes to the one this conversation wrote to last; "reply <text>" answers the newest message.)
+  if (/^(?:message|tell|reply)\s+\S/i.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
   return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|send|get|save|files|tasks|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }

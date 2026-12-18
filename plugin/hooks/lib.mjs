@@ -271,16 +271,17 @@ export function typedCommand(prompt, list = "codex-skills.json") {
 }
 
 /** Forms the fast path may try (the helper checks each one again before it does anything). */
-export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
+export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 /** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
 export const AFTER_PEERLINK = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
- * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
+ * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
+ * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:message|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|task$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /** A typed line that may run with no model: the words for the helper (which checks them again), and whether "peerlink" was typed. */
 export function fastCommand(line) {

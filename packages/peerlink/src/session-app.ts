@@ -1852,7 +1852,10 @@ export class SessionApp extends PeerApp {
     else if (opts.prefixed && /^(?:message|tell)\s+\S/i.test(a) && (await this.lastTarget())) args = a;
     // A row of the list that peerlink showed here, and the commands that show one.
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell|task)$/i.test(a))) args = a;
-    else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" };
+    // "peerlink reply <text>" with no colon: the answer to the newest message. (A name alone is no answer.)
+    else if (opts.prefixed && (m = /^reply\s+(?![^:\n]{0,40}:)(\S[\s\S]*)$/i.exec(a)) && !(await contact(m[1]!.trim())) && (await this.replyTarget("", true))) args = `reply: ${m[1]!}`;
+    else if (longOk && /^reply\b/i.test(a))
+      return { handled: true, say: /^reply\s+[^:\n]{1,40}:/i.test(a) ? "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" : "✗ Nothing to answer\n\n  This session has no message that waits for an answer.\n  To write to someone: peerlink message <name>: <text>" };
     // "invite" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if (opts.prefixed && (/^email$/i.test(a) || PRIVATE_LINE.test(a))) args = a;
     else if (opts.prefixed && /^(?:invite|username(?:\s+\S{1,60}(?:\s+yes)?)?)$/i.test(a)) args = a;
@@ -1874,7 +1877,7 @@ export class SessionApp extends PeerApp {
     else if ((m = /^(?:share with|unshare)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^block\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^unblock\s+(\S{1,40})$/i.exec(a)) && nameMatches((await loadContacts()).filter((c) => c.blocked), m[1]!).exact.length === 1) args = a;
-    else if (/^peerlink (status(?: all)?|help|doctor)$/i.test(a)) args = a.slice("peerlink ".length);
+    else if (/^peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)$/i.test(a)) args = a.slice("peerlink ".length).replace(/^(help)\b.*$/i, "$1");
     // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
     else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
     else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
@@ -1889,7 +1892,7 @@ export class SessionApp extends PeerApp {
     // "get <file>": only a file that someone sent to this session and that waits here.
     else if ((m = /^get\s+(.{1,120})$/i.exec(a)) && (await this.waitingFile(m[1]!.replace(/^the\s+file\s+/i, "")))) args = a;
     // After the word peerlink, every command of the help runs here: nothing is left for the model to guess.
-    if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
+    if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a) && !/^reply\s/i.test(a)) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
     const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|username|unshare)$/i.test(a) && !PRIVATE_LINE.test(a);

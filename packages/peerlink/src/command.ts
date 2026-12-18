@@ -215,6 +215,16 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   // Spaces inside a file name stay as typed.
   const rawOne = rawRest.includes("\n") ? rest1 : rawRest;
   if (first === "send" && (fm = /^(\S.*?)\s+the\s+files?\s+(.+)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[1]}: ${fm[2]}`];
+  // The same with fewer words: "send a.png to sara", "send sara a.png" (a contact, and words that read as file names).
+  // ("send the files a.png, b.md to sara" has its own form, below.)
+  else if (first === "send" && !colon && rawOne && !/^(?:the\s+)?files?\b/i.test(rawOne)) {
+    const fileLike = (w: string) => w.split(/\s*,\s*/).every((x) => /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(x.trim()));
+    const to = /^(\S.*?)\s+to\s+(\S{1,40})$/i.exec(rawOne);
+    const from = /^(\S{1,40})\s+(\S.*)$/.exec(rawOne);
+    if (to && fileLike(to[1]!) && (await isContact(app, to[2]!))) [first, rest1] = ["file", `${to[2]}: ${to[1]}`];
+    else if (from && fileLike(from[2]!) && (await isContact(app, from[1]!))) [first, rest1] = ["file", `${from[1]}: ${from[2]}`];
+  }
+  if (first === "send" && !rawOne) return { say: "Send which file, and to whom?\n\n  To send one: peerlink send <name> the file <path>" };
   else if (first === "send" && (fm = /^the\s+files?\s+(.+)\s+to\s+(\S.*?)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[2]}: ${fm[1]}`];
   else if (first === "stop" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `off ${fm[1]}`];
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
@@ -330,6 +340,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
       if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
       if (last && !s?.candidates.length && (await nobody(rest1))) return toLast();
+      // Typed, a text with no name, and this conversation wrote to nobody yet: the list of who can get it.
+      if (typed && first !== "send" && !s?.candidates.length && (await nobody(rest1))) return whoList(app, "message");
       return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
     }
     const [, who, text] = m as unknown as [string, string, string];
@@ -398,7 +410,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return app.replyByName(m[1]!, m[2]!.trim(), typed);
   }
   if (first === "status" && (words.length === 1 || /^all$/i.test(rest1))) return statusReport(app, words.length > 1);
-  if (first === "sessions" && words.length === 1) return sessionsReport(app);
+  // ("sessions sara": the same list; it is short, and it names each person.)
+  if (first === "sessions") return sessionsReport(app);
+  if (first === "ask" && words.length === 1) return { say: "Ask whom for access?\n\n  To ask a contact for one of their sessions: peerlink ask <name>" };
   if (first === "doctor" && words.length === 1) {
     const r = (await app.doctorTool()) as { agent: string; relay: string; problems: string[]; test_event: string };
     const none = r.problems.length === 1 && r.problems[0] === "none found";
