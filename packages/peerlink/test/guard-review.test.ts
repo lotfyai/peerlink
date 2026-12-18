@@ -86,7 +86,7 @@ describe("writes in a guarded turn stay in the project", () => {
     // (This test can run inside a temporary folder, so "another place" is one that never is.)
     vi.stubEnv("CLAUDE_PROJECT_DIR", "/srv/pl/shop");
     for (const p of ["/srv/pl/other/package.json", "../other/package.json", "/srv/pl/shop-2/a.ts", "/srv/notes.txt"]) {
-      expect(write(ask, p, "/srv/pl/shop")?.permissionDecisionReason, p).toMatch(/their next prompt allows it[\s\S]*outside this project/);
+      expect(write(ask, p, "/srv/pl/shop")?.permissionDecisionReason, p).toMatch(/their prompt after it allows it[\s\S]*outside this project/);
     }
     expect(write(ask, "/srv/pl/shop/a.ts", "/srv/pl/shop/src")).toBeNull();
     vi.stubEnv("CLAUDE_PROJECT_DIR", proj);

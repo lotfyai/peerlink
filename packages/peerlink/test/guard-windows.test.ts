@@ -49,7 +49,7 @@ describe("PowerShell and cmd in a guarded turn", () => {
     const why = (command: string) => decide("PowerShell", { command }, "Ahmed", process.cwd(), {})?.permissionDecisionReason ?? "allowed";
     expect(why("gc ~\\.s`sh\\id_rsa")).toContain("secret files are blocked");
     expect(why("Add-Content $PROFILE 'calc'")).toContain("shell startup files");
-    for (const c of ["iex $x", "npm test", "Get-ChildItem"]) expect(why(c), c).toContain("their next prompt allows it");
+    for (const c of ["iex $x", "npm test", "Get-ChildItem"]) expect(why(c), c).toContain("their prompt after it allows it");
   });
 
   it("a path as Git Bash writes it is the same path", () => {

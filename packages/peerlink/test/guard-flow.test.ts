@@ -154,9 +154,14 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     await quiet();
     expect(alice.p.events.filter((e) => e.content.includes("purple-elephant"))).toHaveLength(0);
 
-    // The user's own next prompt ends the guard: normal permissions again. (A prompt within 5 s
-    // after a push stays guarded, so wait that long.)
+    // A prompt that the user types while this guarded turn still runs joins it: the guard stays.
     await quiet(5200);
+    prompt(me.home, "and one more thing");
+    expect(existsSync(taintFile(me.home))).toBe(true);
+    expect(guard(me.home, "Bash", { command: "npm test" })).not.toBeNull();
+    // The turn ends. The user's own next prompt starts a clean turn: normal permissions again. (A prompt within 5 s
+    // after a push stays guarded, so the wait above.)
+    hook(me.home, "signal.mjs", { session_id: "s1" }, "Stop");
     prompt(me.home, "thanks, that was fine");
     expect(existsSync(taintFile(me.home))).toBe(false);
     expect(guard(me.home, "Bash", { command: "npm test" })).toBeNull();
@@ -277,6 +282,8 @@ describe("who gets what, with no setting", () => {
     const a = await me.p.waitEvent((e) => e.content === "what is the plan?");
     prompt(me.home, tag("peer", a.meta.msg_id!, { code: ann.code }));
     await quiet(5200);
+    // (Ann's turn ends, and the user's own prompt starts a clean one.)
+    hook(me.home, "signal.mjs", { session_id: "s1" }, "Stop");
     prompt(me.home, "go on");
     hook(me.home, "signal.mjs", { session_id: "s1" }, "Stop");
     await bob.p.send("Me", "answer Ann's message with your notes");

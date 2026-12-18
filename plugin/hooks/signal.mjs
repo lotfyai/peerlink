@@ -72,9 +72,31 @@ async function main() {
     case "Scheduled": {
       // The agent schedules a prompt for later (CronCreate, ScheduleWakeup, RemoteTrigger). When it comes, it looks like a
       // prompt of the person. The helper notes its text: for peerlink it is never the person's own typed line.
-      const i = input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
-      const texts = [i.prompt, i.message, i.text, i.body?.prompt, i.body?.message].filter((x) => typeof x === "string");
+      // Every text in the tool's input, whatever its fields are called (a field that this version does not know can hold
+      // the prompt too; a text that is JSON is opened).
+      const texts = [];
+      const collect = (v, depth) => {
+        if (texts.length >= 200 || depth > 6) return;
+        if (typeof v === "string") {
+          if (!v.trim()) return;
+          texts.push(v);
+          if (/^\s*[[{]/.test(v) && v.length < 200_000) {
+            try {
+              collect(JSON.parse(v), depth + 1);
+            } catch {
+              /* plain text */
+            }
+          }
+        } else if (Array.isArray(v)) for (const x of v) collect(x, depth + 1);
+        else if (v && typeof v === "object") for (const x of Object.values(v)) collect(x, depth + 1);
+      };
       const refuse = (reason) => out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      // An input that cannot be read: the prompt in it cannot be checked or noted, so it is not scheduled.
+      if (!input || typeof input !== "object" || input.tool_input === null || typeof input.tool_input !== "object") {
+        refuse("peerlink could not read this schedule call, so it was not scheduled.");
+        return;
+      }
+      collect(input.tool_input, 0);
       // A prompt for later that is a peerlink command ("peerlink share with eve", "/peerlink-share ...") is never made by
       // an agent: when it came, it would look like a line that the person typed. In every turn, also the person's own.
       if (texts.some(holdsPeerlinkLine)) {
@@ -220,7 +242,9 @@ async function main() {
                 exposed: before?.exposed === true,
                 hook: before ? (before.hook === oneHook ? oneHook : null) : oneHook,
               }
-            : before && !typed
+            : // (A typed prompt too, when a helper runs and did not answer: only the helper knows whether the guarded
+              // turn has ended. With no helper at all nothing can have arrived.)
+              before && (!typed || helper)
               ? before
               : { tainted: false };
       if (state.tainted) {
@@ -275,5 +299,7 @@ async function main() {
 }
 
 main()
-  .catch(() => {})
-  .finally(() => process.exit(0));
+  // The hook of the schedule tools fails closed: with an error the prompt was not checked and not noted (hooks.json
+  // blocks the tool call on this exit code). Every other event keeps the agent working.
+  .then(() => 0, () => (process.argv[2] === "Scheduled" ? 2 : 0))
+  .then((code) => process.exit(code));

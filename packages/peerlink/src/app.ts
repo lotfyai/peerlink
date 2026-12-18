@@ -1,6 +1,7 @@
 // The local helper. One instance per Claude Code session (Claude Code spawns
 // the MCP server per session), so it knows exactly which session it serves.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { TEST_BUILD } from "./test-build.ts";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -528,9 +529,20 @@ export async function inClosingLine<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-declare const __PEERLINK_TEST_BUILD__: boolean | undefined;
-/** True in the build that the tests make, and in source that a test runner runs; false in every build that is published (tsup.config.ts). */
-const TEST_BUILD: boolean = typeof __PEERLINK_TEST_BUILD__ === "undefined" ? true : __PEERLINK_TEST_BUILD__;
+/**
+ * A line that only reads (status, sessions, help), typed by the person while a turn runs that another person's text is
+ * in. Its answer goes to the person alone (the hook's own output), so it shows what the person may see. Only this call
+ * is in that context, as with inClosingLine: a tool call of the agent at the same moment is not.
+ */
+const personRead = new AsyncLocalStorage<{ live: boolean }>();
+export async function inPersonRead<T>(fn: () => Promise<T>): Promise<T> {
+  const mark = { live: true };
+  try {
+    return await personRead.run(mark, fn);
+  } finally {
+    mark.live = false;
+  }
+}
 
 export const cleanTurn = (): TurnState => ({ tainted: false, from: "", exposed: false, asked: new Set(), hook: null, sources: [], access: null, by: null });
 
@@ -576,6 +588,8 @@ export interface Out {
    * owner's yes, and no list names them. `text`: the sender's own text; `after`: the lines that follow it after the yes.
    */
   ask?: AskFiles;
+  /** The message came in as a reply in a thread that this session started, not by a share (mayReachThisSession). */
+  byThread?: boolean;
 }
 
 export interface AskFiles {
@@ -1150,6 +1164,7 @@ export class PeerApp {
       await this.onNotShared(env, c, plain);
       return null;
     }
+    const byThread = this.countedReply === env.id;
     // A reply to one of our messages: that message's timeline says "replied".
     if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
       await updateState((s) => {
@@ -1175,6 +1190,7 @@ export class PeerApp {
     if (typeof plain.result_for === "string" && ULID_RE.test(plain.result_for)) await this.noteTaskResult(c, plain.result_for, env.id, waits ? "" : body);
     return {
       ...(waits && held.length ? { ask: { text: plain.text, files: held, long: held.length === 1 && held[0]!.long_text === true } } : {}),
+      ...(byThread ? { byThread } : {}),
       content: task === "off" ? `${tasksOffLine(c)}\n${body}` : body,
       meta: cleanMeta({
         kind: "peer",
@@ -2637,8 +2653,9 @@ export class PeerApp {
    * contact. PEERLINK_TEST_OPEN_ACCESS=1: with the row "Always allow"; =ask: with "Ask first" (openRow).
    */
   protected get openAccess(): boolean {
-    // Only inside the test runner: a user's environment (or a project's .envrc) must never open every session.
-    return Boolean(process.env.VITEST) && (process.env.PEERLINK_TEST_OPEN_ACCESS === "1" || process.env.PEERLINK_TEST_OPEN_ACCESS === "ask");
+    // Only in the tests' own build, inside the test runner (test-build.ts): a user's environment (or a project's .envrc)
+    // must never open every session.
+    return TEST_BUILD && (process.env.PEERLINK_TEST_OPEN_ACCESS === "1" || process.env.PEERLINK_TEST_OPEN_ACCESS === "ask");
   }
   /**
    * The row of every contact in those tests. "Always allow" only in the build that the tests make (TEST_BUILD): in a
@@ -3864,6 +3881,7 @@ export class PeerApp {
 
   /** This turn handles a message from somebody else: what I have (contacts, other sessions) is not for this turn. */
   get outsideTurn(): boolean {
+    if (personRead.getStore()?.live) return false;
     return this.turn.tainted && (!this.turn.sources.length || this.turn.sources.some((s) => !(s.kind === "peer" && s.code === this.identity.code)));
   }
 
