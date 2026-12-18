@@ -51,6 +51,8 @@ const GROUPS = (session: string | null): Group[] => [
       ["username", "your name, chosen one time"],
       ["email", "check a mail address for your username"],
       ["doctor", "find and fix a problem"],
+      ["service", "work for closed sessions; service stop: off"],
+      ["stop work", "end the work that runs here with no window"],
     ],
   },
 ];

@@ -64,6 +64,7 @@ In the terminal:
                                put text with ? or * in quotes
   peerlink status              your contacts and your last messages
   peerlink doctor              check everything; each problem comes with its fix
+  peerlink service             the background work for closed sessions (service stop: turn it off; stop work: end a run)
   peerlink backup [file] / peerlink restore <file>   save or restore your keys
   peerlink uninstall           remove peerlink from this computer (--agent codex: only from that agent)
   peerlink whoami              your peerlink address and safety fingerprint
@@ -373,6 +374,21 @@ async function main(): Promise<void> {
     }
     case "uninstall":
       return runUninstall(rest);
+    case "wake-wait": {
+      // The launcher, before it starts a window of an agent: a run that works in this folder ends first (wake-helper.ts).
+      const { waitForRunHere } = await import("./wake-helper.ts");
+      if (!(await waitForRunHere(rest[0] ?? "", process.cwd()))) process.exitCode = 130;
+      return;
+    }
+    case "service": {
+      // The background work for closed sessions. Turning it on gives reach again: that needs a person.
+      if (/^(?:start|on)$/i.test(rest[0] ?? "") && needsPerson(typed)) return;
+      const { wakeWords } = await import("./wake-helper.ts");
+      const said = await wakeWords(typed, null);
+      if (said === null) throw new Error(`there is no command "${typed}". Try: peerlink service, peerlink service stop, peerlink service start`);
+      process.stdout.write(`${clearLines(said)}\n`);
+      return;
+    }
     case "opencode": {
       // (macOS and Linux: the peerlink command itself starts it.)
       if (process.platform !== "win32") break;

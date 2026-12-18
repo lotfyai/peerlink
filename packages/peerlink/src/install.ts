@@ -786,8 +786,11 @@ export function launcherScript(app: string): string {
   const ocConfig = q(JSON.stringify(opencodeRunConfig(app)));
   const opencode = `if [ -n "\${OPENCODE_CONFIG_CONTENT:-}" ]; then OPENCODE_CONFIG_CONTENT=$(${node} "$APP/agent-config.mjs" opencode ${ocConfig}) || exit 1; else OPENCODE_CONFIG_CONTENT=${ocConfig}; fi; export OPENCODE_CONFIG_CONTENT; exec ${q(whichBin(opencodeBin()))} --standalone "$@"`;
   // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode, for now, here.
+  // "The run ends first": while peerlink works in this folder with no window (wake.ts), a window does not start. OpenCode
+  // would do the run's unfinished prompt a second time. (The run itself comes through this script too: it does not wait.)
+  const runFirst = `if [ -z "\${PEERLINK_WAKE_RUN:-}" ]; then ${node} "$APP/dist/cli.js" wake-wait opencode || exit $?; fi`;
   const start = {
-    opencode: `tty_or_stop "$@"; ${opencode}`,
+    opencode: `tty_or_stop "$@"; ${runFirst}; ${opencode}`,
   };
   return `#!/bin/sh
 # ${LAUNCHER_MARKER}
@@ -824,6 +827,11 @@ exec ${node} "$APP/dist/cli.js" "$@"
 export async function startOnWindows(args: string[], app = packageRoot()): Promise<number | string> {
   const script = args.some((a) => /^(?:-p|--print|exec|e|run)$/.test(a));
   if (!script && !(process.stdin.isTTY && process.stdout.isTTY)) return "peerlink starts a coding session, so it needs a terminal. Terminal commands: peerlink help";
+  // "The run ends first" (see launcherScript).
+  if (!process.env.PEERLINK_WAKE_RUN) {
+    const { waitForRunHere } = await import("./wake-helper.ts");
+    if (!(await waitForRunHere("opencode", process.cwd()))) return 130;
+  }
   const env = { ...process.env };
   const own = JSON.stringify(opencodeRunConfig(app));
   env.OPENCODE_CONFIG_CONTENT = env.OPENCODE_CONFIG_CONTENT ? (await run(process.execPath, [path.join(app, "agent-config.mjs"), "opencode", own])).stdout.trim() : own;

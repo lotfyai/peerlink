@@ -30,7 +30,8 @@ import { mailCodeOf } from "@peerlink/protocol";
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
 import { UserError, agentNamed, agentWord, nameMatches, noAgentSession } from "./app.ts";
-import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
+import { allEndpoints, endpointById, folderGone, isEndpointId } from "./endpoints.ts";
+import { statusRows, wakeWords } from "./wake-helper.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
@@ -398,6 +399,12 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return app.replyByName(m[1]!, m[2]!.trim(), typed);
   }
   if (first === "status" && (words.length === 1 || /^all$/i.test(rest1))) return statusReport(app, words.length > 1);
+  // The background work for closed sessions (wake-helper.ts). Turning it on gives reach: only the person does that.
+  if (first === "service" || (first === "stop" && /^work$/i.test(rest1))) {
+    if (/^(?:start|on)$/i.test(rest1)) app.assertUserTurn("service start");
+    const said = await wakeWords(`${first} ${rest1}`, isEndpointId(app.session) ? app.session : null);
+    if (said !== null) return { say: said };
+  }
   if (first === "sessions" && words.length === 1) return sessionsReport(app);
   if (first === "doctor" && words.length === 1) {
     const r = (await app.doctorTool()) as { agent: string; relay: string; problems: string[]; test_event: string };
@@ -785,6 +792,8 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   const good = last.filter((o) => !stuck.includes(o) && (all || Date.now() - o.sent_at < 3_600_000));
   for (const { first: o, n } of grouped(good, (x) => `${whereOf(x)}|${stateOf(x)}`).slice(0, all ? 20 : 1)) rows.push(["Last message", `${o.task ? "task to " : ""}${whereOf(o)}, ${ago(o.sent_at)}${times(n)}: ${stateOf(o)}`]);
   for (const f of (st.files_sent ?? []).slice(-3).reverse()) if (all || f.state === "uploaded") rows.push(["Files", `${f.name} to ${f.to_name}: ${f.state === "uploaded" ? "not downloaded yet" : `${f.state}${f.note ? `, ${f.note}` : ""}`}`]);
+  // The background service of closed sessions: its state with its memory, and each run while a window was closed.
+  rows.push(...(await statusRows(all).catch(() => [])));
   if (all) {
     rows.push(["Blocked", blocked.map((c) => c.name)], ["You are", st.username ?? null], ["Ended invites", invites.length > open ? String(invites.length - open) : null]);
     // Started in a subfolder or a worktree: another session than the project's own one.

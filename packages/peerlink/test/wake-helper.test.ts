@@ -6,8 +6,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endpointById, openConversation, updateEndpoint, type Endpoint } from "../src/endpoints.ts";
 import { SERVICE_LABEL, serviceHost, type ServiceHost } from "../src/service-install.ts";
-import { CMD, INSTALLED_LINE, sessionById, adopt, begin, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
-import { addRunLine, isHeld, loadWake, writeMark } from "../src/wake-store.ts";
+import { CMD, INSTALLED_LINE, sessionById, adopt, begin, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, waitForRunHere, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
+import { addRunLine, clearMark, isHeld, loadWake, writeMark } from "../src/wake-store.ts";
 
 let dir: string;
 let host: ServiceHost;
@@ -205,7 +205,7 @@ describe("wake: two writers, and the words", () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
     await handOver(e, { conv: "c1" });
     const since = new Date(2026, 11, 18, 14, 2).getTime();
-    await writeMark({ run: "r1", service: process.pid, agent: null, endpoint: e.id, conv: "c1", for: "Sara", since });
+    await writeMark({ run: "r1", service: process.pid, agent_pid: null, endpoint: e.id, conv: "c1", for: "Sara", since });
     const b = await begin(e.id, "c1");
     expect(b).toEqual({ run: null, busy: { for: "Sara", since }, adopted: [] });
     expect(busyLine(b.busy!)).toBe("peerlink works in this conversation for Sara right now, since 14:02. It ends by itself; to end it now: peerlink stop work");
@@ -213,6 +213,29 @@ describe("wake: two writers, and the words", () => {
     // The helper of that run itself is told that it is the run's.
     process.env.PEERLINK_WAKE_RUN = "r1";
     expect(await begin(e.id, "c1")).toEqual({ run: "r1", busy: null, adopted: [] });
+  });
+
+  it("the run ends first: a window of that agent in that folder waits until the run ended; another folder or agent does not wait", async () => {
+    const e = await session("oc", "ses_1", ["pl-sara"], ["pl-sara"], process.pid, "opencode");
+    const mark = { run: "r1", service: process.pid, agent_pid: null, endpoint: e.id, conv: "ses_1", dir: e.dir, agent: "opencode" as const, for: "Sara", since: new Date(2026, 11, 18, 14, 2).getTime() };
+    await writeMark(mark);
+    const said: string[] = [];
+    expect(await waitForRunHere("opencode", dir, { say: (l) => said.push(l) })).toBe(true);
+    expect(await waitForRunHere("codex", e.dir, { say: (l) => said.push(l) })).toBe(true);
+    expect(said).toEqual([]);
+    let ended = 0;
+    const t0 = Date.now();
+    setTimeout(() => {
+      ended = Date.now();
+      clearMark("ses_1");
+    }, 400);
+    expect(await waitForRunHere("opencode", e.dir, { tickMs: 20, say: (l) => said.push(l) })).toBe(true);
+    // It came back only after the run's mark was gone.
+    expect(ended).toBeGreaterThan(t0);
+    expect(Date.now()).toBeGreaterThanOrEqual(ended);
+    expect(said[0]).toBe("peerlink works in this folder for Sara right now, since 14:02, in a session whose window was closed.");
+    expect(said[1]).toContain("To end it now, type in another terminal: peerlink stop work");
+    expect(said.at(-1)).toBe("peerlink finished that work.");
   });
 
   it("history: one line for each run in the status, the newest first, and nothing when there was none", async () => {

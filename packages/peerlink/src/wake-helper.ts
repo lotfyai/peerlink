@@ -14,6 +14,8 @@
 //   5. It ends by: unshare, block, remove, "ask first" (the record loses the grant, and the session gets a new second
 //      address, so a former strong sender cannot open it any more), a new conversation in that folder, or
 //      `peerlink service stop`.
+import { realpathSync } from "node:fs";
+import path from "node:path";
 import type { Envelope } from "@peerlink/protocol";
 import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { pidAlive } from "./fsutil.ts";
@@ -383,16 +385,67 @@ export async function serviceStart(host: ServiceHost = serviceHost()): Promise<s
   return up ? answer(done("Background work: on"), { notes: ["A closed session with a strong row can open again."], next: step("turn it off", CMD.stop) }) : answer(failed("Background work is installed, and it did not answer"), { next: step("see it", CMD.service) });
 }
 
-/** `peerlink stop work`: end the run in this conversation (or the only run of the computer). */
-export async function stopWork(conv: string | null): Promise<string> {
+/** `peerlink stop work`: end the run in this session (from a terminal: the run that works now). */
+export async function stopWork(session: string | null): Promise<string> {
   const now = runsNow();
   if (!now.length) return answer("No work runs in the background now.");
-  const mine = conv ? now.find((m) => m.conv === conv) : null;
-  if (!mine && now.length > 1 && conv) return answer(failed("No background work runs in this conversation"), { notes: now.map((m) => `Another one works for ${m.for}, since ${clock(m.since)}.`), next: step("end all of them", CMD.stop) });
-  const r = await askService({ event: "StopWork", ...(mine ? { conv: mine.conv } : { all: true }) }, 4000);
+  const mine = session ? now.find((m) => m.endpoint === session) : null;
+  if (!mine && now.length > 1) return answer(failed(session ? "No background work runs in this session" : "More than one works now"), { notes: now.map((m) => `One works for ${m.for}, since ${clock(m.since)}.`), next: step(session ? "end all of them" : "end one, type in its window: peerlink stop work. To end all", CMD.stop) });
+  const r = await askService({ event: "StopWork", ...(mine ? { endpoint: mine.endpoint } : { all: true }) }, 4000);
   if (r?.stopped !== true) return answer(failed("The work did not stop"), { next: step("turn the background work off", CMD.stop) });
   return answer(done(`Stopped the work for ${String(r.for || "them")}`), { notes: [`${String(r.for || "They")} will read that you stopped it.`, "What the agent changed before that stays as it is."] });
 }
+
+/** `peerlink service [stop|start]` and `peerlink stop work` as typed words. null: not one of them. */
+export async function wakeWords(words: string, session: string | null): Promise<string | null> {
+  const w = words.trim().toLowerCase().replace(/\s+/g, " ");
+  if (w === "service" || w === "service status") return serviceReport();
+  if (w === "service stop" || w === "service off") return serviceStop();
+  if (w === "service start" || w === "service on") return serviceStart();
+  if (w === "stop work") return stopWork(session);
+  return null;
+}
+
+/**
+ * "The run ends first": a window of this agent is about to start in this folder. While a run with no window works there,
+ * the window waits, and the person reads why and how to end the run. true: no run (any more). false: the person gave up
+ * (Ctrl+C). Used by peerlink's own launcher for OpenCode, where a second program on one conversation does the run's
+ * unfinished prompt again.
+ */
+export async function waitForRunHere(agent: string, cwd: string, o: { tickMs?: number; say?: (line: string) => void } = {}): Promise<boolean> {
+  const here = (): RunMark | undefined => runsNow().find((m) => m.agent === agent && m.dir !== undefined && sameFolder(m.dir, cwd));
+  let m = here();
+  if (!m) return true;
+  const say = o.say ?? ((l: string) => void process.stderr.write(`${l}\n`));
+  say(`peerlink works in this folder for ${m.for} right now, since ${clock(m.since)}, in a session whose window was closed.`);
+  say(`  It ends by itself, and your window opens then. To end it now, type in another terminal: ${CMD.stopWork}`);
+  say("  To give up: Ctrl+C");
+  let gaveUp = false;
+  const stop = (): void => void (gaveUp = true);
+  process.once("SIGINT", stop);
+  try {
+    while (m && !gaveUp) {
+      await new Promise((r) => setTimeout(r, o.tickMs ?? 500));
+      m = here();
+    }
+  } finally {
+    process.removeListener("SIGINT", stop);
+  }
+  if (!gaveUp) say("peerlink finished that work.");
+  return !gaveUp;
+}
+
+const sameFolder = (a: string, b: string): boolean => {
+  const norm = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const [x, y] = [norm(a), norm(b)];
+  return process.platform === "win32" || process.platform === "darwin" ? x.toLowerCase() === y.toLowerCase() : x === y;
+};
 
 /** The agents that cannot be woken, for the documents and for a status line. */
 export const NO_WAKE = Object.entries(CAN_WAKE)

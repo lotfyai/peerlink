@@ -379,10 +379,12 @@ export class WakeService {
       this.endRun(h, "not_started");
       return;
     }
-    void writeMark({ run: run.id, service: process.pid, agent: null, endpoint: rec.endpoint, conv: rec.conv, for: batch[0]!.who, since: now }).catch(() => {});
+    const mark = { run: run.id, service: process.pid, endpoint: rec.endpoint, conv: rec.conv, dir: rec.dir, agent: rec.agent, for: batch[0]!.who, since: now };
+    void writeMark({ ...mark, agent_pid: null }).catch(() => {});
     // The helper of the run finds its run by this variable, or (Codex's own background program) by asking with its session.
     const { PEERLINK_LAUNCHER: _l, ...own } = rec.env ?? {};
-    const env = { ...process.env, ...own, PEERLINK_WAKE_RUN: run.id };
+    // (PEERLINK_WAKE_CONV: the helper knows its conversation from its first moment, also in an agent that says it late.)
+    const env = { ...process.env, ...own, PEERLINK_WAKE_RUN: run.id, PEERLINK_WAKE_CONV: rec.conv };
     run.handle = this.d.startRun(cmd, {
       cwd: rec.dir,
       env,
@@ -398,7 +400,7 @@ export class WakeService {
         this.endRun(h, noTurn ? "not_started" : run.signs.steps.length || run.signs.unnamed ? "needs_yes" : "done");
       },
     });
-    if (run.handle.pid) void writeMark({ run: run.id, service: process.pid, agent: run.handle.pid, endpoint: rec.endpoint, conv: rec.conv, for: batch[0]!.who, since: now }).catch(() => {});
+    if (run.handle.pid && !run.ended) void writeMark({ ...mark, agent_pid: run.handle.pid }).catch(() => {});
   }
 
   /** Every few seconds: is a run over its limits? */

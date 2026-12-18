@@ -54,6 +54,7 @@ import {
   type InstallRecord,
   type LaunchAgent,
 } from "./install.ts";
+import { removeService } from "./service-install.ts";
 import { programVersion, runProgram as run, whyNoVersion } from "./program.ts";
 import { interactive, step, type Step } from "./ui.ts";
 import { anywhereChecks, installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
@@ -824,6 +825,8 @@ export async function uninstall(opts: { localOnly?: boolean; /** The server also
         ],
       };
   }
+  // The background service for closed sessions (service-install.ts): stopped, and nothing of it starts at the next login.
+  await removeService().catch(() => ({ removed: false }));
   // 3. The coding agents.
   const s = step("Removing peerlink from your coding agents…");
   const removedFrom = await removeFromAgents(rec, lines, notes).finally(() => s.clear());

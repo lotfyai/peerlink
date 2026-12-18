@@ -174,9 +174,12 @@ export interface RunMark {
   /** The run's id (random), the service's process and the agent's process. */
   run: string;
   service: number;
-  agent: number | null;
+  agent_pid: number | null;
   endpoint: string;
   conv: string;
+  /** The folder that the run works in, and its agent (a window that starts there waits for the run's end). */
+  dir?: string;
+  agent?: WakeAgent;
   /** The person that the run works for (their name on this computer), and since when. */
   for: string;
   since: number;
