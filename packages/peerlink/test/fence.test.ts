@@ -288,6 +288,24 @@ describe("the fence (S1 of the attacker audit)", () => {
     // What only reads needs no person.
     expect(await cli(["status"], { PEERLINK_TEST_TERMINAL: "made" })).not.toMatch(/Nothing was done/);
   }, 60_000);
+
+  it("a turn of \"It's me\" (the owner's own turn: programs run) holds the fence too, here and in every other session", async () => {
+    await stop(shop);
+    await new Promise((r) => setTimeout(r, AFTER + 300));
+    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?/);
+    expect(await types(shop, "yes")).toMatch(/^✓ Sara is you in this session/);
+    shop.events.length = 0;
+    await sends(saraApp, `message omar: build it ${Date.now()}`);
+    const f = await shop.waitEvent((x) => x.meta.access === "allowed" && x.meta.row === "me");
+    expect(await starts(shop, f)).toMatchObject({ tainted: true, access: "me" });
+    // A program of that turn writes a typed line to the helpers' sockets: refused here and in "api".
+    expect(String((await run(shop, "share eve always")).say)).toBe(NOT_DONE("share eve always"));
+    expect(String((await run(api, "share eve always")).say)).toBe(NOT_DONE("share eve always", ' in "shop"'));
+    expect(String((await tool(shop, "status all")).data.say)).not.toMatch(/Eve always|Eve is you/);
+    await stop(shop);
+    await new Promise((r) => setTimeout(r, AFTER + 300));
+    await types(shop, "share with sara always allow");
+  }, 120_000);
 });
 
 describe("whose terminal it is (agent-shell.ts terminalHolder)", () => {
