@@ -1154,7 +1154,7 @@ describe("monitor mode (Claude Code's default, and Codex): the line of each row"
     expect(mon.lines.at(-1)).toContain("new message from Eve");
     const named = monitorTags(`<task-notification><summary>${MONITOR_SUMMARY}</summary><event>${one}</event></task-notification>`);
     // (The session is idle when the line's prompt comes: peerlink's module says so at prompt.submit, so a new turn starts.)
-    await sara.signal({ event: "PromptIdle" });
+    await sara.signal({ event: "PromptIdle", at: Date.now() });
     const both = (await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Ali", sources: [{ kind: "unknown" }], msg_ids: named.map((t: { msg_id?: string }) => t.msg_id).filter(Boolean) })) as Record<string, any>;
     expect(both).toMatchObject({ tainted: true });
     expect(both.access ?? null).toBeNull();

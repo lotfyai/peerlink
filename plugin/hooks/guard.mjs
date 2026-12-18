@@ -560,10 +560,54 @@ export function isOutbound(cmd) {
  * such tools: it uses cat, sed -n, rg). Only plain words and quoted texts; parts joined with |, && or ; are
  * checked one by one. No variables, globs outside quotes, redirects, or unknown options.
  */
-export function isSafeCommand(cmd, cwd = process.cwd()) {
+export function isSafeCommand(cmd, cwd = process.cwd(), opts = {}) {
   if (typeof cmd !== "string" || cmd.length > 600) return false;
   const parts = shellParts(cmd.trim());
-  return parts !== null && parts.every((p) => safeWords(p.words, p.piped, cwd));
+  return parts !== null && parts.every((p) => safeWords(p.words, p.piped, cwd, opts));
+}
+
+/**
+ * Does git open a real repository from this folder, one whose config no turn could write? (MF1 of the fifth review: a
+ * command runs with no question only when no file that the turn could write decides what program it runs.) Found as git
+ * finds it, from the real folder up: a `.git` folder is the repository (writes into it are refused in such a turn); a
+ * `.git` file counts only when its gitdir lies inside a real .git folder (a worktree, a submodule); a folder with the form
+ * of a bare repository (HEAD beside objects and refs, or beside config) is refused, because git takes it before it looks
+ * further up and its config can run any program; no repository up to the root: refused.
+ */
+export function gitRepoProven(cwd) {
+  let dir = realPath(".", cwd);
+  const kind = (p) => {
+    try {
+      const s = lstatSync(p);
+      return s.isDirectory() ? "dir" : s.isFile() ? "file" : "other";
+    } catch {
+      return null;
+    }
+  };
+  for (let i = 0; i < 200; i++) {
+    const dotgit = path.join(dir, ".git");
+    const k = kind(dotgit);
+    if (k === "dir") return true;
+    if (k === "file") {
+      let target = null;
+      try {
+        const m = /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(readFileSync(dotgit, "utf8"));
+        if (m) target = realPath(path.resolve(dir, m[1]), "/");
+      } catch {
+        target = null;
+      }
+      if (!target) return false;
+      const parts = target.split(/[\\/]+/);
+      const at = parts.lastIndexOf(".git");
+      return at > 0 && kind(parts.slice(0, at + 1).join(path.sep) || path.sep) === "dir";
+    }
+    if (k !== null) return false; // a link or something else named .git
+    if (kind(path.join(dir, "HEAD")) !== null && ((kind(path.join(dir, "objects")) === "dir" && kind(path.join(dir, "refs")) === "dir") || kind(path.join(dir, "config")) !== null)) return false;
+    const up = path.dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+  return false;
 }
 
 /** The commands of a simple line as words, or null when it has anything that the shell would act on. */
@@ -603,7 +647,7 @@ const SEARCH = {
   grep: { alone: /^(--color=never|-[rnilcwFEHIhos]+)$/, value: /^(-e|-m|-A|-B|-C)$/, joined: /^(--include=|--exclude=|--exclude-dir=|-[ABCm]\d)/ },
 };
 
-function safeWords(w, piped, cwd) {
+function safeWords(w, piped, cwd, opts = {}) {
   const name = w[0];
   const rest = w.slice(1);
   if (name === "pwd") return w.length === 1;
@@ -671,6 +715,8 @@ function safeWords(w, piped, cwd) {
     return true;
   }
   if (name === "git") {
+    // Only where the guard knows the real folder of the command, and git opens a real repository there (gitRepoProven).
+    if (opts.git === false || !gitRepoProven(cwd)) return false;
     // It names files of the whole repository, and the home folder can be one (dotfiles).
     if (!inProject(repoOf(cwd) ?? cwd, cwd)) return false;
     const r = rest.join(" ");
@@ -909,7 +955,9 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (danger === "always") return always;
     // Codex on Windows runs PowerShell under this name: there only words and paths, no sign that PowerShell reads.
     const simple = !(WINDOWS && isCodexHook()) || (/^[\w\s./\\:@=,-]+$/.test(i.command) && !danger);
-    if (tool === "Bash" && simple && isSafeCommand(i.command, cwd)) return null;
+    // (The command's own folder when the tool names one: Codex's workdir, Antigravity's Cwd.)
+    const at = typeof i.workdir === "string" && i.workdir ? path.resolve(cwd, i.workdir) : cwd;
+    if (tool === "Bash" && simple && isSafeCommand(i.command, at)) return null;
     return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal files of this project.${where}`);
   }
   // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, and every tool not listed above.
@@ -1314,7 +1362,7 @@ async function main() {
     const turn = { exposed: taint.exposed === true, allowed, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
-    if (!told) await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "ToolSeen", ...(typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) }, 300)));
+    if (!told) await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "ToolSeen", ...(typeof input.turn_id === "string" && input.turn_id && typeof input.agent_id !== "string" ? { turn_id: input.turn_id.slice(0, 200) } : {}) }, 300)));
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
       taint = { ...taint, exposed: true };
       writeTaint(taint);

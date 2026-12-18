@@ -174,7 +174,8 @@ export function guardDecision(
       // No other coding agent (or peerlink) started from this turn.
       if (res.some((r) => startsAgent(r)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they must ask for it in their own turn.`);
-      return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd)) ? null : deny(needsUser.message + noProjectText(cwd));
+      // (No git there: the guard does not know the folder that OpenCode runs a command in, so it cannot prove what git opens. MF1.)
+      return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd, { git: false })) ? null : deny(needsUser.message + noProjectText(cwd));
     default: {
       if (PLAIN.has(action)) return null;
       if (action.startsWith("peerlink_")) {
@@ -362,8 +363,12 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       const from = m.meta.from_name ?? m.meta.hook_name ?? "peerlink";
       const hook = kind === "hook" ? (m.meta.hook_name ?? null) : null;
       const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };
-      // Before the text goes in: a running turn can read it at once.
-      if (kind === "peer" || kind === "hook") guardTurn(sid, from, hook, src, accessOfMeta(m.meta));
+      // Before the text goes in: a running turn can read it at once. And the session counts as busy from now on (the turn
+      // that this text starts is not "idle" before OpenCode's own start event: MF3 of the fifth review).
+      if (kind === "peer" || kind === "hook") {
+        guardTurn(sid, from, hook, src, accessOfMeta(m.meta));
+        busy.add(sid);
+      }
       const r = await ctx.session.synthetic({
         sessionID: sid,
         text: m.text,
@@ -522,8 +527,24 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     }
   })();
 
+  /** A session that a subagent runs in (OpenCode's child session, with a parentID): its prompts are never the person's (MF2). */
+  const childOf = new Map<string, boolean>();
+  const isChild = async (sid: string): Promise<boolean> => {
+    const known = childOf.get(sid);
+    if (known !== undefined) return known;
+    try {
+      const r = await ctx.session.list({ directory: dir, limit: 200, order: "desc" });
+      const x = r.data.find((s) => s.id === sid) as { parentID?: unknown } | undefined;
+      const child = typeof x?.parentID === "string" && x.parentID !== "";
+      childOf.set(sid, child);
+      return child;
+    } catch {
+      return true; // (not known: not the person's)
+    }
+  };
   // A prompt the user typed: a new turn without a peer message clears the guard.
-  const promptHook = await ctx.session.hook("prompt", (e) => {
+  const promptHook = await ctx.session.hook("prompt", async (e) => {
+    if (await isChild(e.sessionID)) return void send({ event: "UserPromptSubmit", subagent: true });
     known.add(e.sessionID);
     typed.add(e.sessionID);
     lastSession = e.sessionID;

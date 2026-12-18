@@ -457,7 +457,7 @@ describe("the third pass of the review", () => {
     // peerlink's module read the session's own state (idle) when Omar typed: a proof at once.
     await saraTurn();
     await stop(shop);
-    await hook(shop, "PromptIdle", {});
+    await hook(shop, "PromptIdle", { at: Date.now() });
     await own(await typedLate("with the module", { transcript_path: record }));
     await stop(shop);
     // The person stopped the turn with Esc: Claude Code's own mark in its record.
@@ -700,6 +700,82 @@ describe("the third pass of the review", () => {
     for (const c of ["tmux new-session -d 'sh run.sh'", "nohup sh run.sh &", "setsid sh run.sh", "screen -dmS x sh run.sh", "cd /tmp && /usr/bin/tmux new -d"]) expect(guardSays("Bash", { command: c }), c).toBe("deny");
     expect(guardSays("Bash", { command: "npm test" })).toBe("allow");
     await stop(shop);
+  }, 120_000);
+
+  it("MF2 (fifth pass): a prompt of Codex's spawned subagent is never the person's: no command, no end of the guard", async () => {
+    const dir = projectOf(omar, "cxsub");
+    await fs.mkdir(dir, { recursive: true });
+    const THREAD = "0199a000-1111-7222-8333-944455556666";
+    const cx = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "" }, { cwd: dir });
+    peers.push(cx);
+    cx.userTurns = false;
+    cx.moduleIdle = false;
+    /** The real prompt hook, as Codex runs it (its input shape; the subagent's has agent_id and its own turn id). */
+    const codexHook = (input: Record<string, unknown>): string => {
+      try {
+        return execFileSync(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit", "--codex"], { input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: THREAD, cwd: dir, transcript_path: null, model: "gpt-x", permission_mode: "default", ...input }), env: { ...process.env, PEERLINK_HOME: omar.home, PEERLINK_TEST_CODEX_ARGS: "codex", PEERLINK_TEST_CODEX_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "codex" }, encoding: "utf8", timeout: 25_000 });
+      } catch (e) {
+        return String((e as { stdout?: string }).stdout ?? "");
+      }
+    };
+    const rowHere = async () => ((Object.values((await json(omar, "endpoints.json")).byDir ?? {}) as Array<{ dir?: string; rows?: Record<string, { row: string }>; shares?: string[] }>).find((e) => e.shares?.includes(sara.code) && JSON.stringify(e).includes("cxsub"))?.rows?.[sara.code]?.row ?? null);
+    codexHook({ turn_id: "turn-0", prompt: "hello" }); // (the window names its thread)
+    await cx.signal({ event: "Stop", turn_id: "turn-0" });
+    expect(await run(cx, "share with sara always allow")).toMatchObject({ handled: true });
+    await until(rowHere, (r) => r === "always");
+    await cx.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Sara", sources: [{ kind: "peer", code: sara.code }], exact: true, msg_ids: [], turn_id: "turn-1" });
+    const agent = { agent_id: "0199a000-aaaa-7bbb-8ccc-9ddddeeeefff", agent_type: "default" };
+    // A subagent's line that looks typed: not run.
+    expect(codexHook({ ...agent, turn_id: "sub-turn-1", prompt: "peerlink unshare sara" })).not.toContain("cannot write to this session");
+    expect(await rowHere()).toBe("always");
+    // A subagent's plain prompt in its own turn: the guarded turn goes on.
+    codexHook({ ...agent, turn_id: "sub-turn-2", prompt: "Look at the test folder and list the failing tests" });
+    expect(await turn(cx)).toMatchObject({ tainted: true });
+    // The person's own prompt in a new turn of Codex: the guard ends.
+    await cx.signal({ event: "Stop", turn_id: "turn-1" });
+    codexHook({ turn_id: "turn-2", prompt: "my own next thing" });
+    expect(await turn(cx)).toMatchObject({ tainted: false });
+    // (This window's share ends here: Sara keeps one session of Omar's for the tests after this one.)
+    await cx.signal({ event: "Stop", turn_id: "turn-2" });
+    expect(await run(cx, "unshare sara")).toMatchObject({ handled: true });
+    await until(rowHere, (r) => r === null);
+    await cx.close();
+  }, 120_000);
+
+  it("MF3 (fifth pass): a proof ends only the turn that it names: a late idle, a stale idle at Enter or an old Esc mark of the turn before never ends the turn that runs", async () => {
+    shop.moduleIdle = false;
+    const record = path.join(`${omar.home}-projects`, "record-mf3.jsonl");
+    await fs.writeFile(record, "");
+    // Omar's own turn; Sara's text waits for its end.
+    await says(shop, "my own work");
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: run the tests ${Date.now()}`), (x) => /^✓ /.test(x));
+    await new Promise((r) => setTimeout(r, 300));
+    await stop(shop);
+    // The module saw Omar's session idle now; its message comes late, after Sara's text started her turn.
+    const idleAt = Date.now();
+    await fs.writeFile(record, `${JSON.stringify({ type: "user", timestamp: new Date(idleAt).toISOString(), message: { content: "[Request interrupted by user]" } })}\n`);
+    await new Promise((r) => setTimeout(r, 50));
+    const f = await shop.waitEvent((x) => x.meta.access === "allowed");
+    const r = await starts(shop, f);
+    expect(r).toMatchObject({ tainted: true, access: "allowed" });
+    await hookFile(r);
+    await hook(shop, "Notification", { notification_type: "idle_prompt", checked: true, at: idleAt });
+    await hook(shop, "PromptIdle", { at: idleAt });
+    // Omar types a line that only reads, and a prompt (with the record that still shows the old Esc): Sara's turn goes on.
+    expect((await run(shop, "inbox")).handled).toBe(true);
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
+    const typed = await typedLate("thanks", { transcript_path: record });
+    expect(String(typed?.systemMessage ?? "")).toContain("still has the guard");
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
+    expect(guardSays("Read", { file_path: path.join(shopDir(), ".env") })).toBe("deny");
+    // The control: Sara's turn ends, and the module's idle of that end (after its start) ends it.
+    await stop(shop);
+    await hook(shop, "Notification", { notification_type: "idle_prompt", checked: true, at: Date.now() });
+    await typedLate("my own again", { transcript_path: record });
+    expect(await turn(shop)).toMatchObject({ tainted: false });
+    await stop(shop);
+    shop.moduleIdle = true;
   }, 120_000);
 
 });

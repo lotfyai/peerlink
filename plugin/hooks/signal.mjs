@@ -72,8 +72,12 @@ async function main() {
   // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
   // others get the same facts about the turn, so a message through any of them is guarded.
   let [helper = null, ...others] = findHelpers(input.session_id);
+  // A subagent's hook: Codex runs the prompt hook of a spawned agent with the root session's id, the agent's own turn id
+  // and agent_id; Claude Code names agent_id for subagents and teammates. Its prompt is never the person's, and its turn
+  // id and its Stop are not the turn's (MF2 of the fifth review).
+  const subagent = typeof input.agent_id === "string" && input.agent_id !== "" && event !== "SubagentStart" && event !== "SubagentStop";
   // (Codex names the turn of each hook: a new id is a new turn. session-app.ts endProven.)
-  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}), ...(typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) };
+  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}), ...(!subagent && typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
     case "Scheduled": {
@@ -157,6 +161,11 @@ async function main() {
       return;
     }
     case "UserPromptSubmit": {
+      // A subagent's prompt: no command, no yes, no end of the guard; for the helper it is work of the turn that runs.
+      if (subagent) {
+        if (helper) await request(helper, { ...base, subagent: true }, 1500);
+        return;
+      }
       // A run with no window (wake.ts): Claude Code runs this hook some milliseconds after it started peerlink's helper, before
       // that helper is ready. The hook of the run's one fixed prompt waits for the run's own helper (at most 12 seconds).
       if (!helper && process.env.PEERLINK_WAKE_RUN && typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT) [helper = null, ...others] = await waitForHelpers(input.session_id, 12000);
@@ -326,6 +335,8 @@ async function main() {
           exposed: state.exposed === true,
           hook: typeof state.hook === "string" ? state.hook : null,
           ...(["wait", "allowed", "yes"].includes(state.access) ? { access: state.access } : {}),
+          // (The helper's number of this turn, for other programs that read the guard file.)
+          ...(typeof state.turn === "number" ? { turn: state.turn } : {}),
         });
       }
       else clearTaint();
@@ -340,6 +351,11 @@ async function main() {
       return;
     }
     case "Stop": {
+      // A subagent's Stop is not the end of the turn: work of the turn that runs.
+      if (subagent) {
+        if (helper) await request(helper, { ...base, event: "ToolSeen" }, 500);
+        return;
+      }
       // Async hook: it may run after the next turn has started, so it does not touch
       // the taint flag. UserPromptSubmit sets or clears it at the start of every turn.
       // With its last answer: peerlink sees whether the agent showed an open question to the person.
@@ -359,11 +375,12 @@ async function main() {
       return;
     case "Notification":
       // (checked: peerlink's module in Claude Code read the session's own state, idle.)
-      await signal(helper, { ...base, notification_type: input.notification_type, ...(input.checked === true ? { checked: true } : {}) });
+      await signal(helper, { ...base, notification_type: input.notification_type, ...(input.checked === true ? { checked: true } : {}), ...(typeof input.at === "number" ? { at: input.at } : {}) });
       return;
     case "PromptIdle":
       // peerlink's module in Claude Code: the session's own state was idle when the person typed (session-app.ts endProven).
-      if (helper) await request(helper, base, 1500);
+      // (at: when the module saw the session idle; the helper counts it only for a turn that started before it. MF3.)
+      if (helper) await request(helper, { ...base, ...(typeof input.at === "number" ? { at: input.at } : {}) }, 1500);
       return;
     case "SessionEnd":
       clearTaint();

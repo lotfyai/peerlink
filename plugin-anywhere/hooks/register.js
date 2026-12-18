@@ -220,12 +220,14 @@ async function answer($, words) {
 async function stopped($) {
   await $.clock.sleep(500);
   const info = await $.session.info();
+  const at = Date.now();
   if (info.state && info.state.status !== "idle") return;
   if (home === null) await load($);
   if (!home) return;
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
-  // (checked: the session's own state said idle. Only that, never a guess, ends the guard of a turn: session-app.ts endProven.)
-  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt", ...(info.state ? { checked: true } : {}) });
+  // (checked: the session's own state said idle, at that moment. Only that, never a guess, ends the guard of a turn, and
+  // only of a turn that started before it: session-app.ts endProven, MF3.)
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt", ...(info.state ? { checked: true, at } : {}) });
   await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "Notification"], { env, stdin: input, timeoutMs: 5000 });
 }
 
@@ -235,20 +237,21 @@ async function stopped($) {
  * (session-app.ts endProven). A prompt that is queued while a turn runs sends nothing, and the guard stays.
  */
 async function idleNow($, info) {
+  const at = Date.now();
   if (!info?.state || info.state.status !== "idle") return;
   if (home === null) await load($);
   if (!home) return;
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
-  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "PromptIdle" });
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "PromptIdle", at });
   await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "PromptIdle"], { env, stdin: input, timeoutMs: 1500 });
 }
 
 /** The session's own state became idle (session.state): the helper hears it as a checked idle notification. */
-async function idleState($) {
+async function idleState($, at) {
   if (home === null) await load($);
   if (!home) return;
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
-  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt", checked: true });
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt", checked: true, at });
   await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "Notification"], { env, stdin: input, timeoutMs: 5000 });
 }
 
@@ -564,7 +567,7 @@ export const register = (on) => {
   // when a Stop hook keeps the agent working; "waiting" while a question or a permission waits on the person). For
   // peerlink's guard that is the proof that the turn ended (session-app.ts endProven), at the moment it ended.
   on("session.state", async ($, e, next) => {
-    if (e?.status === "idle") void idleState($).catch(() => {});
+    if (e?.status === "idle") void idleState($, Date.now()).catch(() => {});
     return next(e);
   });
 

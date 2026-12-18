@@ -183,7 +183,7 @@ describe("guard on tainted turns", () => {
     // Every command asks, except a short list that reads no file contents and reaches no network.
     const tests = await hook(bob.home, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "npm test" }, cwd: "/w" });
     expect(JSON.parse(tests.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
-    const status = await hook(bob.home, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "git status" }, cwd: "/w" });
+    const status = await hook(bob.home, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "pwd" }, cwd: "/w" });
     expect(status.stdout).toBe("");
     // A user turn that starts within 5 s after a peer push still counts as tainted...
     await alice.p.send("Bob", "a push right before the user's prompt");
