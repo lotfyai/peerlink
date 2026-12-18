@@ -2722,6 +2722,12 @@ export class SessionApp extends PeerApp {
         this.setStatus("busy");
         break;
       case "UserPromptSubmit": {
+        // A subagent's prompt (Codex's spawned agent, OpenCode's child session): never the person's line, never a new turn
+        // and never the proof of an end: work of the turn that runs (MF2 of the fifth review).
+        if (s.subagent === true) {
+          this.toolSignal();
+          return this.turnInfo();
+        }
         // A prompt that an agent scheduled is not typed by the person: it gives no words for a share, and no yes.
         if (s.user_typed && this.isScheduled(s)) s = { ...s, user_typed: false, said: undefined };
         // The person's own typed line that takes access away, in a turn that a text from outside started (an agent

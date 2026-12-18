@@ -521,8 +521,24 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     }
   })();
 
+  /** A session that a subagent runs in (OpenCode's child session, with a parentID): its prompts are never the person's (MF2). */
+  const childOf = new Map<string, boolean>();
+  const isChild = async (sid: string): Promise<boolean> => {
+    const known = childOf.get(sid);
+    if (known !== undefined) return known;
+    try {
+      const r = await ctx.session.list({ directory: dir, limit: 200, order: "desc" });
+      const x = r.data.find((s) => s.id === sid) as { parentID?: unknown } | undefined;
+      const child = typeof x?.parentID === "string" && x.parentID !== "";
+      childOf.set(sid, child);
+      return child;
+    } catch {
+      return true; // (not known: not the person's)
+    }
+  };
   // A prompt the user typed: a new turn without a peer message clears the guard.
-  const promptHook = await ctx.session.hook("prompt", (e) => {
+  const promptHook = await ctx.session.hook("prompt", async (e) => {
+    if (await isChild(e.sessionID)) return void send({ event: "UserPromptSubmit", subagent: true });
     known.add(e.sessionID);
     typed.add(e.sessionID);
     lastSession = e.sessionID;

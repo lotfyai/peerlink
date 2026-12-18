@@ -79,6 +79,8 @@ export interface HookSignal {
   interrupted?: boolean;
   /** Notification from peerlink's module in Claude Code: it read the session's own state (idle). */
   checked?: boolean;
+  /** UserPromptSubmit of a subagent (Codex's spawned agent, OpenCode's child session): never the person's (MF2). */
+  subagent?: boolean;
   /** A typed prompt: the guard file that the hook found (a helper that started again adopts it). */
   guard?: { tainted?: unknown; from?: unknown };
   /** msg_ids is exact (possibly empty): do not fall back to "every pushed message". */

@@ -67,8 +67,12 @@ async function main() {
   // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
   // others get the same facts about the turn, so a message through any of them is guarded.
   const [helper = null, ...others] = findHelpers(input.session_id);
+  // A subagent's hook: Codex runs the prompt hook of a spawned agent with the root session's id, the agent's own turn id
+  // and agent_id; Claude Code names agent_id for subagents and teammates. Its prompt is never the person's, and its turn
+  // id and its Stop are not the turn's (MF2 of the fifth review).
+  const subagent = typeof input.agent_id === "string" && input.agent_id !== "" && event !== "SubagentStart" && event !== "SubagentStop";
   // (Codex names the turn of each hook: a new id is a new turn. session-app.ts endProven.)
-  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}), ...(typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) };
+  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}), ...(!subagent && typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
     case "Scheduled": {
@@ -141,6 +145,11 @@ async function main() {
       return;
     }
     case "UserPromptSubmit": {
+      // A subagent's prompt: no command, no yes, no end of the guard; for the helper it is work of the turn that runs.
+      if (subagent) {
+        if (helper) await request(helper, { ...base, subagent: true }, 1500);
+        return;
+      }
       // Fast path (Claude Code): an exact peerlink command that the user typed runs in the helper, with
       // no model turn; its answer is shown to the user and the prompt goes no further. The helper
       // checks the form first and answers handled:false when it is not exact (then the model handles it).
@@ -274,6 +283,11 @@ async function main() {
       return;
     }
     case "Stop": {
+      // A subagent's Stop is not the end of the turn: work of the turn that runs.
+      if (subagent) {
+        if (helper) await request(helper, { ...base, event: "ToolSeen" }, 500);
+        return;
+      }
       // Async hook: it may run after the next turn has started, so it does not touch
       // the taint flag. UserPromptSubmit sets or clears it at the start of every turn.
       // With its last answer: peerlink sees whether the agent showed an open question to the person.

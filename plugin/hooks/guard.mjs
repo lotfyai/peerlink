@@ -1220,7 +1220,7 @@ async function main() {
     const turn = { exposed: taint.exposed === true, allowed, task, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
-    if (!told) await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "ToolSeen", ...(typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) }, 300)));
+    if (!told) await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "ToolSeen", ...(typeof input.turn_id === "string" && input.turn_id && typeof input.agent_id !== "string" ? { turn_id: input.turn_id.slice(0, 200) } : {}) }, 300)));
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
       taint = { ...taint, exposed: true };
       writeTaint(taint);
