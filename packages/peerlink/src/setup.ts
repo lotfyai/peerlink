@@ -50,10 +50,7 @@ import {
   opencodeBin,
   opencodeCommandPath,
   opencodeGlobalPlugin,
-  otherCommandFirst,
   ownProgram,
-  otherCommandFix,
-  packageRoot,
   readRecord,
   removeLauncher,
   removeable,
@@ -74,7 +71,9 @@ import { anywhereChecks, installAnywhere, openClaudeSessions, openSessionsNote, 
 import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 
-export const VERSION = "0.3.0-rc.20";
+import { SETUP_LINE, VERSION, compareVersions, olderRelease, setupLine } from "./version.ts";
+import { peerlinkPrograms, programAt, programsProblem } from "./one-peerlink.ts";
+export { VERSION, compareVersions, olderRelease };
 const PKG_NAME = "peerlink-cli";
 /**
  * The oldest Claude Code that was tried with everything: typed commands, a message that wakes an idle session (plugin
@@ -107,26 +106,6 @@ export interface Check {
   ok: boolean;
   /** One sentence with the exact fix (when not ok). */
   fix?: string;
-}
-
-export function compareVersions(a: string, b: string): number {
-  const pa = a.split(".").map((x) => Number.parseInt(x, 10) || 0);
-  const pb = b.split(".").map((x) => Number.parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d) return d;
-  }
-  return 0;
-}
-
-/** Is release `a` older than `b`? A test version (0.3.0-rc.1) is older than its release (0.3.0). */
-export function olderRelease(a: string, b: string): boolean {
-  const [va = "", ta] = a.split(/-(.*)/);
-  const [vb = "", tb] = b.split(/-(.*)/);
-  const d = compareVersions(va, vb);
-  if (d) return d < 0;
-  if (ta === undefined || tb === undefined) return ta !== undefined && tb === undefined;
-  return ta.localeCompare(tb, "en", { numeric: true }) < 0;
 }
 
 export const claudeVersion = () => programVersion(claudeBin());
@@ -289,7 +268,7 @@ const UPDATE: Record<SetupAgent, string> = { "claude-code": "claude update", ope
 /** Versions that are known already (an agent's --version can take seconds). */
 type Versions = Partial<Record<SetupAgent, string | null>>;
 
-const AGAIN = `npx -y ${PKG_NAME} setup`;
+const AGAIN = SETUP_LINE;
 
 /** The agent's command (also when it has another name or path). */
 const agentCommand = (a: SetupAgent): string => ({ "claude-code": claudeBin, opencode: opencodeBin, codex: codexBin, antigravity: agyBin })[a]();
@@ -416,7 +395,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     identity.file.display_name = opts.name;
     await saveIdentity(identity, { keysToo: false });
   }
-  if (!identity.relay) throw new SetupError("No peerlink server is set.", `Run: npx -y ${PKG_NAME} setup --relay https://<server>`);
+  if (!identity.relay) throw new SetupError("No peerlink server is set.", `Run: ${AGAIN} --relay https://<server>`);
   // 3. Sign-up (proof of work, about a second).
   const host = new URL(identity.relay).host;
   const contacts = await loadContacts();
@@ -444,8 +423,8 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
           throw new SetupError(
             `The peerlink server (${host}) cannot be reached.`,
             custom
-              ? `This address comes from ${opts.relay ? "--relay" : "PEERLINK_RELAY"}: check it, or run setup without it: npx -y peerlink-cli setup`
-              : "Check the internet connection, then run: npx -y peerlink-cli setup",
+              ? `This address comes from ${opts.relay ? "--relay" : "PEERLINK_RELAY"}: check it, or run setup without it: ${AGAIN}`
+              : `Check the internet connection, then run: ${AGAIN}`,
           );
         }
         const perDay = /max (\d+) new codes per network per day/i.exec(m);
@@ -454,8 +433,8 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
             `The peerlink server (${host}) refused the sign-up: ${perDay[1]} people already signed up from this network today, the most for one day.`,
             "Run setup again tomorrow, or from another network (for example a phone hotspot).",
           );
-        if (/proof of work|pow/i.test(m)) throw new SetupError(`The peerlink server (${host}) refused the sign-up check.`, "Run setup again: npx -y peerlink-cli setup");
-        throw new SetupError(`The peerlink server (${host}) refused the sign-up: ${m}`, "Wait a minute, then run setup again: npx -y peerlink-cli setup");
+        if (/proof of work|pow/i.test(m)) throw new SetupError(`The peerlink server (${host}) refused the sign-up check.`, `Run setup again: ${AGAIN}`);
+        throw new SetupError(`The peerlink server (${host}) refused the sign-up: ${m}`, `Wait a minute, then run setup again: ${AGAIN}`);
       }
       await updateState((s) => {
         s.relays[identity.relay!] = { registered_at: Date.now() };
@@ -516,9 +495,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   const anywhere = await anywhereRun;
   // 6. The `peerlink` command (every agent starts with it). A bare `peerlink` starts the first agent of
   // every setup so far, so a later `setup --agent opencode` does not change what `peerlink` starts.
-  if (before?.version && olderRelease(VERSION, before.version)) warnings.push(`This computer had peerlink ${before.version}. Setup installed the older ${VERSION}. For the newest version, run: npx -y ${PKG_NAME}@${before.version.includes("-") ? "next" : "latest"} setup`);
-  // "peerlink setup" from the installed copy repairs, but it cannot bring a newer version.
-  else if (path.resolve(packageRoot()) === path.resolve(app)) notes.push(`This repaired peerlink ${VERSION}. To update it, run: npx -y ${PKG_NAME}@${VERSION.includes("-") ? "next" : "latest"} setup`);
+  if (before?.version && olderRelease(VERSION, before.version)) warnings.push(`This computer had peerlink ${before.version}. Setup installed the older ${VERSION}. For the newest version, run: ${setupLine(before.version)}`);
   const startAgent = firstAgent([...(before?.agents ?? []), ...agents]);
   let both = false;
   const launcher = await withStep(
@@ -537,6 +514,13 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
         if (!short.file) await updateRecord({ peer: null });
         if (short.other) notes.push(PEER_TAKEN);
         both = short.file !== null;
+        // The command of an earlier setup in another folder (the choice of folder changed): it would start an old
+        // version. Only peerlink's own launcher of this peerlink folder goes.
+        for (const old of [before?.launcher, before?.peer]) {
+          if (!old || [written, peerFile(written)].some((f) => path.resolve(f) === path.resolve(old))) continue;
+          const home = await launcherHome(old);
+          if (home === null || home === path.resolve(peerlinkHome())) await removeLauncher(old);
+        }
         return written;
       } catch (e) {
         if (e instanceof InstallError) throw new SetupError(e.message, e.fix);
@@ -546,19 +530,23 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     },
     (f) => `${both ? "The peer and peerlink commands are ready" : "The peerlink command is ready"}${launcherOnPath(f) ? "." : `: ${both ? path.dirname(f) : f}`}`,
   );
-  const found = await shellFinds(launcher);
+  // What a terminal starts for the word peerlink now: this launcher, or a global npm install of the same version (it
+  // ran this setup, for example), is right. Another version first is one warning with the one command.
+  const programs = await peerlinkPrograms();
+  const ref = { version: VERSION, kind: "launcher" as const, file: launcher, root: app };
+  const front = programs[0];
+  const firstIsRight = front !== undefined && (path.resolve(front.file) === path.resolve(launcher) || (front.kind !== "other" && front.version === VERSION));
+  const found = (await shellFinds(launcher)) || firstIsRight;
   // Windows: new terminals find the command after this; the one that is open now gets a line that works at once.
   const now = `npx -y ${PKG_NAME}@${VERSION}`;
-  if (!found && process.platform === "win32") {
+  if (!launcherOnPath(launcher) && process.platform === "win32") {
     const dir = path.dirname(launcher);
-    const added = !launcherOnPath(launcher) && (await addToUserPath(dir));
+    const added = await addToUserPath(dir);
     if (added) await updateRecord({ path_entry: dir });
-    notes.push(`This terminal does not find the peerlink command yet. Here, type ${now} in its place, for example: ${now} accept <link>${added ? " In a new terminal, peerlink works." : ""}`);
+    if (!found) notes.push(`This terminal does not find the peerlink command yet. Here, type ${now} in its place, for example: ${now} accept <link>${added ? " In a new terminal, peerlink works." : ""}`);
   } else if (!found) notes.push(`Your terminal does not find the peerlink command. Type its full path there (${launcher}), or add ${path.dirname(launcher)} to your PATH. In your coding sessions, "peerlink" works as it is.`);
-  if (found) {
-    const first = otherCommandFirst(launcher);
-    if (first) warnings.push(otherCommandFix(first));
-  }
+  const problem = programsProblem(programs.slice(0, 1), ref);
+  if (problem) warnings.push(problem);
   // The Tab key in the terminal: quiet, and never a reason for setup to fail.
   const tab = await installCompletions(both).catch(() => null);
   // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
@@ -590,7 +578,7 @@ async function connectOpenCode(before: InstallRecord | null, app: string): Promi
   if (legacy) {
     const r = await runQuiet(opencodeBin(), ["plugin", "remove", PKG_NAME], 120000);
     if (!r.ok && (await opencodeGlobalPlugin()))
-      throw new SetupError("OpenCode still loads the old peerlink plugin in every session, so setup stopped.", `Run: opencode plugin remove ${PKG_NAME}. Then run setup again: npx -y peerlink-cli setup`);
+      throw new SetupError("OpenCode still loads the old peerlink plugin in every session, so setup stopped.", `Run: opencode plugin remove ${PKG_NAME}. Then run setup again: ${AGAIN}`);
   }
   for (const file of new Set([before?.opencode_command, opencodeCommandPath()].filter((f): f is string => Boolean(f)))) {
     const text = await fs.readFile(file, "utf8").catch(() => null);
@@ -615,7 +603,7 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
   for (const a of agents) {
     const v = await AGENT_VERSION[a]();
     const min = AGENT_MIN[a];
-    if (!v) checks.push({ name: `${AGENT_NAMES[a]} installed`, ok: false, fix: `${AGENT_NAMES[a]} is not installed. Install it, then run: npx -y ${PKG_NAME} setup` });
+    if (!v) checks.push({ name: `${AGENT_NAMES[a]} installed`, ok: false, fix: `${AGENT_NAMES[a]} is not installed. Install it, then run: ${AGAIN}` });
     else checks.push({ name: `${AGENT_NAMES[a]} ${v}`, ok: compareVersions(v, min) >= 0, fix: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer). Update it, then run peerlink again.` });
   }
   let listed = "";
@@ -629,7 +617,7 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
   const app = rec?.app ?? appDir(VERSION);
   const cli = existsSync(path.join(app, "dist", "cli.js"));
   const whole = cli && ["signal.mjs", "guard.mjs", "hooks.json"].every((f) => existsSync(path.join(app, "claude-plugin", "hooks", f)));
-  checks.push({ name: "peerlink installed", ok: whole, fix: cli ? `Some of peerlink's files are missing in ${app}. Run: npx -y ${PKG_NAME} setup` : `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
+  checks.push({ name: "peerlink installed", ok: whole, fix: cli ? `Some of peerlink's files are missing in ${app}. Run: ${AGAIN}` : `peerlink is not installed on this computer. Run: ${AGAIN}` });
   if (agents.includes("antigravity")) checks.push({ name: "The peerlink plugin in Antigravity CLI", ok: await agyPluginInstalled(), fix: `Antigravity CLI has no peerlink plugin. Run: ${AGAIN}` });
   if (agents.includes("opencode")) {
     const server = await fs.readFile(path.join(opencodePluginDir(), "server.js"), "utf8").catch(() => "");
@@ -639,13 +627,18 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
   if (agents.length) {
     const launcher = rec?.launcher ?? (await launcherFile());
     const exists = existsSync(launcher);
+    // Every program named peerlink on PATH against the launcher: another version (first or later), or another program first.
+    const programs = await peerlinkPrograms();
+    const mine = exists ? await programAt(launcher) : null;
+    const version = mine?.version ?? rec?.version ?? VERSION;
+    const sameFirst = programs[0] !== undefined && programs[0].kind !== "other" && programs[0].version === version;
     checks.push({
       name: "The peerlink command",
-      ok: exists && launcherOnPath(launcher),
-      fix: exists ? `Your terminal does not find ${path.dirname(launcher)}. Start peerlink with the full path: ${launcher}` : `The peerlink command is missing. Run: npx -y ${PKG_NAME} setup`,
+      ok: exists && (launcherOnPath(launcher) || sameFirst),
+      fix: exists ? `Your terminal does not find ${path.dirname(launcher)}. Start peerlink with the full path: ${launcher}` : `The peerlink command is missing. Run: ${AGAIN}`,
     });
-    const other = exists && launcherOnPath(launcher) ? otherCommandFirst(launcher) : null;
-    if (other) checks.push({ name: "Only one peerlink command", ok: false, fix: otherCommandFix(other) });
+    const problem = exists ? programsProblem(programs, { version, kind: "launcher", file: launcher, root: mine?.root ?? null }) : null;
+    if (problem) checks.push({ name: "One version of peerlink", ok: false, fix: problem });
     // The second name, looked at again each time (setup looked only once): another program named peer on PATH now, or a
     // file that a shell finds before peerlink's own (a project's file, "." on PATH, on Windows one in the current folder).
     // null in the record: another program was named peer at setup, and setup left it alone.
@@ -680,7 +673,7 @@ async function identityChecks(): Promise<Check[]> {
   let id = null;
   try {
     id = await loadIdentity();
-    checks.push({ name: "Your peerlink keys", ok: Boolean(id), fix: `peerlink is not set up yet. Run: npx -y ${PKG_NAME} setup` });
+    checks.push({ name: "Your peerlink keys", ok: Boolean(id), fix: `peerlink is not set up yet. Run: ${AGAIN}` });
   } catch (e) {
     checks.push({ name: "Your peerlink keys", ok: false, fix: (e as Error).message });
   }
@@ -696,8 +689,8 @@ async function identityChecks(): Promise<Check[]> {
         keys === undefined
           ? `The peerlink server (${host}) cannot be reached. Check the internet connection, then run: peerlink doctor`
           : keys
-            ? `The peerlink server (${host}) has other keys for your code ${id.code}: this computer has keys from before a key change (for example from an old backup). Restore a newer backup, or start again with a new code: peerlink uninstall --yes --local, then: npx -y ${PKG_NAME} setup`
-            : `This computer is not signed up with ${host}. Run: npx -y ${PKG_NAME} setup`,
+            ? `The peerlink server (${host}) has other keys for your code ${id.code}: this computer has keys from before a key change (for example from an old backup). Restore a newer backup, or start again with a new code: peerlink uninstall --yes --local, then: ${AGAIN}`
+            : `This computer is not signed up with ${host}. Run: ${AGAIN}`,
     });
   }
   return checks;

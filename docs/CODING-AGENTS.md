@@ -14,7 +14,7 @@ peerlink works with more than Claude Code. Each agent is in one of two tiers (ti
 **Codex** (0.170.0 or newer):
 
 ```bash
-npx -y peerlink-cli setup
+npx -y peerlink-cli@latest setup
 codex
 ```
 
@@ -39,7 +39,7 @@ A new message is queued into the session with Codex's own `codex queue` command,
 **Antigravity CLI** (`agy`, 1.5.32 or newer):
 
 ```bash
-npx -y peerlink-cli setup
+npx -y peerlink-cli@latest setup
 agy
 ```
 
@@ -54,7 +54,7 @@ A message wakes the window: peerlink sends it one fixed line with Antigravity's 
 **OpenCode 2** (2.5.1 or newer):
 
 ```bash
-npx -y peerlink-cli setup
+npx -y peerlink-cli@latest setup
 opencode
 ```
 

@@ -12,6 +12,7 @@ import { PKG } from "./fixtures/global-setup.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { CODEX_PROFILE_HEADER } from "../src/install.ts";
 import { MIN_CLAUDE, MIN_CODEX, VERSION, diskProblem, olderRelease } from "../src/setup.ts";
+import { SETUP_LINE } from "../src/version.ts";
 
 const TTY = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/tty.mjs");
 const isRoot = process.getuid?.() === 0;
@@ -129,7 +130,7 @@ describe("the setup screen in a terminal", () => {
     for (let i = 0; i < 200 && !existsSync(path.join(env.FAKE_CLAUDE_DIR, "asked")); i++) await new Promise((r) => setTimeout(r, 50));
     c.kill("SIGINT");
     expect(await ended).toBe(130);
-    expect(out).toBe("Setup stopped before its end. To finish it, run: npx -y peerlink-cli setup\n");
+    expect(out).toBe(`Setup stopped before its end. To finish it, run: ${SETUP_LINE}\n`);
     expect((await cli(["setup"], { ...env, FAKE_SLOW: "" })).code).toBe(0);
   }, 60_000);
 });
@@ -192,14 +193,14 @@ describe("setup options and agents", () => {
 
   it("stops with a plain reason in the Codex sandbox, when the command folder is closed, and while another setup runs", async () => {
     const box = await cli(["setup"], envFor("sandbox", { CODEX_SANDBOX: "seatbelt" }));
-    expect(box.out).toBe("peerlink setup cannot run inside the Codex sandbox (it has no network and no password store). In your own terminal, run: npx -y peerlink-cli setup\n");
+    expect(box.out).toBe(`peerlink setup cannot run inside the Codex sandbox (it has no network and no password store). In your own terminal, run: ${SETUP_LINE}\n`);
     if (!isRoot) {
       const env = envFor("closed");
       await fs.mkdir(env.PEERLINK_BIN_DIR, { recursive: true });
       await fs.chmod(env.PEERLINK_BIN_DIR, 0o500);
       const r = await cli(["setup"], env);
       await fs.chmod(env.PEERLINK_BIN_DIR, 0o700);
-      expect(r.out).toBe(`peerlink cannot write its command to ${env.PEERLINK_BIN_DIR}. Choose a folder where your user can write: PEERLINK_BIN_DIR=<folder> npx -y peerlink-cli setup\n`);
+      expect(r.out).toBe(`peerlink cannot write its command to ${env.PEERLINK_BIN_DIR}. Choose a folder where your user can write: PEERLINK_BIN_DIR=<folder> ${SETUP_LINE}\n`);
       const home = path.join(tmp, "readonly");
       await fs.mkdir(home, { mode: 0o500 });
       const ro = await cli(["setup"], envFor("readonly-home", { PEERLINK_HOME: path.join(home, ".peerlink") }));
@@ -272,8 +273,10 @@ describe("folders, updates and the peerlink command", () => {
     // An older version over a newer one: allowed, and said.
     await fs.writeFile(path.join(env.PEERLINK_HOME, "install.json"), JSON.stringify({ ...(await read(path.join(env.PEERLINK_HOME, "install.json"))), version: "99.0.0-rc.1" }));
     expect((await cli(["setup"], env)).out).toContain(`This computer had peerlink 99.0.0-rc.1. Setup installed the older ${VERSION}. For the newest version, run: npx -y peerlink-cli@next setup\n`);
-    // Setup from the installed copy repairs it, and says how to get a newer one.
-    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup"], env)).out).toContain(`This repaired peerlink ${VERSION}. To update it, run: npx -y peerlink-cli@`);
+    // Setup from the installed copy never sets up its own old files: npm's newest version does it (here a stand-in npx).
+    const npx = path.join(tmp, "update", "npx");
+    await fs.writeFile(npx, '#!/bin/sh\necho "npx $*"\n', { mode: 0o755 });
+    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup", "--no-anywhere"], { ...env, PEERLINK_NPX: npx })).out).toBe("npx -y peerlink-cli@next setup --no-anywhere\n");
   }, 120_000);
 
   it("the command names its repair when Node.js or the app folder is gone; doctor finds both, and another peerlink that comes first", async () => {
@@ -285,7 +288,7 @@ describe("folders, updates and the peerlink command", () => {
     await fs.writeFile(file, text.replace(`NODE='${process.execPath}'`, "NODE='/gone/node'"));
     const noNode = await exec(file, ["status"], env);
     expect(noNode.code).toBe(1);
-    expect(noNode.err).toBe("peerlink: the Node.js that setup used is gone (/gone/node). Run: npx -y peerlink-cli setup\n");
+    expect(noNode.err).toBe(`peerlink: the Node.js that setup used is gone (/gone/node). Run: ${SETUP_LINE}\n`);
     await fs.writeFile(file, text);
     const current = path.join(env.PEERLINK_HOME, "current.env");
     await fs.writeFile(current, (await fs.readFile(current, "utf8")).replace(/^node=.*$/m, "node=/gone/node"));
@@ -294,10 +297,10 @@ describe("folders, updates and the peerlink command", () => {
     await fs.writeFile(path.join(first, "peerlink"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const d = await cli(["doctor"], { ...env, PATH: `${first}:${env.PATH}` });
     expect(d.code).toBe(1);
-    expect(d.out).toContain("FIX   The Node.js that peerlink uses: /gone/node is gone (an update or a version switch). Run: npx -y peerlink-cli setup\n");
-    expect(d.out).toContain(`FIX   Only one peerlink command: Your terminal finds another peerlink command first: ${path.join(first, "peerlink")}.`);
+    expect(d.out).toContain(`FIX   The Node.js that peerlink uses: /gone/node is gone (an update or a version switch). Run: ${SETUP_LINE}\n`);
+    expect(d.out).toContain(`FIX   One version of peerlink: Your terminal starts another program named peerlink first: ${path.join(first, "peerlink")}.`);
     // Setup says it too, and a command folder that the terminal does not search.
-    expect((await cli(["setup"], { ...env, PATH: `${first}:${env.PATH}` })).out).toContain("Your terminal finds another peerlink command first");
+    expect((await cli(["setup"], { ...env, PATH: `${first}:${env.PATH}` })).out).toContain("Your terminal starts another program named peerlink first");
     expect((await cli(["setup"], { ...env, PATH: process.env.PATH ?? "" })).out).toContain(`Your terminal does not find the peerlink command. Type its full path there (${file})`);
     await fs.rm(path.join(env.PEERLINK_HOME, "app"), { recursive: true });
     expect((await exec(file, ["status"], env)).err).toContain("peerlink: its files are gone");
@@ -349,9 +352,9 @@ describe("terminal commands", () => {
     expect(typo).toEqual({ code: 2, out: "", err: 'peerlink: there is no command "stauts". To see every command: peerlink help\n' });
     expect((await cli(["-v"], env)).out).toBe(`${VERSION}\n`);
     // A person who types the command alone gets the help, not a silent MCP server.
-    expect((await screen([], env)).out).toContain("npx -y peerlink-cli setup       set up peerlink on this computer (once)");
-    expect((await cli(["whoami"], env)).out).toBe("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup\n");
-    expect((await cli(["status"], env)).err).toBe("peerlink: peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup\n");
+    expect((await screen([], env)).out).toContain(`  ${SETUP_LINE}   set up or update peerlink on this computer\n`);
+    expect((await cli(["whoami"], env)).out).toBe(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}\n`);
+    expect((await cli(["status"], env)).err).toBe(`peerlink: peerlink is not set up on this computer yet. Run: ${SETUP_LINE}\n`);
   }, 60_000);
 
   it('PEERLINK_HOME with "~" or a relative path means one full path', async () => {

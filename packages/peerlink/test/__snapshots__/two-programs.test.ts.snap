@@ -1,0 +1,57 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`A1: setup from a global npm install, with npm's folder first on PATH > another version first on PATH: Ready first, then one '!' line with the one command; --version and doctor say the same 1`] = `
+"
+  peer>●<link  ·  Your agent has friends now.
+
+  ✓ Ready
+
+    In your coding session, type:
+      /peer invite          connect with a person
+      /peer accept <link>   you got an invite link
+      /peer                 all commands, in a list
+
+    A session that is open already: start it again first.
+    To check it, if something does not work: peer doctor
+
+  ! Your terminal starts another peerlink first: 0.3.0-rc.17 at
+    <tmp>/a1-old/npm/bin/peerlink
+    (an npm install). This one is <version>. To keep one version, run:
+    npm uninstall -g peerlink-cli
+
+"
+`;
+
+exports[`A1: setup from a global npm install, with npm's folder first on PATH > the same version: no line about itself, Ready; \`peerlink --version\` and doctor see one version 1`] = `
+"
+  peer>●<link  ·  Your agent has friends now.
+
+  ✓ Ready
+
+    In your coding session, type:
+      /peer invite          connect with a person
+      /peer accept <link>   you got an invite link
+      /peer                 all commands, in a list
+
+    A session that is open already: start it again first.
+    To check it, if something does not work: peer doctor
+
+"
+`;
+
+exports[`A2: an older launcher stands first on PATH > setup run from the new global npm install replaces the old launcher: then \`peerlink\` is the new version, and the screen is calm 1`] = `
+"
+  peer>●<link  ·  Your agent has friends now.
+
+  ✓ Ready
+
+    In your coding session, type:
+      /peer invite          connect with a person
+      /peer accept <link>   you got an invite link
+      /peer                 all commands, in a list
+
+    A session that is open already: start it again first.
+    To check it, if something does not work: peer doctor
+
+"
+`;

@@ -27,6 +27,7 @@ import { isPerson, loadContacts, loadState, parseAddress, updateState } from "./
 import { normalizeName } from "./names.ts";
 import { fullHomePath, homeFile, peerlinkHome, readJson } from "./fsutil.ts";
 import { askHidden } from "./ui.ts";
+import { SETUP_LINE } from "./version.ts";
 import * as readline from "node:readline/promises";
 import path from "node:path";
 import * as nodeFs from "node:fs";
@@ -46,8 +47,8 @@ function usage(): void {
   process.stdout.write(`peerlink ${VERSION}: ${TAGLINE}
 ${DESCRIPTION}
 
-Start:
-  npx -y peerlink-cli setup       set up peerlink on this computer (once)
+Start, and update:
+  ${SETUP_LINE}   set up or update peerlink on this computer
 
 In any Claude Code, Codex, Antigravity CLI or OpenCode session, type (the first time, peerlink turns itself on there):
   peerlink invite              connect with a person (you get a link to send)
@@ -229,7 +230,7 @@ async function init(args: string[]): Promise<void> {
       `  code:                ${identity.code}\n` +
       `  safety fingerprint:  ${identity.digits()}\n` +
       (username === undefined ? `  name:                ${identity.displayName}\n` : `  username:            ${username ?? "(none yet: peerlink username <name>)"}\n`) +
-      `  relay:               ${identity.relay ?? "(none yet: run npx -y peerlink-cli setup)"}\n`,
+      `  relay:               ${identity.relay ?? `(none yet: run ${SETUP_LINE})`}\n`,
   );
 }
 
@@ -279,20 +280,20 @@ async function cmdRestore(args: string[]): Promise<void> {
   const id = await loadIdentity();
   // (F-13) The account of this backup was deleted: it never comes back.
   if (id?.relay && (await new RelayHttp(id.relay, id).hasLeft(code).catch(() => false))) {
-    process.stdout.write("This backup is of an account that was deleted (peerlink uninstall). A deleted account never comes back, so this code cannot connect. To start again with a new code: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup\n");
+    process.stdout.write(`This backup is of an account that was deleted (peerlink uninstall). A deleted account never comes back, so this code cannot connect. To start again with a new code: peerlink uninstall --yes --local, then: ${SETUP_LINE}\n`);
     process.exitCode = 1;
     return;
   }
   const keys = id?.relay ? await new RelayHttp(id.relay, id).getKeys(code).catch(() => undefined) : undefined;
   if (id && keys && keys.sign_pk !== id.file.sign_pk)
-    process.stdout.write("This backup is older than your last key change, so the peerlink server does not accept its keys. Restore a newer backup, or start again with a new code: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup\n");
+    process.stdout.write(`This backup is older than your last key change, so the peerlink server does not accept its keys. Restore a newer backup, or start again with a new code: peerlink uninstall --yes --local, then: ${SETUP_LINE}\n`);
 }
 
 async function whoami(): Promise<void> {
   await sodiumReady();
   const id = await loadIdentity();
   if (!id) {
-    process.stdout.write("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup\n");
+    process.stdout.write(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}\n`);
     process.exitCode = 1;
     return;
   }
@@ -448,6 +449,9 @@ async function main(): Promise<void> {
     case "init":
       return init(rest);
     case "setup":
+    case "update":
+      // From the copy that setup installed (the launcher), and "update" from any copy that stays: the newest peerlink does it.
+      if (await (await import("./one-peerlink.ts")).handOver(cmd, rest)) return;
       return runSetup(rest);
     case "doctor":
       return runDoctor(rest);
@@ -530,9 +534,13 @@ async function main(): Promise<void> {
       return cmdRestore(rest);
     case "version":
     case "--version":
-    case "-v":
+    case "-v": {
       process.stdout.write(`${VERSION}\n`);
+      // Another peerlink with another version on PATH, before or after this one: one line with the one command.
+      const note = await (await import("./one-peerlink.ts")).versionNote().catch(() => null);
+      if (note) process.stderr.write(`${note}\n`);
       return;
+    }
     case "help":
     case "--help":
     case "-h":

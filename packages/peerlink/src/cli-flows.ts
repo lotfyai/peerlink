@@ -6,7 +6,7 @@ import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { loadsItself } from "./anywhere.ts";
-import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle } from "./ui.ts";
+import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle, yellow } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
 import { ANSWER_WORDS, answer, done, failed, step as nextStep, type Entry } from "./say.ts";
 import { peerName } from "./app.ts";
@@ -21,6 +21,7 @@ import { usernameLike, usernameOf } from "@peerlink/protocol";
 import { localStays, orgAtSetup, orgScreen } from "./org-terminal.ts";
 import type { OrgIo } from "./org.ts";
 import { TEST_BUILD } from "./test-build.ts";
+import { SETUP_LINE } from "./version.ts";
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode"];
 
@@ -126,7 +127,7 @@ export async function runSetup(typed: string[]): Promise<void> {
   let found: Awaited<ReturnType<typeof autoAgents>> | undefined;
   // Ctrl+C: a clean line, and the way to finish (setup repairs what is half done).
   const stopped = () => {
-    process.stdout.write(`${tty ? "\r\x1b[2K  " : ""}Setup stopped before its end. To finish it, run: npx -y peerlink-cli setup\n`);
+    process.stdout.write(`${tty ? "\r\x1b[2K  " : ""}Setup stopped before its end. To finish it, run: ${SETUP_LINE}\n`);
     process.exit(130);
   };
   process.once("SIGINT", stopped);
@@ -204,7 +205,9 @@ export async function runSetup(typed: string[]): Promise<void> {
   const all = r.agents ?? agents;
   const start = r.start ?? "peerlink";
   const show = (text: string) => paintAnswer(text, { withMark: false }).split("\n").forEach((l) => line(l));
-  for (const x of [...warnings, ...(r.anywhere?.lines ?? [])]) wrap(x, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
+  // What works comes first ("Ready"), then what is left to fix, each with "!" and its one command: never a red cross
+  // beside "Ready".
+  const fixes = [...warnings, ...(r.anywhere?.lines ?? [])];
   const ready = done(`Ready${username.name ? `, ${username.name}` : ""}`);
   const main = all.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity" || a === "opencode");
   // (Antigravity and OpenCode know peerlink's commands through peerlink's own plugin there, with no prompt filter.)
@@ -236,6 +239,15 @@ export async function runSetup(typed: string[]): Promise<void> {
     show(answer(ready, { groups: [{ title: "In the terminal, type", rows: [[`${start} invite`, "connect with a person"], [`${start} accept <link>`, "you got an invite link"]] }], notes: ["Your coding sessions do not know peerlink commands: this setup left that out. To change it, run setup again."] }));
   }
   line();
+  for (const x of fixes) {
+    // The one command at the end goes on a line of its own, so that it is never cut in two.
+    const at = x.toLowerCase().lastIndexOf("run: ");
+    const command = at > 0 ? x.slice(at + 5).trim() : "";
+    const alone = command && !/\.\s/.test(command) && command.length <= 72;
+    wrap(alone ? x.slice(0, at + 4) : x, 74).forEach((l, i) => line(i ? `  ${l}` : `${yellow("!")} ${l}`));
+    if (alone) line(`  ${cmd(command.replace(/\.$/, ""))}`);
+  }
+  if (fixes.length) line();
   if (r.tab) {
     line(`For the Tab key in zsh, add this line at the end of ${r.tab.file}:`);
     line(`  ${cmd(r.tab.line)}`);
@@ -335,7 +347,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
     const names = only.map((a) => AGENT_NAMES[a]).join(" and ");
     const d = await disconnectAgents(only);
     const text = [
-      d.ok ? `peerlink is disconnected from ${names}. Your account, your contacts and your other agents stay. Close your open ${names} sessions. To connect it again, run: npx -y peerlink-cli setup --agent ${only.map((a) => AGENT_WORD[a]).join(",")}` : "",
+      d.ok ? `peerlink is disconnected from ${names}. Your account, your contacts and your other agents stay. Close your open ${names} sessions. To connect it again, run: ${SETUP_LINE} --agent ${only.map((a) => AGENT_WORD[a]).join(",")}` : "",
       ...d.lines,
       ...d.notes,
     ].filter(Boolean);
@@ -401,7 +413,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
 /** A one-shot connection from the terminal (no coding agent): `peerlink invite`, `peerlink status`. */
 export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<SessionApp> {
   await sodiumReady();
-  if (!(await loadIdentity())) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
+  if (!(await loadIdentity())) throw new Error(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}`);
   process.env.PEERLINK_NAME ??= "terminal";
   // A terminal command prints only its answer: helper log lines only with PEERLINK_DEBUG.
   const app = new SessionApp({ notify: async () => {}, bridge: false, ...(process.env.PEERLINK_DEBUG ? {} : { log: () => {} }) });
@@ -445,7 +457,7 @@ export async function orgInTerminal(address?: string): Promise<void> {
 export async function emailScreen(): Promise<void> {
   await sodiumReady();
   const id = await loadIdentity();
-  if (!id?.relay) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
+  if (!id?.relay) throw new Error(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}`);
   const { name } = await fetchUsername(id);
   const now = await emailNow(id);
   const show = (say: string) => say.split("\n").forEach((l) => wrap(l).forEach((x) => line(x)));

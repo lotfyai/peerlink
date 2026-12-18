@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { MIN_CLAUDE, VERSION } from "../src/setup.ts";
+import { SETUP_LINE } from "../src/version.ts";
 import { LAUNCHER_MARKER, PEER_TAKEN, bashLauncher, cmdLauncher, foreignPeer, installLauncher, installPeer, isOwnLauncher, peerFile, removeLauncher } from "../src/install.ts";
 import { completionScript, installCompletions } from "../src/completion-install.ts";
 import { candidates } from "../src/completion.ts";
@@ -111,7 +112,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     // The short name is gone: doctor says the one fix, in the form of this computer (no short name now: "peerlink").
     await fs.rm(path.join(bin, "peer"));
     const gone = await start(path.join(bin, "peerlink"), ["doctor"], env);
-    expect(gone.out).toContain("FIX   The peer command: The short name peer is missing; peerlink works. To add it, run: npx -y peerlink-cli setup\n");
+    expect(gone.out).toContain(`FIX   The peer command: The short name peer is missing; peerlink works. To add it, run: ${SETUP_LINE}\n`);
     expect(gone.out).toContain("ok    The peerlink command\n");
     expect((await cli(["setup", "--relay", relay.url], env)).code).toBe(0);
     expect(existsSync(path.join(bin, "peer"))).toBe(true);
@@ -150,8 +151,8 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     // The rows for a session are typed in an agent: the plain word peer is no command there.
     expect(help).toContain("\n  peerlink invite              connect with a person (you get a link to send)\n");
     expect(help).toContain("\n  peerlink share sara          let Sara send to this session (peerlink unshare sara: stop)\n");
-    // The first install line never changes.
-    expect(help).toContain("  npx -y peerlink-cli setup       set up peerlink on this computer (once)\n");
+    // The install line never changes.
+    expect(help).toContain(`  ${SETUP_LINE}   set up or update peerlink on this computer\n`);
     const long = (await cli(["help"], { ...env, PEERLINK_HOME: path.join(tmp, "nobody") })).out;
     expect(long).toContain("\n  peerlink doctor              check everything; each problem comes with its fix\n");
     expect(long).not.toMatch(/\bpeer (?:doctor|uninstall|setup|status)\b/);
@@ -314,7 +315,7 @@ describe.skipIf(process.platform === "win32")("a foreign peer: another program w
     // The person installs another tool with a program named peer, behind peerlink's folder on PATH.
     await fs.writeFile(path.join(tools, "peer"), OTHER, { mode: 0o755 });
     const d = await start(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["doctor"], env);
-    expect(d.out).toContain(`FIX   The peer command: Another program named peer runs first on this computer (${path.join(tools, "peer")}), so type peerlink in its place. To correct peerlink's texts, run: npx -y peerlink-cli setup\n`);
+    expect(d.out).toContain(`FIX   The peer command: Another program named peer runs first on this computer (${path.join(tools, "peer")}), so type peerlink in its place. To correct peerlink's texts, run: ${SETUP_LINE}\n`);
     const again = await cli(["setup", "--relay", relay.url], env);
     expect(again.out).toContain(PEER_TAKEN);
     // peerlink's own short name is gone (it stood in front of the other program), and the other program is untouched.
