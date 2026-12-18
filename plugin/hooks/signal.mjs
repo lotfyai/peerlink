@@ -313,7 +313,8 @@ async function main() {
       const typed = userTyped(input.prompt);
       // Guarded turn: it carries a peer or hook event, starts within 5 s after one was pushed, or was
       // started by a peerlink notice line (a notice can name things another person chose).
-      const notice = tags.some((t) => !fromPeerOrHook(t)); // monitor lines and channel tags of kind "system"
+      // (peerlink's own fixed lines, as the doctor's test event, hold no word of anybody else: they guard nothing.)
+      const notice = tags.some((t) => !fromPeerOrHook(t) && t.own !== true); // monitor lines and channel tags of kind "system"
       const tainted = Boolean(fromPeer.length || recentPush || notice);
       const from = fromPeer[0]?.from_name || fromPeer[0]?.hook_name || helper?.last_push_from || (notice && !fromPeer.length ? "a peerlink notice" : "a peer");
       // A turn with only one webhook's events: that hook's allowed commands apply. A peer message

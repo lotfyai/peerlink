@@ -872,6 +872,8 @@ const MONITOR_LINE = {
   // A message that asks the owner first: the line has no text of its sender.
   wait: /^peerlink: a message from (.{1,200}?) waits for the user's yes \(#([0-9A-Za-z]{6,40})\)$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})"(?: with the file [^()"#]{1,90})? \(#([0-9A-Za-z]{6,40})\)$/,
+  // peerlink's own fixed lines, with no word of anybody else in them: a turn that only they start is no guarded turn.
+  own: /^peerlink: peerlink doctor: this is a test event\. If you can read it, tell the user in one sentence: peerlink delivery works\.$/,
 };
 
 /**
@@ -890,7 +892,7 @@ export function monitorTags(prompt) {
       let x;
       if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
       else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
-      else out.push({ kind: "system", kinds: ["system"], monitor: true });
+      else out.push({ kind: "system", kinds: ["system"], monitor: true, ...(MONITOR_LINE.own.test(line) ? { own: true } : {}) });
     }
     return out;
   }
@@ -904,7 +906,7 @@ export function monitorTags(prompt) {
         let x;
         if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
         else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
-        else if (line.startsWith("peerlink: ")) out.push({ kind: "system", kinds: ["system"], monitor: true });
+        else if (line.startsWith("peerlink: ")) out.push({ kind: "system", kinds: ["system"], monitor: true, ...(MONITOR_LINE.own.test(line) ? { own: true } : {}) });
         else out.push({ kind: "peer", kinds: ["peer"], monitor: true });
       }
     }
