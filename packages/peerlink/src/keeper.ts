@@ -59,7 +59,7 @@ function start(): void {
 
 function end(): void {
   over = true;
-  for (const f of [`${k}.json`, `${k}.at`, `${k}.ref`, `${k}.eof`, `${k}.q`]) rmSync(f, { force: true, recursive: true });
+  for (const f of [`${k}.json`, `${k}.at`, `${k}.ref`, `${k}.eof`, `${k}.f`, `${k}.q`]) rmSync(f, { force: true, recursive: true });
   process.exit(0);
 }
 

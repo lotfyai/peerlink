@@ -10,7 +10,7 @@ import { CLI, KEEPER } from "./fixtures/peer.ts";
 const NODE_KEEPER = path.join(path.dirname(CLI), "keeper.js");
 /** The stand-in helper: it writes what happens, and does what a file in its folder tells. */
 const HELPER = `
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 const dir = process.env.T_DIR, log = dir + "/log";
 const w = (o) => appendFileSync(log, JSON.stringify({ pid: process.pid, ...o }) + "\\n");
 w({ ev: "start", window: process.env.PEERLINK_WINDOW_PID, agent: process.env.PEERLINK_AGENT_PID, file: process.env.PEERLINK_KEEP_FILE, ends: process.env.PEERLINK_KEEP_ENDS, args: process.argv.slice(2) });
@@ -19,13 +19,24 @@ writeFileSync(f, "{}");
 if (existsSync(dir + "/beat")) setInterval(() => { const t = new Date(); utimesSync(f, t, t); }, 200);
 if (existsSync(dir + "/exit")) { const c = Number(readFileSync(dir + "/exit", "utf8")); w({ ev: "exit", c }); process.exit(c); }
 process.on("SIGINT", () => w({ ev: "INT" })); process.on("SIGHUP", () => w({ ev: "HUP" }));
-process.stdin.on("data", (d) => { for (const numbered of String(d).split("\\n").filter(Boolean)) {
-  const [n, l] = numbered.split("\\t");
-  w({ ev: "in", n: Number(n), l });
-  if (existsSync(dir + "/take")) rmSync(f.replace(".json", ".q") + "/" + n);
+// As the real helper (src/keep.ts): the number of the last line that a helper took is written down, the keeper's copies of
+// lines that no helper took come first, and a line with a number that was taken is dropped.
+const q = f.replace(".json", ".q");
+let seen = existsSync(dir + "/seen") ? Number(readFileSync(dir + "/seen", "utf8")) : 0;
+const take = (n, l) => {
+  if (n <= seen) return;
+  seen = n;
+  writeFileSync(dir + "/seen", String(n));
+  w({ ev: "in", n, l });
+  if (existsSync(dir + "/take")) rmSync(q + "/" + n);
   if (l === "half") process.stdout.write('{"half":'), process.kill(process.pid, "SIGKILL");
   else if (l === "nomark") process.stdout.write('{"no":"mark"}\\n');
   else process.stdout.write(JSON.stringify({ echo: l, pid: process.pid }) + "\\t\\n");
+};
+for (const n of readdirSync(q).map(Number).sort((a, b) => a - b)) take(n, readFileSync(q + "/" + n, "utf8").replace(/\\n$/, ""));
+process.stdin.on("data", (d) => { for (const numbered of String(d).split("\\n").filter(Boolean)) {
+  const [n, l] = numbered.split("\\t");
+  take(Number(n), l);
 } });
 process.stdin.on("end", () => { w({ ev: "end" }); if (!existsSync(dir + "/stay")) process.exit(0); });
 setInterval(() => {}, 1000);
@@ -90,7 +101,8 @@ afterEach(async () => {
   }
 });
 
-describe.each(["sh", "node"] as const)("the keeper in %s", (kind) => {
+// (Windows has no sh: there only the Node.js keeper exists.)
+describe.each(process.platform === "win32" ? (["node"] as const) : (["sh", "node"] as const))("the keeper in %s", (kind) => {
   it("starts the helper, says who the window and the agent are, and gives it the agent's lines with a number", async () => {
     const k = await keeper(kind);
     const s = (await k.starts())[0]!;
@@ -242,7 +254,7 @@ describe.each(["sh", "node"] as const)("the keeper in %s", (kind) => {
   }, 20_000);
 });
 
-describe("the script itself", () => {
+describe.skipIf(process.platform === "win32")("the script itself", () => {
   it("is plain POSIX sh, and the built file is the text in the source", async () => {
     const { KEEPER_SH } = await import("../src/keeper-sh.ts");
     expect(await fs.readFile(KEEPER, "utf8")).toBe(KEEPER_SH);

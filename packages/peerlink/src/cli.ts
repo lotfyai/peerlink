@@ -164,11 +164,7 @@ async function serve(): Promise<void> {
     const v = mcp.server.getClientVersion();
     return v?.name === "claude-code" ? (v.version ?? null) : null;
   };
-  // A new keeper in a window that had one: the agent loaded peerlink again (/reload-plugins, /mcp reconnect). The old helper
-  // gives what it knows, the turn and its guard, and ends without a goodbye.
-  if (kept() && !keep.before) app.olderNote = (session) => noteOfOlder(session, app!.agentProcess() ?? agentPpid());
-  await app.start();
-
+  // (Before the start: the agent can close the pipe, or the terminal can close, while this helper still connects.)
   let closing = false;
   const shutdown = async (why: string) => {
     if (closing) return;
@@ -192,6 +188,10 @@ async function serve(): Promise<void> {
   if (process.platform !== "win32" && kept()) process.on("SIGHUP", closed);
   // The agent closed it while this helper was still starting: the two events above are over.
   if (keep.input().readableEnded || keep.input().destroyed) closed();
+  // A new keeper in a window that had one: the agent loaded peerlink again (/reload-plugins, /mcp reconnect). The old helper
+  // gives what it knows, the turn and its guard, and ends without a goodbye.
+  if (kept() && !keep.before) app.olderNote = (session) => noteOfOlder(session, app!.agentProcess() ?? agentPpid());
+  await app.start();
 }
 
 async function init(args: string[]): Promise<void> {

@@ -246,7 +246,7 @@ export function sweep(): void {
     return;
   }
   for (const f of names) {
-    const m = /^k-(\d+)\.(?:json|at|ref|eof|q)$/.exec(f);
+    const m = /^k-(\d+)\.(?:json|at|ref|eof|f|q)$/.exec(f);
     if (!m || `k-${m[1]}.json` === path.basename(file)) continue;
     try {
       process.kill(Number(m[1]), 0);

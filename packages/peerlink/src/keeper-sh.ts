@@ -51,6 +51,8 @@ trap '' INT HUP
 trap 'exit 0' TERM
 
 feed() {
+  # (Its own process number, for the end: each part of the pipe below is a process of its own.)
+  sh -c 'echo $PPID' > "$k.f"
   i=0
   while IFS= read -r l; do
     i=$((i + 1))
@@ -97,7 +99,10 @@ supervise() {
     n=$((n + 1))
     case $n in 1) sleep ${KEEPER_WAITS_S[0]} ;; 2) sleep ${KEEPER_WAITS_S[1]} ;; 3 | 4) sleep ${KEEPER_WAITS_S[2]} ;; *) sleep ${KEEPER_LOOP_S} ;; esac
   done
-  rm -f "$k.json" "$k.at" "$k.ref" "$k.eof" "$k.q"/* 2>/dev/null
+  # The helper said goodbye while the agent's pipe is still open (somebody ended peerlink in this window): the part that
+  # reads the agent ends too, so that the keeper ends and the agent sees that its server is gone.
+  read -r f < "$k.f" 2>/dev/null && kill "$f" 2>/dev/null
+  rm -f "$k.json" "$k.at" "$k.ref" "$k.eof" "$k.f" "$k.q"/* 2>/dev/null
   rmdir "$k.q" 2>/dev/null
 }
 
@@ -109,4 +114,5 @@ relay() {
 
 feed | supervise "$@" | relay &
 wait $!
+exit 0
 `;

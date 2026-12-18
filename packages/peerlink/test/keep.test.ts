@@ -24,7 +24,9 @@ interface Msg { id?: number; method?: string; result?: Record<string, unknown>; 
 class Agent {
   out: Msg[] = [];
   bad: string[] = [];
+  err = "";
   constructor(readonly p: ChildProcess) {
+    p.stderr?.setEncoding("utf8").on("data", (d: string) => (this.err += d));
     let b = "";
     p.stdout!.setEncoding("utf8").on("data", (d: string) => {
       b += d;
@@ -72,7 +74,7 @@ async function until(f: () => boolean | Promise<boolean>, ms = 15_000): Promise<
 const all: Agent[] = [];
 function agent(session: string): Agent {
   // (The test kills helpers right after their start, again and again: for the keeper they all lived well.)
-  const a = new Agent(spawn("/bin/sh", [KEEPER, process.execPath, CLI], { stdio: ["pipe", "pipe", "ignore"], detached: true, env: { ...process.env, PEERLINK_KEEPER_YOUNG: "0", PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_CLAUDE_ARGS: "" } }));
+  const a = new Agent(spawn("/bin/sh", [KEEPER, process.execPath, CLI], { stdio: ["pipe", "pipe", "pipe"], detached: true, env: { ...process.env, PEERLINK_KEEPER_YOUNG: "0", PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_CLAUDE_ARGS: "" } }));
   all.push(a);
   return a;
 }
@@ -167,6 +169,54 @@ describe.skipIf(process.platform === "win32")("a helper that dies, and the agent
     expect((await a.answer(7)).result).toBeTruthy();
     expect(a.answers(7)).toHaveLength(1);
     expect(a.bad).toEqual([]);
+  }, 60_000);
+
+  it.each(["SIGHUP", "SIGTERM", "SIGINT"] as const)("%s at the helper (a closed terminal sends HUP to all of it): a goodbye and a clean end, not a death", async (signal) => {
+    const a = agent(`sig-${signal.toLowerCase()}`);
+    await a.hello();
+    await until(() => a.reg() !== null);
+    process.kill(a.reg()!.helper, signal);
+    // The helper looked (in the tests nobody comes back, and the look is short), said goodbye and ended with 0: the keeper
+    // ends too, and starts no second helper.
+    await until(() => a.p.exitCode !== null, 20_000).catch((e) => {
+      throw new Error(`${(e as Error).message}\nERR ${a.err}`);
+    });
+    expect(a.p.exitCode).toBe(0);
+    expect(a.err).toContain("[peerlink] shutting down (nobody came back)");
+    expect(a.err.match(/relay connecting/g)?.length).toBe(1);
+    expect((await fs.readdir(path.join(home, "run"))).filter((f) => f.includes(String(a.p.pid)))).toEqual([]);
+  }, 60_000);
+
+  it("the keeper is killed and the agent lives: the helper sees it, says goodbye and ends", async () => {
+    const a = agent("k8");
+    await a.hello();
+    await until(() => a.reg() !== null);
+    const helper = a.reg()!.helper;
+    process.kill(a.p.pid!, "SIGKILL");
+    await until(() => {
+      try {
+        process.kill(helper, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 20_000);
+    // (The agent closes the pipes of a server that ended, so the helper can see the closed pipe first.)
+    expect(a.err).toMatch(/\[peerlink\] shutting down \((the keeper of this window is gone|nobody came back)\)/);
+  }, 60_000);
+
+  it("files of a keeper that is gone without its own cleaning are removed by the next helper that starts", async () => {
+    const run = path.join(home, "run");
+    // (No process has this number.)
+    const dead = `k-99999999`;
+    await fs.mkdir(path.join(run, `${dead}.q`), { recursive: true });
+    for (const f of [`${dead}.json`, `${dead}.at`, `${dead}.ref`, `${dead}.eof`, `${dead}.q/3`]) await fs.writeFile(path.join(run, f), "x");
+    const a = agent("k9");
+    await a.hello();
+    await until(() => a.reg() !== null);
+    expect((await fs.readdir(run)).filter((f) => f.startsWith(dead))).toEqual([]);
+    // (Its own files stay.)
+    expect((await fs.readdir(run)).filter((f) => f.startsWith(`k-${a.p.pid}.`)).sort()).toContain(`k-${a.p.pid}.json`);
   }, 60_000);
 
   it("the window's files: one for the keeper while it lives, none after a goodbye", async () => {

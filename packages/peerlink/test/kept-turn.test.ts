@@ -183,7 +183,8 @@ describe("a call of the agent, and a kill before its answer", () => {
         unknown++;
       } else if (r.isError) refused.push(i);
       else {
-        expect((JSON.parse(r.content[0]!.text) as { status: string }).status).toBe("delivered");
+        // ("queued": Bob's helper has it and gives it at the end of Bob's turn.)
+        expect(["delivered", "queued"]).toContain((JSON.parse(r.content[0]!.text) as { status: string }).status);
         sure.push(i);
       }
     }
@@ -197,6 +198,6 @@ describe("a call of the agent, and a kill before its answer", () => {
     for (const i of refused) expect(arrived[i], `message ${i}`).toBe(0);
     expect(sure.length + refused.length + unknown).toBe(30);
     const also = arrived.filter((n, i) => n === 1 && !sure.includes(i)).length;
-    console.log(`30 messages, each call with a kill: ${sure.length} answered "delivered" (all arrived one time), ${unknown} answered "not known" (${also} of these arrived, one time), ${refused.length} refused (the question was lost with the helper; none arrived), 0 arrived two times`);
+    console.log(`30 messages, each call with a kill: ${sure.length} answered "delivered" or "queued" (all arrived one time), ${unknown} answered "not known" (${also} of these arrived, one time), ${refused.length} refused (the question was lost with the helper; none arrived), 0 arrived two times`);
   }, 240_000);
 });
