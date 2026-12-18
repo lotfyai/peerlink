@@ -181,10 +181,10 @@ describe("every slash command", () => {
     // The other forms that tasks had: the same result and fact, and the step that takes their place.
     expect(await typed(ali, "peerlink task sara/payments: check the logs")).toBe(gone("task", "To send it as a message: peerlink message sara/payments: check the logs"));
     expect(await typed(ali, "/peer task")).toBe(gone("task", "To send a message: peerlink message <name>: <text>"));
-    expect(await typed(ali, "peerlink tasks on sara")).toBe(gone("tasks", "To choose the row for this person: peerlink share with sara"));
-    expect(await typed(ali, "peerlink tasks off sara", { codex: true })).toBe(gone("tasks", "To choose the row for this person: $peerlink share with sara"));
-    expect(await typed(ali, "peerlink allow sara to run: npm test")).toBe(gone("allow ... to run", "To choose the row for this person: peerlink share with sara"));
-    expect(await typed(ali, "peerlink disallow sara to run: npm test")).toBe(gone("disallow", "To choose the row for this person: peerlink share with sara"));
+    expect(await typed(ali, "peerlink tasks on sara")).toBe(gone("tasks", "To choose the row for this person: peerlink share sara"));
+    expect(await typed(ali, "peerlink tasks off sara", { codex: true })).toBe(gone("tasks", "To choose the row for this person: $peerlink share sara"));
+    expect(await typed(ali, "peerlink allow sara to run: npm test")).toBe(gone("allow ... to run", "To choose the row for this person: peerlink share sara"));
+    expect(await typed(ali, "peerlink disallow sara to run: npm test")).toBe(gone("disallow", "To choose the row for this person: peerlink share sara"));
     // A text with line breaks is taken too (after the root), and is not repeated in the next step.
     expect(await typed(ali, "peerlink task sara: line one\nline two")).toBe(gone("task", "To send it as a message: peerlink message sara: <text>"));
     // The same line again in the same seconds: the same answer, never "the answer from a moment ago".
@@ -205,7 +205,7 @@ describe("every slash command", () => {
       const r = await cmd(ali, args);
       expect([r.data.status, r.data.say], args).toEqual(["not_done", gone("task", "To send it as a message: peerlink message sara: run the tests")]);
     }
-    expect((await cmd(ali, "tasks on sara")).data.say).toBe(gone("tasks", "To choose the row for this person: peerlink share with sara"));
+    expect((await cmd(ali, "tasks on sara")).data.say).toBe(gone("tasks", "To choose the row for this person: peerlink share sara"));
     // A terminal.
     const cli = spawnSync(process.execPath, [CLI, "task", "sara:", "run", "the", "tests"], { env: { ...process.env, PEERLINK_HOME: ali.home }, encoding: "utf8", timeout: 30_000 });
     expect([cli.stdout, cli.status]).toEqual([`${gone("task", "To send it as a message: peerlink message sara: run the tests")}\n`, 2]);

@@ -78,6 +78,19 @@ describe("the guard's first step is plain shell", () => {
     expect((await sh(path.join(HOOKS, "guard.sh"), [], env, call({ agent_id: "a1b2c3d4", agent_type: "general-purpose" }), 10_000)).out).toBe("");
     expect((await sh(path.join(HOOKS, "guard.sh"), [], env, call({}), 10_000)).out).toBe("");
   });
+
+  it("wait_task of a helper of that time (it runs until its session starts again): the call runs, and the rest of the turn is guarded", async () => {
+    const home = path.join(tmp, "gw", ".peerlink");
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    const env = { PEERLINK_HOME: home, CLAUDE_PID: "424244" };
+    // A helper of this Claude Code process that is there (the test's own process) and knows of no message now.
+    await fs.writeFile(path.join(home, "run", "h-1.json"), JSON.stringify({ pid: process.pid, ancestors: [424244], sock: path.join(home, "run", "gone.sock"), started_at: 1 }));
+    const wait =JSON.stringify({ session_id: "s1", tool_name: "mcp__plugin_peerlink_peerlink__wait_task", tool_input: { id: "#AB12CD34" }, cwd: tmp });
+    expect(await sh(path.join(HOOKS, "guard.sh"), [], env, wait, 10_000)).toMatchObject({ code: 0, out: "" });
+    expect(JSON.parse(readFileSync(path.join(home, "run", "taint-424244.json"), "utf8"))).toMatchObject({ tainted: true, from: "a task result", exposed: true });
+    const after = await sh(path.join(HOOKS, "guard.sh"), [], env, JSON.stringify({ session_id: "s1", tool_name: "Bash", tool_input: { command: "npm test" }, cwd: tmp }), 10_000);
+    expect(JSON.parse(after.out).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
 });
 
 describe("the monitor is a tail of one file", () => {

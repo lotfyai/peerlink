@@ -17,7 +17,7 @@ export function goneAnswer(words: string): string | null {
   const next = sent
     ? step("send it as a message", `peerlink message ${sent[1]!.trim()}: ${text.includes("\n") || text.length > 200 ? "<text>" : text}`)
     : named
-      ? step("choose the row for this person", `peerlink share with ${named}`)
+      ? step("choose the row for this person", `peerlink share ${named}`)
       : step("send a message", "peerlink message <name>: <text>");
   return answer(failed(`peerlink does not know "${first === "allow" ? "allow ... to run" : first}"`), { notes: ['Tasks are gone. "Always allow" does that work now.'], next });
 }

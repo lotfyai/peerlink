@@ -28,6 +28,7 @@ done
 # All of the input: `head -c` on a pipe can read past its count and drop the rest.
 input=$(cat)
 case "$input" in
-  *inbox*) printf '%s' "$input" | exec "$(node_bin)" "$here/guard.mjs" "$@" ;;
+  # (__wait_task: the tool of a helper of an earlier version that still runs; its answer can hold another person's text.)
+  *inbox* | *__wait_task\"*) printf '%s' "$input" | exec "$(node_bin)" "$here/guard.mjs" "$@" ;;
 esac
 exit 0

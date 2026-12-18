@@ -1031,8 +1031,11 @@ async function main() {
     else if (!r || typeof r !== "object" || r.tainted !== true) {
       // Not a guarded turn, but the agent opens a received file: from now on this turn is guarded. This
       // call itself is the user's own request: it runs (their permission settings decide).
-      if (!opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
-      const from = "a received file";
+      // (wait_task: a tool of a helper of an earlier version, which still runs until its session starts again. Its answer
+      // can hold another person's task result, so it guards the turn as before. A helper of this version has no such tool.)
+      const result = !isCodexHook() && ownTool(input?.tool_name) === "wait_task";
+      if (!result && !opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
+      const from = result ? "a task result" : "a received file";
       writeTaint({ tainted: true, from, exposed: true, hook: null, since: Date.now() });
       await Promise.all(helpers.map((h) => request(h, { event: "UntrustedRead", from }, 500)));
       return;

@@ -707,8 +707,8 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(await say("peerlink task sara: run the tests")).toBe(`✗ peerlink does not know "task"\n\n${fact}\n  To send it as a message: peerlink message sara: run the tests`);
     expect(await say("$peerlink task sara: run the tests", true)).toBe(`✗ peerlink does not know "task"\n\n${fact}\n  To send it as a message: $peerlink message sara: run the tests`);
     expect(await say("peerlink tasks")).toBe(`✗ peerlink does not know "tasks"\n\n${fact}\n  To send a message: peerlink message <name>: <text>`);
-    expect(await say("peerlink tasks on sara", true)).toBe(`✗ peerlink does not know "tasks"\n\n${fact}\n  To choose the row for this person: $peerlink share with sara`);
-    expect(await say("peerlink allow sara to run: npm test")).toBe(`✗ peerlink does not know "allow ... to run"\n\n${fact}\n  To choose the row for this person: peerlink share with sara`);
+    expect(await say("peerlink tasks on sara", true)).toBe(`✗ peerlink does not know "tasks"\n\n${fact}\n  To choose the row for this person: $peerlink share sara`);
+    expect(await say("peerlink allow sara to run: npm test")).toBe(`✗ peerlink does not know "allow ... to run"\n\n${fact}\n  To choose the row for this person: peerlink share sara`);
     // No answer of this kind turns peerlink on in the project, or makes a session for it.
     expect(await fs.readdir(dir)).toEqual([]);
   }, 60_000);
