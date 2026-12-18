@@ -157,6 +157,11 @@ describe("receipts and status", () => {
 
 describe("guard on tainted turns", () => {
   it("a turn that carries a peer message denies secrets and asks before every unsafe command; a user turn does not", async () => {
+    // (The turn of Alice's last message ended, and the person typed since. The message of this prompt is one that the
+    // helper does not know, so no row counts for it: the data guard, as for a reply or a webhook.)
+    await hook(bob.home, "signal.mjs", ["Stop"], {});
+    await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: "ok" });
+    await hook(bob.home, "signal.mjs", ["Stop"], {});
     await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: channelPrompt("01ABCDEFGHJKMNPQRSTVWXYZ00", "Alice") });
     const taint = (await fs.readdir(path.join(bob.home, "run"))).find((f) => f.startsWith("taint-"));
     expect(taint).toBe(`taint-${process.pid}.json`);

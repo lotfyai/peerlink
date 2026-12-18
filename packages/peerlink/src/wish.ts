@@ -7,12 +7,15 @@
 import { NO, plainWords } from "./answer.ts";
 import { normalizeName } from "./names.ts";
 import { unwrapPastes } from "./paste.ts";
+import { rowWords } from "./access.ts";
 
 export type Act = "open" | "accept" | "tasks" | "run" | "files" | "unblock" | "webhook" | "mcp";
 /** `who`: the names, links or commands that must be in the prompt, each one exactly. */
 export interface Wish {
   act: Act;
   who: string[];
+  /** open: the row that the call asks for (access.ts). None: the call only shares, or only lists the rows. */
+  row?: "ask" | "always" | "me";
 }
 
 const set = (s: string): Set<string> => new Set(plainWords(s).map(normalizeName));
@@ -64,6 +67,15 @@ export function wishes(said: string, wish: Wish, people: readonly string[] = [])
   const { act, who } = wish;
   // "لو سمحت" is "please"; "لو" alone is "if".
   line = line.replace(/لو سمحت[ي]?/g, " ");
+  // "share with sara, always allow": the row in the person's own words. A strong row needs them: with no row in the
+  // prompt, only "Ask first" is what the person asked for.
+  if (act === "open") {
+    const said = rowWords(line);
+    if (said.row && said.names) {
+      if (wish.row !== said.row) return false;
+      line = said.names;
+    } else if (wish.row === "always" || wish.row === "me") return false;
+  }
   if (!line || line.length > 200) return false;
   if (/[?؟？]/.test(line) && !ASKS.test(line)) return false;
   const { words, must, verbs } = ACTS[act];

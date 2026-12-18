@@ -85,9 +85,10 @@ const people = (xs, max) => (max ? `${xs.slice(0, max).join(", ")}${xs.length > 
  * The sign and the words inside the mark. `state`: null when this session has no helper yet (then the dot is Azure).
  * `names`: how many names (0: only how many people). `color`: false says "online" in a word.
  */
-export function insideMark(state, shared, { names = 2, color = true } = {}) {
+export function insideMark(state, shared, { names = 2, color = true, strong = [] } = {}) {
   const [sign, word] = STATE_IN_MARK[state] ?? ["●", ""];
-  const who = shared.length ? `shared with ${people(shared, names)}` : "not shared";
+  // `strong`: the senders with a strong row, each as its own words ("sara always allowed", "laptop is you"): never left out.
+  const who = [shared.length ? `shared with ${people(shared, names)}` : "", ...strong].filter(Boolean).join(" · ") || "not shared";
   // A session that nobody can reach now says only why; its people can write again when it is back.
   const words = !word || (state === "online" && color) ? who : state === "online" || state === "working" ? `${word}, ${who}` : word;
   return { sign, words, quiet: words === "not shared" };

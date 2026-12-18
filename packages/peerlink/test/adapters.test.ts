@@ -243,7 +243,7 @@ describe("OpenCode link (tier 1)", () => {
     const s = await alice.p.send("Bob", "please check the build");
     expect(s.data.status).toBe("delivered");
     const l = await plugin.wait((x) => x.meta.msg_id === s.data.msg_id);
-    expect(l.text).toContain("[peerlink] Message from Alice");
+    expect(l.text).toContain("[peerlink] Your user's own setting for this session: your user lets Alice give work here.");
     expect(l.text).toContain("please check the build");
     expect(bob.p.events.filter((e) => e.meta.kind === "peer")).toHaveLength(0); // no channel event for OpenCode
     plugin.send({ event: "Turn", tainted: true, from: "Alice", hook: null, sources: [{ kind: "peer", code: l.meta.from_code }] });

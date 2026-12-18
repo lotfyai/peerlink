@@ -103,7 +103,7 @@ describe("contacts vs session access", () => {
       expect(st).not.toContain("You can write to");
     }
     // Sara opens one session. That opens nothing of Ali's.
-    expect((await cmd(payments, "share with ali")).data.say).toContain("✓ Ali can write to this session");
+    expect((await cmd(payments, "share with ali always allow")).data.say).toContain("✓ Ali is always allowed in this session");
     // Ali hears about it (the person, not the agent), with the line to type.
     expect(await barNotice(ali.home, 'Sara shared "payments" with you')).toContain("peerlink message sara/payments: <text>");
     expect(peerEvents(aliApp)).toEqual([]);
@@ -162,8 +162,8 @@ describe("contacts vs session access", () => {
   }, 60_000);
 
   it("share: one step, no link; with two shared sessions the sender chooses; a name picks one; rename reaches the sender", async () => {
-    const sh = await cmd(frontend, "share with ali");
-    expect(sh.data.say).toBe("✓ Ali can write to this session\n\n  To stop it: peerlink unshare ali");
+    const sh = await cmd(frontend, "share with ali always allow");
+    expect(sh.data.say).toBe("✓ Ali is always allowed in this session\n\n  Your agent does at once what comes from Ali. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare ali");
     // At the next start (or resume) the session says who can reach it: a shared session is never forgotten.
     expect(await frontend.signal({ event: "SessionStart", source: "resume" })).toEqual({ shared_with: ["Ali"], linked_with: [] });
     await until(() => statusOf(aliApp), (s) => s.includes("sara/frontend"));
@@ -189,8 +189,8 @@ describe("contacts vs session access", () => {
     const r = await send(aliApp, "sara/web-ui are you still there?");
     expect(r.data.status, r.text).toBe("closed");
     expect(r.data.say).toBe("✗ Not sent: sara/web-ui is closed\n\n  Sara must open it first. Nothing was sent, and nothing waits anywhere.");
-    const un = await cmd(payments, "share ali");
-    expect(un.data.say).toContain("✓ Ali can write to this session");
+    const un = await cmd(payments, "share ali always allow");
+    expect(un.data.say).toContain("✓ Ali is always allowed in this session");
     // Unshare from the same project folder, then open it again.
     const { updateEndpoint, endpointForDir } = await import("../src/endpoints.ts");
     process.env.PEERLINK_HOME = sara.home;
@@ -219,10 +219,16 @@ describe("contacts vs session access", () => {
     payments = await session(sara, "payments", payments);
     // No pause and no question: the sharing bar and the start line say who can reach it. Nothing waited.
     await new Promise((r2) => setTimeout(r2, 1000));
-    expect(peerEvents(payments).filter((x) => x.content === "one more thing")).toEqual([]);
-    await until(() => send(aliApp, "sara/payments one more thing"), (x) => x.data.status === "delivered", 15_000);
-    await payments.waitEvent((x) => x.content === "one more thing");
+    expect(peerEvents(payments).filter((x) => x.meta.kind === "peer")).toEqual([]);
+    // Ali sends it again now that the session is open.
+    // (The strong row ended with the session: the message asks first, and the person reads it.)
+    await until(() => send(aliApp, "sara/payments one more thing"), (x) => x.data.status !== "closed" && x.data.status !== "not_reachable", 15_000);
+    const waited = await payments.waitEvent((x) => x.meta.kind === "peer");
+    expect(waited.meta.access).toBe("wait");
+    expect(String(((await payments.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("  │ one more thing\n");
+    await payments.signal({ event: "RunCommand", args: "no", prefixed: true });
     expect(await payments.signal({ event: "SessionStart", source: "resume" })).toMatchObject({ shared_with: ["Ali"] });
+    await cmd(payments, "share with ali always allow");
   }, 60_000);
 
   it("access requests: a notification only (never a session); allowed shares one session; denied says only denied", async () => {
@@ -244,8 +250,8 @@ describe("contacts vs session access", () => {
       ["Allow", "allow omar"],
       ["Deny", "deny omar"],
     ]);
-    const allow = await cmd(frontend, "allow omar");
-    expect(allow.data.say).toBe("✓ Omar can write to this session\n\n  To stop it: peerlink unshare omar");
+    const allow = await cmd(frontend, "allow omar always allow");
+    expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");
     await until(() => statusOf(omarApp), (s) => /You can write to: +sara\/web-ui/.test(s));
     // A second request, denied.
     await cmd(omarApp, "ask sara");
@@ -257,7 +263,7 @@ describe("contacts vs session access", () => {
     // "share" answers an open request too (this one is silent: it came soon after a deny).
     await cmd(omarApp, "ask sara");
     await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("allow omar"));
-    expect((await cmd(payments, "share with omar")).data.say).toBe("✓ Omar can write to this session\n\n  To stop it: peerlink unshare omar");
+    expect((await cmd(payments, "share with omar always allow")).data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");
     expect(await bar(sara)).not.toContain("asks for access");
     await until(() => statusOf(omarApp), (s) => /You can write to: .*sara\/payments/.test(s));
     await cmd(payments, "unshare omar");
@@ -313,7 +319,7 @@ describe("a person with only a terminal", () => {
     expect(await cli("accept", link)).toContain("Connected with Omar");
     await until(async () => String((await cmd(omarApp, "status all")).data.say), (s) => /Contacts: .*Nora/.test(s));
     expect(await cli("status")).not.toContain("You can write to");
-    await cmd(omarApp, "share with nora");
+    await cmd(omarApp, "share with nora always allow");
     expect(await cli("status")).toMatch(/You can write to: +omar\/omar-app/);
   }, 60_000);
 });

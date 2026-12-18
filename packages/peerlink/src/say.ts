@@ -106,8 +106,14 @@ export interface Parts {
 }
 
 /** The first line about a session: its name, its state, who can write to it. */
-export const sessionHead = (name: string, online: boolean | null, shared: readonly string[] | null): string =>
-  [name, online === null ? null : online ? on("online") : off("not connected"), shared && (shared.length ? `shared with ${and(shared)}` : "shared with nobody")].filter(Boolean).join(GAP);
+export const sessionHead = (name: string, online: boolean | null, shared: readonly string[] | null, strong: readonly string[] = []): string =>
+  [name, online === null ? null : online ? on("online") : off("not connected"), shared && ([shared.length ? `shared with ${and(shared)}` : "", ...strong].filter(Boolean).join(", ") || "shared with nobody")].filter(Boolean).join(GAP);
+
+/** The senders of a session by their row: those who are asked first (names), and the strong rows in their own words. */
+export function byRow(shares: readonly string[], rows: Record<string, { row?: unknown }> | undefined, nameOf: (code: string) => string): { asked: string[]; strong: string[] } {
+  const row = (code: string) => (rows && Object.hasOwn(rows, code) && (rows[code]?.row === "always" || rows[code]?.row === "me") ? (rows[code]!.row as "always" | "me") : null);
+  return { asked: shares.filter((c) => !row(c)).map(nameOf), strong: shares.filter(row).map((c) => (row(c) === "me" ? `${nameOf(c)} is you` : `${nameOf(c)} always allowed`)) };
+}
 /** Does an answer have that line already? */
 export const HAS_SESSION_HEAD = /^\S[^\n]{0,80}? {3}(?:[●○] )?(?:online|not connected)\b/;
 

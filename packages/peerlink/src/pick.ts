@@ -24,13 +24,21 @@ export async function recipients(app: SessionApp, word: "message" | "task"): Pro
   return [...open.map((x) => ({ label: x, then: `${word} ${x}:` })), ...own.map((l) => ({ label: `${l.name}   yours${l.agent ? `, ${agentWord(l.agent)}` : ""}`, then: `${word} ${l.name}:` }))].slice(0, MAX);
 }
 
+/** Remember the rows of a list for this session (10 minutes). `byAgent`: the agent's own call made it, not a line of the person. */
+export async function savePicks(session: string, rows: string[], byAgent = false): Promise<void> {
+  await updateState((s) => {
+    const fresh = Object.entries(s.picks ?? {}).filter(([, p]) => Date.now() - p.at < OPEN_MS);
+    s.picks = { ...Object.fromEntries(fresh), [session]: { at: Date.now(), then: rows, ...(byAgent ? { agent: true as const } : {}) } };
+  });
+}
+
 /** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
-export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string): Promise<{ say: string; listed: boolean }> {
+export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false): Promise<{ say: string; listed: boolean }> {
   const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
   if (!options.length) return { say, listed: false };
   await updateState((s) => {
     const fresh = Object.entries(s.picks ?? {}).filter(([, p]) => Date.now() - p.at < OPEN_MS);
-    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then) } };
+    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then), ...(byAgent ? { agent: true as const } : {}) } };
   });
   const text = options[0]!.then.endsWith(":") ? ": <text>" : "";
   return { say: `${say}\n\n${options.map((o, i) => `    ${String(i + 1).padStart(options.length > 9 ? 2 : 1)}  ${o.label}`).join("\n")}\n\n  Type the number: peerlink 1${text}`, listed: true };
@@ -77,7 +85,11 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   const list: PickList | undefined = (await loadState()).picks?.[app.session];
   if (!list || Date.now() - list.at > OPEN_MS) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message");
   const row = list.then[Number(m[1]) - 1];
+  // A yes or no is never a row: a message that waits is answered by its own words (ask.ts).
+  if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError("There is no open list in this session, so nothing was done.\nTo see the message that waits: peerlink inbox");
   if (!row) throw new UserError(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}, so nothing was done. Type a number from 1 to ${list.then.length}.`);
+  // The agent made this list (its own command), so the person may not know what a row gives: a strong row is typed in words.
+  if (list.agent && /^(?:share|mcp)\s.*(?:always allow|it's me)$/i.test(row)) throw new UserError(`Your agent made this list, so its row cannot give a strong row. Nothing was changed. To choose it, type the words: peerlink ${row.replace(/^share\s/i, "share with ")}`);
   const text = m[2]?.trim() ?? "";
   if (row.endsWith(":")) {
     if (!text) throw new UserError(`Write your text after the number: peerlink ${m[1]}: <text>\nIt goes to ${row.replace(/^\S+\s+|:$/g, "")}.`);

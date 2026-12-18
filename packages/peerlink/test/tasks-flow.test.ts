@@ -175,6 +175,13 @@ describe("the sender in Claude Code: the task goes out on the fast path, and the
     expect(o.decision).toBeUndefined();
     expect(o.systemMessage).toMatch(/^✓ Task sent to /);
     expect(o.hookSpecificOutput.additionalContext).toMatch(/peerlink already sent this task \(#[0-9A-Z]{8}\); never send it again\. Call the Agent tool once: subagent_type "peerlink:task-watch"/);
+    // Sara's session is closed: the task is not sent (nothing waits anywhere), and no follower starts.
+    await sara.p.close();
+    await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => !/sara\/\S+ +● (?:online|idle|busy)/i.test(s) || /closed/i.test(s));
+    await ali.p.signal({ event: "Stop" });
+    const waits = (await ali.p.signal({ event: "RunCommand", args: "task sara: run the payment tests one more time" })) as { handled: boolean; say?: string; watch?: string };
+    expect(waits.say).toMatch(/^✗ Not (sent|delivered): [^\n]+ is (closed|not reachable)/);
+    expect(waits.watch).toBeUndefined();
   }, 90_000);
 });
 

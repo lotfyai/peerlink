@@ -80,7 +80,7 @@ describe("Claude Code: a session is one conversation", () => {
     await cmd(sara, `accept ${link}`);
     await shareBoth(first, "sara", sara, "lotfy");
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop/.test(s));
-    expect(await bar("shop", first.conv)).toContain("shared with Sara");
+    expect(await bar("shop", first.conv)).toContain("Sara always allowed");
     await first.close();
     // A closed conversation gets nothing, and nothing waits for it.
     const r = await cmd(sara, "message lotfy/shop: for the old one");
@@ -119,6 +119,9 @@ describe("Claude Code: a session is one conversation", () => {
     expect(await statusOf(back)).toMatch(/^shop-2 {3}.*shared with Sara/);
     expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop-2/.test(s));
+    // The strong row ended with the session, and the share stayed (the head above): the person is asked first again.
+    // The person chooses the row again: the next message is done at once.
+    expect((await cmd(back, "share with sara always allow")).data.say).toContain("✓ Sara is always allowed in this session");
     expect((await cmd(sara, "message lotfy/shop-2: are you back?")).data.status).toBe("delivered");
     await back.waitEvent((e) => e.content === "are you back?");
     expect(fromSara(next)).toEqual([]);
@@ -129,6 +132,9 @@ describe("Claude Code: a session is one conversation", () => {
     expect(await first.signal({ event: "SessionEnd", reason: "clear", session_id: first.conv })).not.toBeUndefined();
     expect(await first.signal({ event: "SessionStart", source: "clear", session_id: "after-clear" })).toMatchObject({ shared_with: ["Sara"] });
     expect(await first.signal({ event: "SessionStart", source: "compact", session_id: "after-clear" })).toMatchObject({ shared_with: ["Sara"] });
+    // The same session: its strong row stays too.
+    expect((await cmd(sara, "message lotfy/shop-2: after the clear?")).data.status).toBe("delivered");
+    await first.waitEvent((e) => e.content === "after the clear?");
     // Another conversation in the same window.
     expect(await first.signal({ event: "SessionStart", source: "resume", session_id: "another-one" })).toMatchObject({ shared_with: [] });
     expect(await statusOf(first)).toContain("shared with nobody");
@@ -136,8 +142,13 @@ describe("Claude Code: a session is one conversation", () => {
     // And back: also by the id from before the /clear.
     expect(await first.signal({ event: "SessionStart", source: "resume", session_id: first.conv })).toMatchObject({ shared_with: ["Sara"] });
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop-2/.test(s));
+    // The window left that session, so its strong row ended: the share is back, and Sara is asked first.
     expect((await cmd(sara, "message lotfy/shop-2: still there?")).data.status).toBe("delivered");
-    await first.waitEvent((e) => e.content === "still there?");
+    const waits = await first.waitEvent((e) => e.meta.access === "wait");
+    expect(waits.content).not.toContain("still there?");
+    // Only the person reads it: the agent's tool shows nothing of it, the person's typed line shows all of it.
+    expect(String((await cmd(first, "inbox")).data.say)).not.toContain("still there?");
+    expect(String(((await first.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("still there?");
   }, 60_000);
 
   it("a second window of the same conversation is a session of its own", async () => {
@@ -191,7 +202,7 @@ describe("Claude Code: a session is one conversation", () => {
 
   it("an agent that names its new conversation late (Codex): the people of the earlier one hear at once that it is closed", async () => {
     const a = await open("late");
-    await cmd(a, "share with sara");
+    await cmd(a, "share with sara always allow");
     await until(() => statusOf(sara), (s) => s.includes("lotfy/late"));
     await a.close();
     const p = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("late"), CLAUDE_CODE_SESSION_ID: "" }, { waitOnline: false });
@@ -212,12 +223,12 @@ describe("the chat link and the webhooks of an earlier conversation", () => {
     for (let i = 1; i <= 5; i++) {
       const n = `first-${i}`;
       const a = await open(n);
-      await cmd(a, "share with sara");
+      await cmd(a, "share with sara always allow");
       await a.close();
       const p = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder(n), CLAUDE_CODE_SESSION_ID: "" });
       peers.push(p);
       // The prompt names the conversation, and its command shares it, in the same moment.
-      await Promise.all([p.signal({ event: "SessionStart", source: "startup", session_id: `first-conversation-${i}` }), cmd(p, "share with sara")]);
+      await Promise.all([p.signal({ event: "SessionStart", source: "startup", session_id: `first-conversation-${i}` }), cmd(p, "share with sara always allow")]);
       await until(async () => String((await cmd(sara, "sessions")).data.say), (s) => s.includes(`lotfy/${n}`));
       await new Promise((r) => setTimeout(r, 400));
       const r = await cmd(sara, `message lotfy/${n}: hello ${i}`);
