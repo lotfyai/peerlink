@@ -84,8 +84,11 @@ export async function writeBarState(home: string, dir: string, s: BarState, pid 
   const apps = chats.length ? { chat_apps: chats.map((c) => ({ id: c.id, name: c.name, at: c.at })) } : {};
   await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ v: 1, relays: {}, sessions: {}, invites: {}, ...apps, ...(s.state?.(now) ?? {}) }));
   const file = path.join(home, "run", `state-${SESSION}.json`);
-  const live = s.live === "none" ? null : s.live === "gone" ? { state: "online" } : (s.live ?? { state: "online" });
-  if (live) await fs.writeFile(file, JSON.stringify({ ...live, pid: s.live === "gone" ? 999_999 : pid, at: now }));
+  // (The helper writes the strong rows that it checked, and its own process: the bar shows no other row.)
+  const checked = Object.fromEntries(Object.entries(rows).map(([code, r]) => [code, (r as { row: string }).row]));
+  const base = s.live === "none" ? null : s.live === "gone" ? { state: "online" } : (s.live ?? { state: "online" });
+  const live = base ? { ...base, rows: checked } : null;
+  if (live) await fs.writeFile(file, JSON.stringify({ ...live, pid: s.live === "gone" ? 999_999 : pid, helper: s.live === "gone" ? 999_999 : pid, at: now }));
   else await fs.rm(file, { force: true });
   // (What the helper itself would hand to the line under an answer: null when no helper runs.)
   return s.live === "none" || s.live === "gone" ? null : live;

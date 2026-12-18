@@ -1619,6 +1619,8 @@ export class PeerApp {
       // For the person only: no turn starts.
       const line = await onConnected(this as unknown as Parameters<typeof onConnected>[0], s.data, (b) => this.openSealed(b));
       if (line) this.onChatAppConnected(line);
+      // (The app can have its row here now: the bar's strong rows at once.)
+      await (this as { afterCommand?: () => Promise<void> }).afterCommand?.();
       return false;
     }
     if (s.event === "file_downloaded" || s.event === "file_expired" || s.event === "file_refused") return this.onFileOutcome(s);
@@ -3456,8 +3458,8 @@ export class PeerApp {
   }
 
   /** At a login: the list changed while this helper was closed (its number is another one). Then my list is made again from it. */
-  private async syncShared(rev: number): Promise<void> {
-    if ((await loadState()).shared_rev === rev) return;
+  private async syncShared(rev: number, force = false): Promise<void> {
+    if (!force && (await loadState()).shared_rev === rev) return;
     const r = (await this.requireConn().request("shared_list", {}, 8000)) as { rev: number; list: Array<{ code: string; session: string; name: string }> };
     const contacts = await loadContacts();
     const open: Array<{ c: Contact; session: string; name: string; access: StrongRow | null; wake?: string }> = [];
@@ -5517,6 +5519,8 @@ export class PeerApp {
       const x = l.find((y) => isPerson(y, c.code));
       if (x) x.blocked = false;
     });
+    // What they share with me comes back from the server's list (the block only hid it here): read it again now.
+    if (this.listsShares && this.conn) await this.syncShared(-1, true).catch((e) => this.log(`shared sessions: ${(e as Error).message}`));
     return { say: answer(done(`${c.name} is not blocked any more`), { notes: ["No session is shared yet."], next: step("share this one", `peerlink share ${shortName(c)}`) }) };
   }
 

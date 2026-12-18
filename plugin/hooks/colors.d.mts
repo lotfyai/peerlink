@@ -30,6 +30,8 @@ export interface BarLive {
   waits?: { who: string; more?: number };
   notice?: { text?: string; at: number; who?: string; short?: string };
   update?: true;
+  /** The strong rows that the helper checked (the rows code), by code ("mcp:<id>" for a chat app). The bar shows no other. */
+  rows?: Record<string, "always" | "me">;
 }
 export interface BarParts {
   sign: string;

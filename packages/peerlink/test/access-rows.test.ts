@@ -774,7 +774,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-060, 013: It's me: the agent hears that its user wrote from another place", async () => {
     shop.events.length = 0;
     // "It's me" for a person: first a question that says plainly who that is (INV-M2), then the person's yes.
-    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?\n\n {2}Sara is a person in your contacts \(username Sara, code pl-[0-9A-Z]{4}-[0-9A-Z]{4}, added by an invite link on \d{4}-\d\d-\d\d\), not one of your own sessions\. With "It's me" your agent takes what comes from Sara as written by you\. Commands too\.\n {2}Type yes or no$/);
+    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?\n\n {2}Sara is a person in your contacts \(username Sara, code pl-[0-9A-Z]{4}-[0-9A-Z]{4}, added by an invite link on \d{4}-\d\d-\d\d\), not one of your own sessions\. With "It's me" your agent takes what comes from Sara as written by you\. Commands too\.\n {2}To answer: peerlink yes {3}or {3}peerlink no$/);
     expect((await endpoint(omar, "shop")).rows?.[sara.code]?.row).not.toBe("me");
     expect(await types(shop, "yes")).toBe("✓ Sara is you in this session\n\n  Your agent takes what comes from Sara as written by you. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare sara");
     expect((await endpoint(omar, "shop")).rows![sara.code]).toMatchObject({ row: "me" });

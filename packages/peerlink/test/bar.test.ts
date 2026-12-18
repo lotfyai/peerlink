@@ -155,6 +155,38 @@ describe("the bar: the rules", () => {
     expect(line(S("ali", "omar", "eve", always("sara")), null, "online", 99)).toBe("peer>● ali ask first, sara always +2<link");
   });
 
+  it("the bar shows only a strong row that the helper checked (coordinator's rule): none from endpoints.json alone, none when the helper is gone", async () => {
+    const ep = { id: SESSION, name: "shop", shares: [CODES.sara], rows: { [CODES.sara]: { row: "always", since: 1, key: "k".repeat(16), by: 1 } } };
+    const contacts = [{ name: "sara", code: CODES.sara }];
+    // The file still has the row, but the helper's check says it does not hold (an unshare, new keys, a new conversation).
+    expect(barLine(barModel({ ep, contacts, state: {}, live: { state: "online" } }))).toBe("peer>● sara<link");
+    expect(barLine(barModel({ ep, contacts, state: {}, live: { state: "online", rows: {} } }))).toBe("peer>● sara<link");
+    // The helper's checked row: shown.
+    expect(barLine(barModel({ ep, contacts, state: {}, live: { state: "online", rows: { [CODES.sara]: "always" } } }))).toBe("peer>● sara always<link");
+    // No helper: no strong row.
+    expect(barLine(barModel({ ep, contacts, state: {}, live: null }))).not.toContain("always");
+    // A killed helper behind a live keeper: the status line drops the rows that it checked.
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-bar-rows-"));
+    try {
+      const dir = path.join(home, "projects", "shop");
+      await writeBarState(home, dir, { id: "x", name: "always, then a killed helper", senders: ["sara:always"], text: "", signs: 0 } as BarState);
+      const file = path.join(home, "run", `state-${SESSION}.json`);
+      const st = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
+      await fs.writeFile(file, JSON.stringify({ ...st, pid: process.pid, helper: 999_999 }));
+      const out = await new Promise<string>((resolve) => {
+        const c = spawn(process.execPath, [path.resolve(import.meta.dirname, "../../../plugin/hooks/status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, NO_COLOR: "1", CLAUDE_CONFIG_DIR: home } });
+        let o = "";
+        c.stdout.on("data", (d) => (o += d));
+        c.on("close", () => resolve(o.trim()));
+        c.stdin.end(JSON.stringify({ session_id: "c", cwd: dir, workspace: { project_dir: dir, current_dir: dir } }));
+      });
+      expect(out).toContain("sara");
+      expect(out).not.toContain("always");
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("long names: a name of 20 signs is cut at 12", () => {
     expect([BAR_NAME, signs(barName("abcdefghijklmnopqrst"))]).toEqual([12, 12]);
     expect(barName("abcdefghijklmnopqrst")).toBe("abcdefghijk…");
@@ -294,7 +326,8 @@ describe("the bar: the rules", () => {
     expect([at("waiting_open", 59), at("waiting_open", 61)]).toEqual(["peer>● sara · waits<link", "peer>● sara<link"]);
     expect([at("queued", 59, "waits for sara's yes"), at("queued", 61, "waits for sara's yes")]).toEqual(["peer>● sara · waits for a yes<link", "peer>● sara<link"]);
     expect(at("refused", 5, "that session is not shared with you")).toBe("peer>● sara · not delivered<link");
-    expect(at("refused", 5, "that session ended before a yes")).toBe("peer>● sara · not delivered<link");
+    // (A message that asked first: the rows code's reason, not a failure of the way.)
+    expect(at("refused", 5, "that session ended before a yes")).toBe("peer>● sara · session ended<link");
     expect(at("sent", 1)).toBe("peer>● sara · sent<link");
     // A request that is two days old still waits for its answer.
     expect(barLine(barModel({ ep, contacts: [...contacts, { name: "ali", code: CODES.ali }], live: { state: "online" }, now, state: { requests_in: [{ from: CODES.ali, name: "ali", state: "pending", at: now - 2 * 86_400_000 }] } }))).toBe("peer>● sara · ali asks<link");
@@ -312,12 +345,13 @@ describe("the bar: the rules", () => {
     const state = { chat_apps: [{ id: "a1", name: "claude chat", at: now - 30 * 60_000 }, { id: "a2", name: "chatgpt chat", at: now - 2 * 60_000 }] };
     // Shared with this session: a1 with "It's me"; a2 is new and not shared here.
     const ep = { id: "e1", shares: [], chats: ["a1"], rows: { "mcp:a1": { row: "me" } } };
-    expect(chatDoor(ep, state, now)).toEqual({ apps: { a1: { name: "claude chat", at: now - 30 * 60_000, row: "me" } }, fresh: { name: "chatgpt chat", at: now - 2 * 60_000 } });
-    expect(barLine(barModel({ ep, contacts: [], state, live: { state: "online" }, door: chatDoor(ep, state, now), now }), { room: 99 })).toBe("peer>● claude chat is you · new: chatgpt chat<link");
+    // (The row of an app comes from the helper's checked rows, live.rows: chatDoor names the apps only.)
+    expect(chatDoor(ep, state, now)).toEqual({ apps: { a1: { id: "a1", name: "claude chat", at: now - 30 * 60_000 } }, fresh: { name: "chatgpt chat", at: now - 2 * 60_000 } });
+    expect(barLine(barModel({ ep, contacts: [], state, live: { state: "online", rows: { "mcp:a1": "me" } }, door: chatDoor(ep, state, now), now }), { room: 99 })).toBe("peer>● claude chat is you · new: chatgpt chat<link");
     // Once the person shared this session with the new app too, it stands in the list with its row, and nothing is amber.
     const both = { ...ep, chats: ["a1", "a2"], rows: { ...ep.rows, "mcp:a2": { row: "always" } } };
     expect(chatDoor(both, state, now).fresh).toBeNull();
-    expect(barLine(barModel({ ep: both, contacts: [], state, live: { state: "online" }, door: chatDoor(both, state, now), now }), { room: 99 })).toBe("peer>● claude chat is you, chatgpt chat always<link");
+    expect(barLine(barModel({ ep: both, contacts: [], state, live: { state: "online", rows: { "mcp:a1": "me", "mcp:a2": "always" } }, door: chatDoor(both, state, now), now }), { room: 99 })).toBe("peer>● claude chat is you, chatgpt chat always<link");
     // No app connected: nothing.
     expect(chatDoor({ id: "e1", shares: [] }, {}, now)).toEqual({ apps: {}, fresh: null });
   });

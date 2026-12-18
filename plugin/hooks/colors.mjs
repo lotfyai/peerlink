@@ -61,7 +61,11 @@ function sentWord(last, own) {
   const note = typeof last.note === "string" ? last.note : "";
   switch (last.state) {
     case "refused":
-      return / said no$/.test(note) ? ["said no", "wrong"] : ["not delivered", "wrong"];
+      // (A message that asked its owner first: what happened to it there, not a failure of the way. The rows code's notes.)
+      if (/ said no$/.test(note)) return ["said no", "wrong"];
+      if (/ took the access away$/.test(note)) return ["access taken away", "wrong"];
+      if (/ended before a yes/.test(note)) return ["session ended", "wrong"];
+      return ["not delivered", "wrong"];
     case "failed":
     case "expired":
       return ["not delivered", "wrong"];
@@ -145,12 +149,15 @@ export function barModel({ ep = null, contacts = [], state = null, live = null, 
 
   // Who can write here: the people, then the chat apps (a new one is the thing above until the person saw it).
   const senders = [];
-  const row = (code) => (ep?.rows && Object.hasOwn(ep.rows, code) && (ep.rows[code]?.row === "always" || ep.rows[code]?.row === "me") ? ep.rows[code].row : null);
+  // A strong row only as the helper of this session checked it (the rows code: rowsNow / chatRowOf, in run/state-<id>.json):
+  // never worked out here from endpoints.json. No live helper: no strong row (it ended with its helper).
+  const checked = live && typeof live === "object" && live.rows && typeof live.rows === "object" ? live.rows : {};
+  const row = (code) => (Object.hasOwn(checked, code) && (checked[code] === "always" || checked[code] === "me") ? checked[code] : null);
   for (const code of Array.isArray(ep?.shares) ? ep.shares : []) if (typeof code === "string" && !contact(code)?.blocked) senders.push({ name: nameOf(code), row: row(code) });
   const strongRow = (r) => (r === "always" || r === "me" ? r : null);
   for (const a of apps) {
     const name = barName(a.name);
-    if (name && name !== thing?.app && !senders.some((x) => x.name === name)) senders.push({ name, row: strongRow(a.row) ?? strongRow(door?.row) });
+    if (name && name !== thing?.app && !senders.some((x) => x.name === name)) senders.push({ name, row: typeof a.id === "string" ? row(`mcp:${a.id}`) : strongRow(door?.row) });
   }
   return { state: here, senders, thing };
 }
@@ -165,7 +172,7 @@ export function chatDoor(ep, state, now = Date.now()) {
   const apps = {};
   for (const id of Array.isArray(ep?.chats) ? ep.chats : []) {
     const a = known.find((x) => x.id === id);
-    if (a) apps[id] = { name: a.name, at: Number(a.at) || 0, row: ep?.rows?.[`mcp:${id}`]?.row ?? null };
+    if (a) apps[id] = { id, name: a.name, at: Number(a.at) || 0 };
   }
   // A new app needs a look (somebody else can have been faster with its address), until the person shared this session
   // with it: then it stands in the list with its row, as a person does.

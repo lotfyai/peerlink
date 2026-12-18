@@ -115,6 +115,13 @@ export async function main() {
       // (EPERM: the process is there, of another user. access-rows' rule.)
       if (e?.code !== "EPERM") live = null;
     }
+    // The strong rows hold only while the helper that checked them lives (a keeper can outlive a killed helper).
+    if (live && Number.isInteger(live.helper))
+      try {
+        process.kill(Number(live.helper), 0);
+      } catch (e) {
+        if (e?.code !== "EPERM") live = { ...live, rows: {} };
+      }
   } else live = null;
   const model = barModel({
     ep: ep ?? null,

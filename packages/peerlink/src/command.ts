@@ -993,7 +993,8 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   }
   // "It's me" for a person's account: the person's own choice, after a question that says plainly that this is a person
   // (and who: the username, the code, how and since when), also for a line that they typed (INV-M2). Never with no question.
-  if (row === "me" && !asked) {
+  // (Keys that nobody checked get no strong row at all: shareWith says why at once, with no question before it.)
+  if (row === "me" && !asked && picked.every((c) => c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm)) {
     const who = and(picked.map((c) => c.name));
     const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts (${whoIs(c)}), not one of your own sessions.`).join(" ")} With "It's me" your agent takes what comes from ${who} as written by you. Commands too.`;
     return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true));

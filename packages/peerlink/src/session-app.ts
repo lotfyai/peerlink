@@ -5,7 +5,7 @@ import { PREFIXED_COMMAND, PRIVATE_LINE, ROOT, clearLines, lastTurnStopped, proc
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
-import { WAIT_FOR_MODEL, accessOfMeta, barred, joinAccess, rowOf, shownText, type TurnAccess } from "./access.ts";
+import { WAIT_FOR_MODEL, accessOfMeta, barred, joinAccess, rowOf, rowsNow, shownText, type TurnAccess } from "./access.ts";
 import { Asks, type Asked } from "./ask.ts";
 import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo, inClosingLine, inOwnClosingLine, inPersonRead, NOT_READ, inOwnLine } from "./app.ts";
 import { CHAT_CODE, dropOldLevels, type Source } from "../../../plugin/hooks/approval.mjs";
@@ -48,8 +48,8 @@ import { ANSWER_WORDS, HAS_SESSION_HEAD, and, answer, done, failed, step } from 
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { chatGrant, chatLine, chatNewsLine, chatTagHere } from "./chat-share.ts";
-import { chatApp } from "./chat-store.ts";
+import { chatGrant, chatLine, chatNewsLine, chatRowOf, chatTagHere } from "./chat-share.ts";
+import { chatApp, chatApps, chatCode } from "./chat-store.ts";
 
 import type { AgentWindow } from "./window.ts";
 import { WakeSession } from "./wake-session.ts";
@@ -361,6 +361,7 @@ export class SessionApp extends PeerApp {
   protected override async accessTaken(): Promise<void> {
     await this.pruneAsks().catch((e) => this.log(`waiting messages not ended: ${(e as Error).message}`));
     await super.accessTaken();
+    await this.refreshCheckedRows().catch(() => {});
   }
   /** The session ends, or starts again: its strong rows end, and their senders hear that the owner is asked first again. */
   private async endStrongRows(session = this.session, keep: ReadonlySet<string> = new Set()): Promise<void> {
@@ -875,7 +876,32 @@ export class SessionApp extends PeerApp {
   barLive(): BarLive {
     const first = this.asks.first();
     const notice = this.barNotice && Date.now() - this.barNotice.at < 10 * 60_000 ? { notice: this.barNotice } : {};
-    return { state: this.sessionState(), ...(first ? { waits: { who: oneLine(first.name).slice(0, 40), more: this.asks.size - 1 } } : {}), ...notice };
+    return { state: this.sessionState(), ...(first ? { waits: { who: oneLine(first.name).slice(0, 40), more: this.asks.size - 1 } } : {}), ...notice, rows: this.checkedRows };
+  }
+
+  /**
+   * The strong rows of this session as the rows code checks them for THIS helper (rowsNow, chatRowOf), for the bar: the bar
+   * never shows a right that does not hold (coordinator's rule). Looked at again at the start, at every hook signal and after
+   * every change of access; the state file is written when they changed.
+   */
+  private checkedRows: Record<string, "always" | "me"> = {};
+  /** After a command of the person or of the agent: the bar's strong rows again (server.ts and runFromHook call it). */
+  async afterCommand(): Promise<void> {
+    await this.refreshCheckedRows().catch(() => {});
+  }
+  private async refreshCheckedRows(): Promise<void> {
+    const ep = isEndpointId(this.session) ? await endpointById(this.session).catch(() => null) : null;
+    const rows: Record<string, "always" | "me"> = {};
+    if (ep) {
+      for (const [code, r] of Object.entries(rowsNow(ep, await loadContacts(), process.pid).rows)) rows[code] = r.row;
+      for (const a of await chatApps().catch(() => [])) {
+        const r = chatRowOf(ep, a, process.pid);
+        if (r === "always" || r === "me") rows[chatCode(a.id)] = r;
+      }
+    }
+    if (JSON.stringify(rows) === JSON.stringify(this.checkedRows)) return;
+    this.checkedRows = rows;
+    this.writeSessionState();
   }
 
   /** run/state-<session>.json for the status bar (read by a small script; written only on a change). */
@@ -887,7 +913,8 @@ export class SessionApp extends PeerApp {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const file = path.join(dir, `state-${this.session}.json`);
-      const text = JSON.stringify({ ...live, pid: windowPid(), at: Date.now() });
+      // (`helper`: this process. The bar shows the strong rows only while it lives: they end with it.)
+      const text = JSON.stringify({ ...live, pid: windowPid(), helper: process.pid, at: Date.now() });
       // In one step (a temp file, then a rename): the bar and the hooks read this file at any moment, and a file that is
       // open for writing is empty for that moment. (Windows refuses a rename over a file that a reader has open: then the plain write.)
       const tmp = path.join(dir, `.tmp-state-${process.pid}`);
@@ -1068,6 +1095,8 @@ export class SessionApp extends PeerApp {
 
   constructor(opts: AppOptions & { bridge?: boolean }) {
     super(opts);
+    // The bar's strong rows: looked at again every 5 seconds too (a change by another helper or a terminal, a contact's new keys).
+    setInterval(() => void this.refreshCheckedRows().catch(() => {}), 5000).unref();
     if (opts.bridge !== false)
       this.bridge = new HookBridge(
         (s) => (s.event === "Pull" ? this.pull(s) : this.onHookSignal(s)),
@@ -2175,6 +2204,8 @@ export class SessionApp extends PeerApp {
     try {
       const r: { handled: boolean; say?: string; watch?: string; status?: string; mid?: boolean } = await this.runFastCommand(raw, opts);
       if (mid) r.mid = true;
+      // (The bar's strong rows after a line that can change them: written before the answer shows.)
+      await this.afterCommand();
       // The hook stopped waiting after 20 s (signal.mjs), so nobody saw this answer: show it as a notice.
       if (r.handled && r.say && Date.now() - t0 > 19_500) this.userNotice((r.say.split("\n")[0] ?? "").replace(/\.$/, "").slice(0, 160));
       return r;
@@ -2591,6 +2622,8 @@ export class SessionApp extends PeerApp {
 
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
   onHookSignal(s: HookSignal): unknown {
+    // (The bar's strong rows, as the rows code checks them now: a change of access, keys or helper shows at the next draw.)
+    void this.refreshCheckedRows().catch(() => {});
     // Another helper or a terminal asks whether this session holds the fence (fence.ts). It changes nothing here.
     if ((s.event as string) === "Fence")
       return endpointById(this.session)

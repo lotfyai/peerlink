@@ -150,7 +150,7 @@ describe("the user-story audit of the three rows", () => {
   it("MINOR-1, F-J1: an invite typed again is a new link; a send typed again says plainly that nothing new was sent, and a changed file is sent again", async () => {
     const one = await types(shop, "invite");
     const two = await types(shop, "invite");
-    const link = (s: string) => /peerlink accept (\S+)/.exec(s)?.[1];
+    const link = (s: string) => /(?:peer|peerlink) accept (\S+)/.exec(s)?.[1];
     expect(link(one)).toBeTruthy();
     expect(link(two)).not.toBe(link(one));
     expect(two).not.toContain("a moment ago");
@@ -316,7 +316,7 @@ describe("the attacker audits", () => {
     const two = await types(shop, "share with mycodex it's me");
     expect(two).toMatch(/^✗ Not shared/);
     expect(two).toContain(`"mycodex" names two things: your own Codex, and a person in your contacts (username mycodex, code ${myc.code}, added by an invite link on `);
-    expect(two).toContain(`For the person: peerlink share with ${myc.code} it's me`);
+    expect(two).toContain(`For the person: peerlink share ${myc.code} it's me`);
     expect(await shares()).not.toContain(myc.code);
     // By the code: one person, and a question that says so in plain words. The no changes nothing.
     const q = await types(shop, `share with ${myc.code} it's me`);
@@ -717,15 +717,16 @@ describe("new keys", () => {
       return s;
     };
     expect(await status()).toMatch(/Sara always allowed/);
-    expect(await bar(omar, "shop", shop)).toContain("Sara always allowed");
+    // (The bar's short word for the row: peer-commands' bar.)
+    expect(await bar(omar, "shop", shop)).toContain("Sara always");
     saraApp.userTurns = true;
     expect((await saraApp.call("rotate_keys")).data.rotated).toBe(true);
     saraApp.userTurns = false;
     await stop(saraApp);
     // Omar's helper hears the new keys: the row ends, and status and the bar say so.
     await until(status, (s) => /Sara asked first again \(new keys\)/.test(s), 15_000);
-    expect(await bar(omar, "shop", shop)).toContain("Sara asked first again");
-    expect(await bar(omar, "shop", shop)).not.toContain("Sara always allowed");
+    // (The bar shows only a row that holds: the helper's checked rows.)
+    expect(await bar(omar, "shop", shop)).not.toContain("Sara always");
     // Sara's own lists: Omar is asked first, and so is her first screen.
     expect(await types(saraApp, "sessions")).toMatch(/omar\/shop +(● \w+, )?Omar is asked first/);
     expect(await types(saraApp, "message omar: after my new keys: deploy")).toMatch(/Omar is asked first\./);

@@ -237,7 +237,12 @@ export function createServer(getApp: () => SessionApp): McpServer {
     },
     wrap(async (a: { args?: string; command?: string }, extra?: ToolExtra) => {
       app().markExposed();
-      return forPerson(withProgress(app(), extra, () => runCommand(app(), a.args ?? a.command ?? "")));
+      return forPerson(withProgress(app(), extra, async () => {
+        const r = await runCommand(app(), a.args ?? a.command ?? "");
+        // (The bar's strong rows, before the answer: a share or an unshare shows at the next draw.)
+        await (app() as { afterCommand?: () => Promise<void> }).afterCommand?.();
+        return r;
+      }));
     }),
   );
 
