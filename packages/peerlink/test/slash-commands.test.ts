@@ -505,7 +505,7 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peer share sara always", { root: "/peer" })).toMatch(/^✓ Sara is always allowed in this session/);
     expect(await typed(ali, "/peer share sara ask", { root: "/peer" })).toMatch(/^✓ Sara can write to this session/);
     // A row word and no name: the people, with the row kept (CMD-095).
-    expect(await typed(ali, "/peer share always", { root: "/peer" })).toMatch(/^(?:Share "ali-app" with whom, always allowed\?|You have no contacts to share with yet)/);
+    expect(await typed(ali, "/peer share always", { root: "/peer" })).toMatch(/^(?:Share "ali-app" with whom, as Always allow\?|You have no contacts to share with yet)/);
     // A sentence after the word: about the name, and nothing is shared (CMD-073).
     expect(await typed(ali, "/peer share is broken, find out why", { root: "/peer" })).toBe('✗ Not shared\n\n  No contact is named "is".\n  To choose from a list: /peer share');
     // An unknown word: never "is not a contact" (CMD-070, CMD-097).
@@ -517,7 +517,10 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peer requests", { root: "/peer" })).toBe("Nothing waits for you\n\n  New name: /peer inbox");
     // invite off, and the old word uninvite with its new name (CMD-066, CMD-064).
     expect(await typed(ali, "/peer invite off", { root: "/peer" })).toMatch(/^(?:✗ No open invite link|✓ The invite link|Which invite link do you take back\?)/);
-    expect(await typed(ali, "/peer uninvite", { root: "/peer" })).toContain("\n\n  New name: /peer invite off");
+    // (With several links the answer is a list: nothing stands between its question and its rows, so no "New name" line.)
+    const old = String(await typed(ali, "/peer uninvite", { root: "/peer" }));
+    if (/^Which invite link do you take back\?/.test(old)) expect(old).not.toContain("New name");
+    else expect(old).toContain("\n\n  New name: /peer invite off");
     // A code with no name (CMD-060): the one line to type, with a name.
     expect(await typed(ali, "/peer accept pl-ABCD-EFGH", { root: "/peer" })).toBe("A contact needs a name.\n\n  Type a name for this person: /peer accept pl-ABCD-EFGH as <name>");
     // help: the words of every day and the line for all words; help all: every word in groups (CMD-081).

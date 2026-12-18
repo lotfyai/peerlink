@@ -207,6 +207,14 @@ describe("names", () => {
     await expect(w1.renameSession("sara")).rejects.toThrow(/contact named "Sara"/);
   });
 
+  it("SEL-035: a row word with no name: the question names the row as the rows do", async () => {
+    await contact("Sara");
+    const a = appFor((await project("one")).id);
+    expect(await say(a, "share always")).toBe('Share "one" with whom, as Always allow?');
+    expect(await say(a, "share it's me")).toBe('Share "one" with whom, as It\'s me?');
+    expect(await say(a, "share ask first")).toBe('Share "one" with whom, as Ask first?');
+  });
+
   it("SEL-017: a reply to a message from a terminal, and the person shares two sessions: rows with the text, and Not now", async () => {
     const sara = await contact("Sara");
     await updateState((s) => {
@@ -771,7 +779,11 @@ describe("sharing", () => {
     // In the inbox: the code, and two rows; the first one gives the line to type with a name (CMD-060).
     a.promptRun = true;
     expect(await say(a, "inbox")).toBe(`${kim.code} wrote to you and is not a contact`);
-    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ then: string }> } }).choose.options.map((o) => o.then)).toEqual([`accept ${kim.code}`, `deny ${kim.code}`]);
+    // (The row says that the code becomes the contact's name: SEL-040.)
+    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options).toEqual([
+      { label: `Take as a contact, with the name ${kim.code}`, then: `accept ${kim.code}` },
+      { label: "No", then: `deny ${kim.code}` },
+    ]);
     expect(await say(a, `accept ${kim.code}`)).toBe(`A contact needs a name.\n\n  Type a name for this person: peerlink accept ${kim.code} as <name>`);
     expect(await say(a, `deny ${kim.code}`)).toContain("To stop new tries: peerlink block");
     expect(await say(a, "accept pl-AAAA-AAAA as Eve")).toContain("did not ask to write to you");
