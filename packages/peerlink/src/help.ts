@@ -7,7 +7,7 @@ const EVERY_DAY: Group = {
   rows: [
     ["message sara: <text>", "write to a session of Sara, or to your own"],
     ["reply <text>", "answer the newest message"],
-    ["message sara: <text> @a.png", "a file goes with the text (a pasted picture too)"],
+    ["message sara: <text> @a.png", "a file goes with it (a pasted picture too)"],
     ["share sara", "Sara can write to this session (ask, always, me)"],
     ["unshare sara", "stop it"],
     ["inbox", "what waits for your yes or no"],

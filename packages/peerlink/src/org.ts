@@ -382,7 +382,7 @@ export async function orgStart(id: Identity, typed: string, how: "session" | "te
  * the wait list (register.js).
  */
 export const codeOnItsWay = (hint: string): string =>
-  answer(done(`A mail with a code is on its way to ${hint}`), { notes: ["The code works for 15 minutes."], next: "To use the code: peerlink <the 8 digits>" });
+  answer(done(`A mail with a code is on its way to ${hint}`), { notes: ["Type the 8 digits here. The code works for 15 minutes."], next: "To use the code: peerlink <the 8 digits>" });
 
 /** The texts of a mail's code that the org and the email of a username share. */
 export const PUBLIC_BOX = answer(failed("Everybody can open this mailbox"), { notes: ["Use a mailbox that only you can open."] });

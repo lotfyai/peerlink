@@ -411,7 +411,7 @@ describe("the texts", () => {
     expect(texts[4]).toContain(`✓ You are in the org ${D}, managed by sara\n`);
     // The four facts of the one consent text: the domain, who sees the username, that no session is reached, how to leave.
     for (const t of texts) {
-      expect(t).toMatch(new RegExp(`^✓ You are in the org ${D.replace(".", "\\.")}\\n`));
+      expect(t).toMatch(new RegExp(`^✓ You are in the org ${D.replace(".", "\\.")}(?:, managed by \\S+)?\\n`));
       expect(t).toMatch(/sees? your username/);
       expect(t).toMatch(/They reach no session of yours\./);
       expect(t).toMatch(/\n {2}To leave the org: peerlink org leave$/);

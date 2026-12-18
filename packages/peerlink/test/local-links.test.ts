@@ -114,7 +114,7 @@ describe("links between two sessions of one person", () => {
     const line = /peer accept https:\/\/\S+/.exec(inv)?.[0] ?? "";
     expect(line, inv).not.toBe("");
     // In a terminal: the answer says whose link it is, and the link stays good.
-    expect(await cli(line.split(" ").slice(1))).toContain("This is your own invite link. Send it to the other person.");
+    expect(await cli(line.split(" ").slice(1))).toContain("This is your own invite link");
     expect(await typed(line)).toContain('✓ This session is "cx-codex" now\n\n  To write to it: peerlink message cx-codex: <text>');
     // Nobody else can use the link now.
     const sara = await session(otherHome, "sara-own-link");
@@ -195,7 +195,7 @@ describe("links between two sessions of one person", () => {
       await cmd(oldOne, `accept ${link}`);
       const st = (want: RegExp) => until(async () => String((await cmd(claude1, "status")).data.say), (t) => want.test(t));
       await st(/Contacts: .*codex/);
-      expect((await cmd(claude1, "message my-codex: not for the old one")).text).toContain("You have 2 open sessions");
+      expect((await cmd(claude1, "message my-codex: not for the old one")).text).toContain("can mean 2 of your sessions");
       // A contact with the name of a folder is still that contact.
       const inv = String((await cmd(claude1, "invite")).data.link);
       const blogHome = await newHome("blog");

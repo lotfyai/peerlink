@@ -170,7 +170,7 @@ describe("joining, in a session of Claude Code", () => {
     expect(await agent(omar, `peerlink ${code}`)).toContain("The agent never handles your address or its code");
     // A turn that another person's text started: never.
     await omar.peerTurn("sara");
-    expect(await agent(omar, code)).toMatch(/the agent does not handle|works only in a turn the user started/);
+    expect(await agent(omar, code)).toMatch(/The agent never handles your address|works only in a turn the user started/);
     await omar.signal({ event: "Stop" });
     expect((await json<{ org?: { open?: number } }>("omar", "state.json")).org?.open).toBeGreaterThan(Date.now());
     await second.close();

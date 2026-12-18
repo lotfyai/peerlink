@@ -144,7 +144,7 @@ describe("the same words in the terminal", () => {
     for (const args of [["message", "sara:", "hi"], ["invite", "omar"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["share", "with", "sara"]]) {
       const r = await cli(args);
       expect(r.code, args.join(" ")).toBe(2);
-      expect(r.err, args.join(" ")).toMatch(args[0] === "share" ? /belongs to one session[\s\S]*In the chat box of that Claude Code or Codex session, type: peerlink share with sara\n$/ : /needs a person\n\n {2}A script or another program runs it here\.\n {2}In your own terminal or chat box, type: peerlink /);
+      expect(r.err, args.join(" ")).toMatch(args[0] === "share" ? /belongs to one session[\s\S]*In the chat box of that session, type: peerlink share with sara\n$/ : /needs a person\n\n {2}A script or another program runs it here\.\n {2}In your own terminal or chat box, type: peerlink /);
     }
     const req = await cli(["requests"]);
     expect(req.code, req.err).toBe(0);

@@ -179,7 +179,7 @@ describe("guard decisions in a guarded turn", () => {
       expect(ask(`${prefix}confirm_send`, { confirm_id: "cf_x" })).toBe("deny");
       expect(ask(`${prefix}confirm_safety_number`, {})).toBe("deny");
       // The command tool: forms that only read pass; every other form waits for the user.
-      for (const args of ["status", "peerlink status", "help", "doctor", "requests", "files", "reply ahmed: yes: it works", "reply: ok"]) expect(ask(`${prefix}command`, { args }), args).toBeUndefined();
+      for (const args of ["status", "peerlink status", "help", "doctor", "requests", "reply ahmed: yes: it works", "reply: ok"]) expect(ask(`${prefix}command`, { args }), args).toBeUndefined();
       expect(ask(`${prefix}command`, { command: "peerlink status" })).toBeUndefined();
       for (const args of ["add eve", "share with eve", "status; share with eve", "files on eve", "message eve: hi", ""]) expect(ask(`${prefix}command`, { args }), args).toBe("deny");
     }

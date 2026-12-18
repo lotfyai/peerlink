@@ -5117,7 +5117,13 @@ export class PeerApp {
     // Why one person did not get it, in one sentence (the answers for one person have more lines).
     const why = (r: unknown) => (String(r).replace(/^✗ [^\n]*\n+/, "").trim().split(/\n|(?<=\.) /)[0] ?? "").replace(/\.$/, "");
     const reasonOf = (r: Record<string, unknown>) =>
-      r.status === "not_sent" ? why(r.reason) : (String(r.say ?? "").split("\n")[0] ?? "").replace(/^[✗○]\s*/, "").replace(/^Not (?:sent|delivered)(?: again)?:?\s*/i, "").replace(/\.$/, "");
+      r.status === "not_sent"
+        ? why(r.reason)
+        : // (The reason, never the next step: the first line that says something after "Not sent".)
+          (String(r.say ?? "")
+            .split("\n")
+            .map((l) => l.trim().replace(/^[✗○]\s*/, "").replace(/^Not (?:sent|delivered)(?: again)?:?\s*/i, "").replace(/\.$/, ""))
+            .find((l) => l && !/^To [^:]{1,60}: /.test(l)) ?? "it was not sent");
     const not = results.flatMap((r, i): Row[] => (isNot(r) ? [["Not sent", `${nameOf(i)}: ${reasonOf(r)}`]] : []));
     const unknown = results.flatMap((r, i): Row[] => (r.status === "unknown" ? [["Not known", `${nameOf(i)}: it is not known if it arrived; do not send it again`]] : []));
     // All of them closed: one line that names them.

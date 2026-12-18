@@ -152,7 +152,7 @@ describe("the relay does not answer, or refuses", () => {
 
   it("a long hash is refused as a possible secret, and the answer names the way for a real hash", async () => {
     const hash = "0123456789abcdef".repeat(4);
-    await expect(app.sendMessage(ids.Sara!.code, "Sara", `the sha is ${hash}`)).rejects.toThrow(/possible key or token.*Is it no secret.*Tell the user: they can put it in a file and send it themselves: peerlink message <name>: @<path>/);
+    await expect(app.sendMessage(ids.Sara!.code, "Sara", `the sha is ${hash}`)).rejects.toThrow(/possible key or token.*Is it no secret.*Tell the user: they can put it in a file and send it with a message themselves: peerlink message <name>: @<path>/);
     expect(sends()).toEqual([]);
   });
 
@@ -168,7 +168,7 @@ describe("the relay does not answer, or refuses", () => {
     expect(say("rate_limited", "max 300 messages per day to one code")).toContain("It ends at midnight UTC");
     expect(say("rate_limited", "max 30 messages per minute")).toContain("Wait a minute");
     expect(say("rate_limited", "max 5 new contact requests per day")).toContain("peerlink invite");
-    expect(say("unknown_code", "this code is not registered")).toContain("not on the peerlink server any more");
+    expect(say("unknown_code", "this code is not registered")).toContain("is not on peerlink any more");
     expect(say("unauthorized", "request time too far from relay time")).toContain("clock is wrong");
     expect(say("offline", "no internet")).toBe("peerlink is not connected, so nothing was sent to Sara Ali: no internet");
     expect(say("something_new", "x")).toBeUndefined();
@@ -492,7 +492,7 @@ describe("command words", () => {
     expect((await app.runFromHook("message sara: tell her the plan we discussed")).handled).toBe(false);
     expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✓ Sent to /);
     // (The same send again within 30 seconds: it says first that nothing new went out.)
-    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✗ Not sent again[\s\S]*Nothing new was sent \(a moment ago: [^\n]*\)\. To send again, wait 30 s\.$/);
+    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✗ Not sent again[\s\S]*Nothing new was sent\. To send it once more, wait 30 seconds\.$/);
   });
 
   it("a wrong clock is named once in a tool result and always in status", async () => {

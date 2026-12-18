@@ -65,7 +65,7 @@ describe("a typed message with no name", () => {
 
   it("a short name that is nobody is never a text for the last person: the rows, with the last one first (CMD-091)", async () => {
     const say = await typed(ali, "message omar: the keys are in the drawer");
-    expect(say).toMatch(/^Who gets "omar: the keys are in the drawer"\?\n\n {2}No contact is named "omar"\.\n\n {4}1 {2}sara\/payments {3}\(the last one\)\n/);
+    expect(say).toMatch(/^Who gets "omar: the keys are in the drawer"\?\n\n {2}No contact is named "omar"\.\n\n {4}1 {2}Not now\n {4}2 {2}sara\/payments {3}\(the last one\)\n/);
     expect(say).not.toMatch(/Sent to/);
   });
 
@@ -125,9 +125,9 @@ describe("a typed message with no name", () => {
   it("a pasted picture that peerlink cannot find: nothing goes out, and the answer names the way by path (pictures.test.ts sends one)", async () => {
     await ali.signal({ event: "Stop" });
     const say = await typed(ali, "message sara/payments: this is the photo [Image #1]");
-    expect(say).toBe("✗ Not sent\n\n  peerlink cannot find the picture that you pasted.\n  To send it by its path: peerlink send sara the file <path>");
+    expect(say).toBe("✗ Not sent\n\n  [Image #1] is not in this session. Paste the picture again.");
     // With no name: the one this conversation wrote to last.
-    expect(await typed(ali, "message [Image #2] and this one")).toMatch(/To send it by its path: peerlink send sara the file <path>$/);
+    expect(await typed(ali, "message [Image #2] and this one")).toMatch(/\[Image #2\] is not in this session\. Paste the picture again\.$/);
     await new Promise((r) => setTimeout(r, 300));
     expect(sara.events.some((e) => /Image #/.test(e.content))).toBe(false);
   });

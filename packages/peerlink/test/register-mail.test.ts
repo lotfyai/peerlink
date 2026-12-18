@@ -159,8 +159,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect(await row(rows[0]!)).toEqual([
       "peer>●<link   ✓ A mail with a code is on its way to s···@gmail.com",
       " ",
-      "  The code works for 15 minutes.",
-      "  Type the 8 digits and press Enter.",
+      "  Type the 8 digits here. The code works for 15 minutes.",
     ]);
     // The wait: a list over the empty box, its default row "Later" marked (it changes nothing); the hint is in the list only.
     expect(await typed("")).toEqual(["Code from the mail to s···@gmail.com", "Type the 8 digits and press Enter", "❯ Later", "  Send a new mail", FOOT]);

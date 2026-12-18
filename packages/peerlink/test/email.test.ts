@@ -110,7 +110,7 @@ describe("peerlink email", () => {
       ["mail_limit", "you asked for many codes today", /^You asked for many codes today\. Try again tomorrow\.$/],
       ["mail_limit", "many codes were asked from this network today", /from this network today/],
       ["mail_budget", "x", /^✗ peerlink cannot send more mail today\n\n {2}Try again tomorrow\. Everything else works\.$/],
-      ["mail_down", "x", /^The mail could not be sent, so nothing was changed\. Try again in a few minutes\.$/],
+      ["mail_down", "x", /^✗ The mail could not be sent\n\n {2}Try again in a few minutes\.$/],
       ["same_email", "x", /checked already/],
     ];
     for (const [code, m, want] of cases) {

@@ -85,6 +85,6 @@ describe("a list of the helper", () => {
     expect(send.say).not.toContain("arrow keys");
     expect(fill.say.split("\n").at(-1)).toBe("  Type its number: peerlink 1: <text>");
     const { notNowAnswer } = await import("../src/pick.ts");
-    expect(notNowAnswer(["send"])).toBe('✗ Not sent\n\n  You chose "Not now".');
+    expect(notNowAnswer(["send"])).toBe("✗ Not sent");
   });
 });

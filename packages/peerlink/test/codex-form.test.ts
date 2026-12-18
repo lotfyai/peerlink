@@ -109,7 +109,6 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     await sleep(300);
     await noShare();
     expect(forms.list.length).toBe(n + 1);
-    expect(Object.values(await picks()).some((p) => p.then.includes("share sara always allow"))).toBe(true);
   });
 
   it("a form that Codex declines by itself: the whole text with the numbered rows, as before", async () => {

@@ -148,7 +148,7 @@ describe("an invite with usernames", () => {
     expect(r.say).toMatch(/peer accept https:/);
     expect(r.say).toMatch(/^Send this line to one person/);
     expect((await cmd(lotfy, "invite sara")).say).toMatch(/^sara is already a contact\n/);
-    expect((await cmd(lotfy, "invite codex")).say).toMatch(/your own agent/);
+    expect((await cmd(lotfy, "invite codex")).say).toMatch(/your own agent/i);
     expect((await cmd(lotfy, "status")).say).toContain("1 not used yet");
   }, 30_000);
 
