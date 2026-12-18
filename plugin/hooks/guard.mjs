@@ -1044,7 +1044,11 @@ async function main() {
     if (!input) throw new Error("unreadable hook input");
   }
   let taint = readTaint();
+  // Whether this call told the helper of itself (TurnState): in every guarded turn the helper hears of each tool call,
+  // so a Stop that is followed by a tool call is known to be not the end of the turn (M1 of the fourth review).
+  let told = false;
   if (!taint) {
+    told = true;
     // No guard file. The helper may still know of a peer message in this turn (pushed into a
     // running turn, or read with read_held); without a helper no message can arrive.
     input ??= await readInput();
@@ -1072,6 +1076,7 @@ async function main() {
   // removes a webhook's allowed commands. Ask the helper when it matters.
   if (typeof taint.hook === "string") {
     input ??= await readInput();
+    told = true;
     const r = await turnStateOf(findHelpers(input?.session_id));
     if (r === "timeout") taint = { ...taint, hook: null };
     else if (r && typeof r === "object" && r.tainted === true && r.hook !== taint.hook) taint = { ...taint, hook: null };
@@ -1082,6 +1087,7 @@ async function main() {
   // the turn read a file that the owner did not see.
   if (taint.access === "allowed" || taint.access === "yes") {
     input ??= await readInput();
+    told = true;
     const r = await turnStateOf(findHelpers(input?.session_id));
     if (!r || r === "timeout" || typeof r !== "object" || r.tainted !== true || r.access !== taint.access) taint = { ...taint, access: r && typeof r === "object" && r.tainted === true && ACCESS.has(r.access) ? r.access : null };
   }
@@ -1123,6 +1129,7 @@ async function main() {
     const turn = { exposed: taint.exposed === true, allowed, task, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
+    if (!told) await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "ToolSeen", ...(typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) }, 300)));
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
       taint = { ...taint, exposed: true };
       writeTaint(taint);

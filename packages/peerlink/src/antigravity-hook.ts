@@ -19,7 +19,7 @@ import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
 import { homeFile } from "./fsutil.ts";
 import { randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 type Rec = Record<string, unknown>;
@@ -85,6 +85,25 @@ function runCommand({ args, prefixed }: { args: string; prefixed: boolean }): Re
 
 // ------------------------------------------------------------------ a turn starts
 
+/**
+ * agy holds a message that the person types while a turn runs until that turn ends (its setting queuedMessages: "queue",
+ * the default; antigravity.google/docs/cli/reference). Then a typed prompt at agy's first model call starts a new turn: the
+ * proof that the turn before it ended (session-app.ts endProven). Another value anywhere in the settings, a --settings flag
+ * or a file that cannot be read: no proof.
+ */
+function holdsTyped(dataDir: string | null, args: string): boolean {
+  if (!dataDir || /(^|\s)--settings\b/.test(args)) return false;
+  let j: unknown = {};
+  try {
+    j = JSON.parse(readFileSync(path.join(dataDir, "settings.json"), "utf8"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
+  }
+  const other = (v: unknown, depth: number): boolean =>
+    depth < 6 && v !== null && typeof v === "object" && Object.entries(v as Rec).some(([k, x]) => (k === "queuedMessages" && x !== "queue") || other(x, depth + 1));
+  return !other(j, 0);
+}
+
 async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promise<void> {
   const conversation = str(input.conversationId);
   // A subagent of this window: no turn of its own. The guard of the window's turn counts for its tools too.
@@ -96,6 +115,8 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   // Its first prompt: the person made this conversation in the open window (/clear), so the window keeps its session.
   const fresh = steps?.length === 1;
   const base = { session_id: conversation, ...(dataDir ? { data_dir: dataDir } : {}), ...(fresh ? { fresh } : {}) };
+  // (Only for a typed prompt, below: agy held it until the turn before it ended.)
+  const over = holdsTyped(dataDir, agy.args) ? { turn_over: true } : {};
   let [helper = null, ...others] = findHelpers() as Helper[];
   if (!typedTurn(steps)) return void (helper && (await messagesGoIn(helper, base)));
 
@@ -115,7 +136,7 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   if (!helper && !agyWithoutScreen(agy.args) && openedBefore(conversation)) helper = await wakeHelper(agy.pid, { cwd: str(input.cwd), conversation, data_dir: dataDir, again: true });
   if (!helper) return;
   // After Esc there is no "Stop" hook: the last turn is over in any case, because the person could send a new prompt.
-  await Promise.all([helper, ...others].map((h) => request(h, { event: "Stop", ...base, user_typed: true }, 1000)));
+  await Promise.all([helper, ...others].map((h) => request(h, { event: "Stop", ...base, ...over, user_typed: true }, 1000)));
   if (run) {
     const r = await request(helper, { ...runCommand(run), ...base }, 20_000, "timeout");
     if (r === "timeout") return end("peerlink is still working on this. In a moment, type: peerlink status");
@@ -123,9 +144,12 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
     if (a.handled === true && typeof a.say === "string") return end(a.say, PRIVATE_LINE.test(run.args));
     if (a.handled !== false && /^(?:message|reply|task|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check: peerlink status");
   }
-  const facts = { event: "UserPromptSubmit", ...base, user_typed: true, tainted: false, said: text.trim().length <= 200 ? text.trim() : "", tells_last: true, last: lastAnswer(steps?.filter((s) => s.type !== "USER_INPUT") ?? null) };
+  // (The guard file that is there: a helper that started again in a guarded turn adopts it.)
+  const file = readTaint() as { tainted?: unknown; from?: unknown } | null;
+  const facts = { event: "UserPromptSubmit", ...base, ...over, ...(file?.tainted === true ? { guard: { tainted: true, from: typeof file.from === "string" ? file.from.slice(0, 80) : "a peer" } } : {}), user_typed: true, tainted: false, said: text.trim().length <= 200 ? text.trim() : "", tells_last: true, last: lastAnswer(steps?.filter((s) => s.type !== "USER_INPUT") ?? null) };
   const [r] = await Promise.all([request(helper, facts, 1500), ...others.map((h) => request(h, facts, 1500))]);
-  clearTaint();
+  // (A turn that goes on keeps its guard file: a helper that starts again reads it.)
+  if (rec(r).tainted !== true) clearTaint();
   const notes = [str(rec(r).notice), ...(await notices(helper))].filter(Boolean);
   // The first turn with the model after the helper woke: peerlink's rules (agy heard none from the sleeping server).
   const rules = str(rec(r).context).slice(0, 8000);

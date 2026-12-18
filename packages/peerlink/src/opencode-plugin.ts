@@ -536,7 +536,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       taskOf.delete(e.sessionID);
     }
     const still = taint.get(e.sessionID);
-    send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, said: (e.prompt?.text ?? "").trim().length <= 200 ? (e.prompt?.text ?? "").trim() : "", tainted: Boolean(still), ...(still ? { from: still } : {}) });
+    // (idle: no turn of the session ran, by OpenCode's own events. Only that ends a guarded turn: session-app.ts endProven.)
+    send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, idle: !busy.has(e.sessionID), said: (e.prompt?.text ?? "").trim().length <= 200 ? (e.prompt?.text ?? "").trim() : "", tainted: Boolean(still), ...(still ? { from: still } : {}) });
   });
 
   /** A file that another person sent (peerlink's inbox folder). */

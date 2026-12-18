@@ -69,6 +69,18 @@ export interface HookSignal {
   notification_type?: string;
   reason?: string;
   source?: string;
+  /** Codex: the turn that the hook runs in (its hook inputs name it): a new id is a new turn (session-app.ts endProven). */
+  turn_id?: string;
+  /** OpenCode's plugin, a typed prompt: no turn of the session ran (the program's own events). */
+  idle?: boolean;
+  /** Antigravity's prompt hook: agy holds typed messages until a turn ends, so this typed prompt starts a new turn. */
+  turn_over?: boolean;
+  /** Stop that the hook sends after the person's Esc (the agent's own mark in its record). */
+  interrupted?: boolean;
+  /** Notification from peerlink's module in Claude Code: it read the session's own state (idle). */
+  checked?: boolean;
+  /** A typed prompt: the guard file that the hook found (a helper that started again adopts it). */
+  guard?: { tainted?: unknown; from?: unknown };
   /** msg_ids is exact (possibly empty): do not fall back to "every pushed message". */
   exact?: boolean;
   /** "Pull" (Antigravity CLI): the hook event to apply after the pull. */

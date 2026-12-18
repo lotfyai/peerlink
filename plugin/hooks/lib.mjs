@@ -715,25 +715,6 @@ export function lastTurnStopped(file, since = 0) {
   return false;
 }
 
-/**
- * Did the model write or call a tool after this moment (ms)? The agent's own record (Claude Code, Codex) says it: after
- * a Stop that another Stop hook blocked, the model goes on, so that turn is not over (session-app.ts turnOver).
- */
-export function modelAfter(file, since) {
-  for (const line of lastLines(file)) {
-    let j;
-    try {
-      j = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const codex = j?.payload?.type;
-    const model = j?.type === "assistant" || codex === "agent_message" || codex === "function_call" || (codex === "message" && j.payload.role === "assistant");
-    if (model && Date.parse(j?.timestamp) > since) return true;
-  }
-  return false;
-}
-
 /** Was Claude Code started with peerlink enabled as a channel? (reads its own command line) */
 export function launchedWithChannel() {
   const pid = claudePid();

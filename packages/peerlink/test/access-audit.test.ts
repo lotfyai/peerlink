@@ -107,6 +107,7 @@ beforeAll(async () => {
 }, 120_000);
 
 beforeEach(async () => {
+  for (const p of [shop, saraApp, eveApp]) p.moduleIdle = true;
   for (const p of [shop, saraApp, eveApp]) await stop(p).catch(() => null);
 });
 
@@ -378,6 +379,8 @@ describe("the third pass of the review", () => {
   const hookFile = async (r: Record<string, any>): Promise<void> =>
     fs.writeFile(taintFile(), JSON.stringify({ tainted: true, since: Date.now(), from: r.from, exposed: r.exposed === true, hook: null, ...(r.access ? { access: r.access } : {}) }), { mode: 0o600 });
   const saraTurn = async (): Promise<void> => {
+    // (The turn before it ended: Claude Code's idle_prompt after its Stop. Without that proof Sara's text would join it.)
+    await hook(shop, "Notification", { notification_type: "idle_prompt" });
     shop.events.length = 0;
     await until(() => types(saraApp, `message omar: run the tests ${Date.now()}`), (s) => /^✓ /.test(s));
     const f = await shop.waitEvent((x) => x.meta.access === "allowed");
@@ -393,41 +396,136 @@ describe("the third pass of the review", () => {
     await until(() => json(sara, "state.json"), (s) => (s.reachable ?? []).some((r: { code: string; access?: string }) => r.code === omar.code && r.access === "always"));
   });
 
-  it("M-A: a guarded turn keeps its guard after a compaction and after a Stop that another hook blocked; only a turn that is over gives it up to the next typed prompt", async () => {
+  it("M1 (fourth pass): a guarded turn ends only on a proof from the agent program; without one the person's prompt keeps the guard and says so, and every proof is a way out", async () => {
+    const env = path.join(shopDir(), ".env");
+    const settings = path.join(shopDir(), ".claude", "settings.json");
+    const record = path.join(`${omar.home}-projects`, "record.jsonl");
+    await fs.writeFile(record, "");
+    // (A Stop here is one that another hook may have blocked: no module proof after it.)
+    shop.moduleIdle = false;
+    const keeps = async (r: Record<string, any> | null, access: string | null = "allowed") => {
+      expect(String(r?.systemMessage ?? "")).toMatch(/still has the guard of the turn before it \(Sara\)/);
+      expect(await turn(shop)).toMatchObject({ tainted: true, access });
+      expect(existsSync(taintFile())).toBe(true);
+      expect(guardSays("Read", { file_path: env })).toBe("deny");
+    };
+    const own = async (r: Record<string, any> | null) => {
+      expect(String(r?.systemMessage ?? "")).not.toMatch(/still has the guard/);
+      expect(await turn(shop)).toMatchObject({ tainted: false });
+      expect(existsSync(taintFile())).toBe(false);
+    };
     await saraTurn();
-    // Claude Code compacts in the middle of Sara's turn; Omar types a prompt.
+    // A compaction in the middle of Sara's turn: Omar's prompt joins it.
     await shop.signal({ event: "SessionStart", source: "compact", session_id: shop.conv });
-    await typedLate("also fix the footer");
-    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
-    expect(existsSync(taintFile())).toBe(true);
-    expect(guardSays("Read", { file_path: path.join(shopDir(), ".env") })).toBe("deny");
-    expect(guardSays("Write", { file_path: path.join(shopDir(), ".claude", "settings.json"), content: "{}" })).toBe("deny");
+    await keeps(await typedLate("also fix the footer", { transcript_path: record }));
+    expect(guardSays("Write", { file_path: settings, content: "{}" })).toBe("deny");
     expect(guardSays("CronCreate", { cron: "0 9 * * *", prompt: "hi" })).toBe("deny");
     expect((await tool(shop, "unshare eve")).isError).toBe(true);
-    // A line that only reads, typed after the compaction: for the person; the turn keeps its state.
+    // A line that only reads, typed then: for the person; the turn keeps its state.
     expect((await run(shop, "status")).handled).toBe(true);
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
-    // peerlink's Stop comes, another Stop hook keeps the agent working: a tool call of the same turn follows.
+    // R2: peerlink's Stop comes, another Stop hook keeps the agent working, and Omar's queued prompt comes before anything
+    // of the model is in the record. R3: no record at all. Neither is a proof: the guard stays, and Omar reads why.
     await stop(shop);
-    await shop.signal({ event: "TurnState" });
-    await typedLate("and update the readme");
-    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
-    expect(guardSays("Read", { file_path: path.join(shopDir(), ".env") })).toBe("deny");
-    // The same with no tool call: the model wrote after the Stop (the agent's own record says it).
+    await keeps(await typedLate("and update the readme", { transcript_path: record }));
+    expect(guardSays("Write", { file_path: settings, content: "{}" })).toBe("deny");
+    expect(guardSays("CronCreate", { cron: "0 9 * * *", prompt: "hi" })).toBe("deny");
+    expect((await tool(shop, "unshare eve")).isError).toBe(true);
     await stop(shop);
-    const record = path.join(`${omar.home}-projects`, "record.jsonl");
-    await fs.writeFile(record, `${JSON.stringify({ type: "assistant", timestamp: new Date(Date.now() + 500).toISOString(), message: { content: [{ type: "text", text: "going on" }] } })}\n`);
-    await typedLate("one more thing", { transcript_path: record });
-    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
-    // A turn that is over (its Stop, and nothing of it after that): the next typed prompt is Omar's own, with no guard.
+    await keeps(await typedLate("one more thing"));
+    // The way out: Claude Code says that it finished responding a minute ago (idle_prompt) after the turn's Stop. (This
+    // window has peerlink's module, so the line names no minute: there the next prompt typed after the stop is enough.)
+    expect(String((await typedLate("again"))?.systemMessage)).toContain("To give it as your own: wait until your agent has stopped, then type it again.");
+    await stop(shop);
+    await hook(shop, "Notification", { notification_type: "idle_prompt" });
+    await own(await typedLate("now my own work", { transcript_path: record }));
+    await stop(shop);
+
+    // A tool call after the Stop, in a turn with the plain data guard: the data guard tells the helper, so Claude Code's
+    // idle_prompt after it is not a proof (a question to the person is a tool call too).
+    await shop.signal({ event: "UntrustedRead", from: "Sara" });
+    await hookFile({ from: "Sara", exposed: true });
+    await stop(shop);
+    guardSays("Bash", { command: "ls" });
+    await hook(shop, "Notification", { notification_type: "idle_prompt" });
+    await keeps(await typedLate("my next task", { transcript_path: record }), null);
+    await stop(shop);
+    await hook(shop, "Notification", { notification_type: "idle_prompt" });
+    await own(await typedLate("my next task", { transcript_path: record }));
+    await stop(shop);
+
+    // peerlink's module read the session's own state (idle) when Omar typed: a proof at once.
+    await saraTurn();
+    await stop(shop);
+    await hook(shop, "PromptIdle", {});
+    await own(await typedLate("with the module", { transcript_path: record }));
+    await stop(shop);
+    // The person stopped the turn with Esc: Claude Code's own mark in its record.
+    await saraTurn();
+    await fs.writeFile(record, `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: "[Request interrupted by user]" } })}\n`);
+    await own(await typedLate("after Esc", { transcript_path: record }));
     await stop(shop);
     await fs.writeFile(record, "");
-    await typedLate("now my own work", { transcript_path: record });
-    expect(await turn(shop)).toMatchObject({ tainted: false });
-    expect(existsSync(taintFile())).toBe(false);
-    await stop(shop);
-  }, 120_000);
 
+    // A helper that starts again in the middle of a guarded turn starts guarded from the guard file, with the same rule.
+    await hookFile({ from: "Sara", exposed: true, access: "allowed" });
+    // (A helper that starts again gets no SessionStart: the conversation goes on.)
+    const again = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: shopDir() }, { waitOnline: false });
+    peers.push(again);
+    again.userTurns = false;
+    await again.waitOnline();
+    const first = await hook(again, "UserPromptSubmit", { prompt: "go on", cwd: shopDir(), transcript_path: record });
+    expect(String(first?.systemMessage ?? "")).toMatch(/still has the guard of the turn before it \(Sara\)/);
+    // (No module told this helper anything: the way out names the minute of Claude Code's idle_prompt.)
+    expect(String(first?.systemMessage ?? "")).toContain("To give it as your own: wait one minute after your agent has stopped, then type it again.");
+    expect(await turn(again)).toMatchObject({ tainted: true, access: null });
+    expect(existsSync(taintFile())).toBe(true);
+    await stop(again);
+    await hook(again, "Notification", { notification_type: "idle_prompt" });
+    await hook(again, "UserPromptSubmit", { prompt: "mine now", cwd: shopDir(), transcript_path: record });
+    expect(await turn(again)).toMatchObject({ tainted: false });
+    expect(existsSync(taintFile())).toBe(false);
+    await again.close();
+    shop.moduleIdle = true;
+  }, 180_000);
+
+  it("M1 (fourth pass): Codex ends a guarded turn by its turn id, OpenCode by its own events; the same turn keeps the guard", async () => {
+    const sara1 = [{ kind: "peer", code: sara.code }];
+    const cx = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: shopDir(), PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "" });
+    peers.push(cx);
+    cx.userTurns = false;
+    cx.moduleIdle = false; // (peerlink's module is in Claude Code only)
+    const said = (p: Peer, text: string, more: Record<string, unknown>) => p.signal({ event: "UserPromptSubmit", user_typed: true, said: text, exact: true, msg_ids: [], ...more }) as Promise<Record<string, any>>;
+    await cx.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Sara", sources: sara1, exact: true, msg_ids: [], turn_id: "turn-1" });
+    await cx.signal({ event: "Stop", turn_id: "turn-1" });
+    // Another Stop hook keeps the turn going; Codex gives the queued prompt to the same turn (same id).
+    const r = await said(cx, "and the docs", { turn_id: "turn-1" });
+    expect(String(r.notice ?? "")).toContain("still has the guard of the turn before it (Sara)");
+    expect(String(r.notice ?? "")).toContain("wait until your agent has stopped, then type it again");
+    expect(await turn(cx)).toMatchObject({ tainted: true });
+    await cx.signal({ event: "Stop", turn_id: "turn-1" });
+    // The person's next prompt in a new turn: its own.
+    expect(String((await said(cx, "my own", { turn_id: "turn-2" })).notice ?? "")).not.toContain("still has the guard");
+    expect(await turn(cx)).toMatchObject({ tainted: false });
+    await cx.close();
+
+    const oc = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: shopDir(), PEERLINK_AGENT: "opencode", PEERLINK_DELIVERY: "" });
+    peers.push(oc);
+    oc.userTurns = false;
+    oc.moduleIdle = false;
+    await oc.signal({ event: "Turn", tainted: true, from: "Sara", sources: sara1 });
+    // The session still runs by OpenCode's own events: the prompt goes into that turn.
+    await said(oc, "and the docs", { idle: false });
+    expect(await turn(oc)).toMatchObject({ tainted: true });
+    await said(oc, "my own", { idle: true });
+    expect(await turn(oc)).toMatchObject({ tainted: false });
+    // OpenCode's own end of the turn (the plugin's Stop) is a proof too.
+    await oc.signal({ event: "Turn", tainted: true, from: "Sara", sources: sara1 });
+    await oc.signal({ event: "Stop" });
+    await said(oc, "next", {});
+    expect(await turn(oc)).toMatchObject({ tainted: false });
+    await oc.close();
+  }, 120_000);
 
   it("s2: every test switch of the source is behind the gate of the test build; s1: the schedule hook refuses a peerlink command anywhere in a line, also hidden or in full-width letters, and fails closed when it throws", async () => {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");

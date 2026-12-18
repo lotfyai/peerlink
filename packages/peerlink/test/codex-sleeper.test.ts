@@ -85,8 +85,9 @@ class Codex {
   guard(command: string) {
     return this.hook(["guard.mjs"], { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
   }
-  prompt(text: string) {
-    return this.hook(["signal.mjs", "UserPromptSubmit"], { hook_event_name: "UserPromptSubmit", prompt: text });
+  /** (turn: Codex names the turn of each hook; a new id is a new turn.) */
+  prompt(text: string, turn = "t") {
+    return this.hook(["signal.mjs", "UserPromptSubmit"], { hook_event_name: "UserPromptSubmit", prompt: text, turn_id: turn });
   }
   /** What the prompt filter does for a typed peerlink command. */
   wake(): boolean {
@@ -188,7 +189,8 @@ describe.each([
     await c.prompt("and be quick");
     expect((await c.guard("ls"))?.hookSpecificOutput.permissionDecision).toBe("deny");
     await c.hook(["signal.mjs", "Stop"], { hook_event_name: "Stop" });
-    await c.prompt("now list the files");
+    // (The person's prompt after the end is in a new turn of Codex: a new turn id, the proof that the guarded turn ended.)
+    await c.prompt("now list the files", "t2");
     expect(await c.guard("ls")).toBeNull();
     await c.close();
     expect(await names(/^[hztiw]-/)).toEqual([]);

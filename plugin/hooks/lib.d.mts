@@ -23,7 +23,6 @@ export function processInfo(pid: number): { ppid: number; args: string };
 export function shellScreen(file: unknown, prompt?: string): string;
 /** Did the user stop the last turn (Esc)? Read from the agent's own record of the session (its transcript file). */
 export function lastTurnStopped(file: unknown, since?: number): boolean;
-export function modelAfter(file: unknown, since: number): boolean;
 /** Send one JSON line to the helper; its answer, null (no helper, or it ended), or `onTimeout` after waitMs. */
 export function request(helper: { sock?: string } | null, msg: unknown, waitMs?: number, onTimeout?: unknown): Promise<unknown>;
 /** How well a helper fits a Codex conversation: 3 its own, 2 the same folder, 1 a folder inside the other, 0 not its helper. */

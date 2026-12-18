@@ -161,6 +161,9 @@ export class Peer {
         c.on("error", reject);
       });
     if (!this.keepTurn) await send({ event: "Stop", ...(typeof last === "string" ? { last } : {}) });
+    // (peerlink's module in Claude Code: the session became idle, and the person typed while no turn ran.)
+    if (!this.keepTurn && this.moduleIdle) await send({ event: "Notification", notification_type: "idle_prompt", checked: true });
+    if (!this.keepTurn && this.moduleIdle) await send({ event: "PromptIdle" });
     await new Promise<void>((resolve, reject) => {
       const c = net.connect(reg.sock);
       c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, said, last, exact: true, msg_ids: [] })}\n`));
@@ -173,7 +176,21 @@ export class Peer {
   }
 
   /** Send any hook signal to this helper (as Claude Code's or Codex's hooks do); returns its answer. */
+  /**
+   * The session as peerlink's module in Claude Code sees it: the session's own state becomes idle after each Stop (no other
+   * Stop hook keeps the agent working), and a line that the person types while no turn runs comes with the module's proof
+   * (session-app.ts endProven). Off: no proof (the tests of the rule itself).
+   */
+  moduleIdle = true;
+
   async signal(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    if (this.moduleIdle && !this.turnOpen && ((msg.event === "UserPromptSubmit" && msg.user_typed === true) || (msg.event === "RunCommand" && msg.terminal !== true))) await this.signal({ event: "PromptIdle" }).catch(() => null);
+    const r = await this.signalOnce(msg);
+    if (msg.event === "Stop" && this.moduleIdle) await this.signalOnce({ event: "Notification", notification_type: "idle_prompt", checked: true }).catch(() => null);
+    return r;
+  }
+
+  private async signalOnce(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     if (msg.event === "Stop") this.turnOpen = false;
     else if (msg.event === "UserPromptSubmit") this.turnOpen = true;
     const file = path.join(this.home, "run", `h-${this.pid}.json`);
