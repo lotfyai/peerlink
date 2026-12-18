@@ -136,7 +136,7 @@ peerlink had no review by an outside security company yet. The complete model, w
 
 | Agent | Version | A message wakes an idle session |
 | --- | --- | --- |
-| Claude Code | 2.1.129 or newer (Windows: 2.1.139) | yes (in VS Code: it shows at your next prompt) |
+| Claude Code | 2.1.129 or newer (Windows: 2.1.295) | yes (in VS Code: it shows at your next prompt) |
 | Codex | 0.170.0 or newer | yes |
 | Antigravity CLI (`agy`) | 1.5.32 or newer | yes |
 | OpenCode 2 | 2.5.1 or newer | yes; set up with `--agent opencode`, start with `peerlink opencode` |

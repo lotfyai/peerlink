@@ -570,6 +570,18 @@ export async function setup(ctx: OcContext): Promise<() => void> {
 
   // The guard.
   const permHook = await ctx.permission.hook("evaluate", (e) => {
+    // The guard fails closed: an error in it refuses the call while any turn of this folder is guarded.
+    try {
+      evaluate(e);
+    } catch (err) {
+      log(`guard failed: ${(err as Error).message}`);
+      if (taint.size) {
+        e.effect = "deny";
+        e.message = "peerlink guard: the guard failed on this call, so it is blocked.";
+      }
+    }
+  });
+  function evaluate(e: Parameters<Parameters<typeof ctx.permission.hook>[1]>[0]): void {
     const from = guardFrom(e.sessionID);
     if (!from) {
       // The user's own turn, and the agent opens a received file: from now on this turn is guarded.
@@ -607,7 +619,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     if (!d) return;
     e.effect = d.effect;
     e.message = d.message;
-  });
+  }
 
   return () => {
     stopped = true;

@@ -66,9 +66,10 @@ const PKG_NAME = "peerlink-cli";
  * The oldest Claude Code that was tried with everything: typed commands, a message that wakes an idle session (plugin
  * monitors), and the guard. What newer versions add is used when it is there: the process id for hooks (CLAUDE_PID), the
  * block after a failed hook (2.1.295), and hooks modules (the list over the input box, "/pe", the clean answer).
- * Windows: the hooks start Node.js directly with `args`, which came in 2.1.139 (without them the guard would not run).
+ * Windows: the hooks start Node.js directly with `args` (2.1.139), and the guard must fail closed also when Node.js cannot
+ * start or its file is missing: only onFailure "block" does that there (2.1.295), so that is the Windows minimum.
  */
-export const MIN_CLAUDE = process.platform === "win32" ? "2.1.139" : "2.1.129";
+export const MIN_CLAUDE = process.platform === "win32" ? "2.1.295" : "2.1.129";
 /** Advanced mode only (channels): the plugin marketplace, pinned to this version's release tag. */
 export const DEFAULT_MARKETPLACE = `lotfyai/peerlink#v${VERSION}`;
 /** The public peerlink server. `--relay` or PEERLINK_RELAY picks another one; PEERLINK_DEFAULT_RELAY="" means none. */
