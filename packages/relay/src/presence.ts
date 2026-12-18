@@ -218,7 +218,7 @@ export class Mailbox extends MailboxBase {
     const me = this.requireKeys();
     const payload = { ...data, code: me.code };
     try {
-      if (fromCode === me.code) await this.notify(event, text, payload, fromSession);
+      if (fromCode === me.code) await this.senderNotice(event, text, payload, fromSession, true);
       else await this.env.MAILBOX.getByName(fromCode).senderNotice(event, text, payload, fromSession);
     } catch (e) {
       // The sender may be on another relay: its timeline then shows only what the receipts told it.
@@ -227,10 +227,14 @@ export class Mailbox extends MailboxBase {
   }
 
   /** RPC from a recipient's Mailbox on this relay. */
-  async senderNotice(event: string, text: string, data: Record<string, string | number>, session: string | null): Promise<void> {
-    this.req();
+  async senderNotice(event: string, text: string, data: Record<string, string | number>, session: string | null, own = false): Promise<void> {
+    if (!own) this.req();
     if (!isCode(data.code)) return;
-    await this.notify(event, text, data, session && isSessionName(session) ? session : null);
+    const to = session && isSessionName(session) ? session : null;
+    // "That session closed" and "it appears offline" are true in this moment only: for the sending session if it is open,
+    // and kept nowhere. (What the closed session did not read comes from its own helper, as a receipt.)
+    if (event === "peer_closed" || event === "peer_lost") return this.tell(event, text, data, to);
+    await this.notify(event, text, data, to);
   }
 
   // ---------------------------------------------------------------- deadlines

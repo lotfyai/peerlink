@@ -2466,13 +2466,35 @@ export class MailboxBase extends DurableObject<Env> {
     return { moved: 0 };
   }
 
-  /** Create a sealed "system" envelope for the owner. session null = every online session (or the next one to connect). */
-  protected async notify(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
+  /** A sealed "system" envelope for the owner. */
+  private async sealed(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<Envelope> {
     const me = this.requireKeys();
     const id = ulid();
     const plain: SystemPlain = { t: "system", id, to: me.code, ts: Date.now(), event, text, ...(data ? { data } : {}) };
     const ct = await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk));
-    const env: Envelope = { v: 1, id, kind: "system", from: "relay", to: me.code, session, hop: 0, ts: Date.now(), ciphertext: toB64(ct) };
+    return { v: 1, id, kind: "system", from: "relay", to: me.code, session, hop: 0, ts: Date.now(), ciphertext: toB64(ct) };
+  }
+
+  /**
+   * A notice of the server that is true only in this moment ("that session closed"): it goes to the open session, or to
+   * every open one when none is named, and nothing keeps it. No session open: dropped.
+   */
+  protected async tell(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
+    const live = this.sockets().filter((s) => session === null || s.a.session === session);
+    if (!live.length) return;
+    const frame = `{"t":"env","seq":${-(1 + Math.floor(Math.random() * 2 ** 46))},"env":${JSON.stringify(await this.sealed(event, text, data, session))}}`;
+    for (const s of session === null ? live : [newestOf(live)!]) {
+      try {
+        s.ws.send(frame);
+      } catch {
+        /* closed under us */
+      }
+    }
+  }
+
+  /** A notice of the server that waits for the owner. session null = every online session (or the next one to connect). */
+  protected async notify(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
+    const env = await this.sealed(event, text, data, session);
     const live = this.sockets();
     if (session !== null) {
       const m = live.filter((s) => s.a.session === session);

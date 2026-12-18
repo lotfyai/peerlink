@@ -151,6 +151,24 @@ describe("on-demand liveness", () => {
     for (const x of [ac, cc]) x.close();
   });
 
+  it("'closed' is told to the sender only while its own session is open: a sender that is closed gets no notice later, and no row keeps one", async () => {
+    const { a, b, ac, bc } = await setup();
+    bc.auto = true;
+    await sendTo(ac, a, b, "work in progress", "worker");
+    await bc.next((x) => x.t === "env");
+    // The sender closes first, then the session that has its message.
+    ac.close();
+    await sleep(100);
+    bc.ws.send(JSON.stringify({ t: "bye" }));
+    bc.close();
+    await sleep(300);
+    expect((await sql<{ n: number }>(a.code, "SELECT COUNT(*) AS n FROM envelopes"))[0]!.n).toBe(0);
+    const back = await connect(a, "sender");
+    await sleep(300);
+    expect(back.frames.filter(isSys)).toEqual([]);
+    back.close();
+  });
+
   it("waiting for approval is no relay notice any more (it travels in an encrypted receipt); an invisible mailbox tells nobody 'closed'", async () => {
     const { a, b, ac, bc } = await setup();
     await sendTo(ac, a, b, "needs approval");

@@ -232,7 +232,7 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "step 3: a message of a person is not kept any more (see the test below); a webhook event, a chat question and a notice of the server still are",
+  "mailbox.envelopes": "a message of a person, a contact request and the notice 'that session closed' are not kept any more. Still kept: a receipt and a hidden notice between two helpers for a person who is closed (step 3b), 'accepted your invite' (step 8), a webhook event (nd-hooks), a chat question (nd-chat)",
   "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
   "mailbox.files_in": "step 4",
   "bucket.object": "step 4: the bucket and its code go away",
