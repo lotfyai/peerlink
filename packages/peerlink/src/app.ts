@@ -2487,7 +2487,9 @@ export class PeerApp {
     await updateState((s) => {
       s.files_sent = [...(s.files_sent ?? []), ...manifests.map((m) => ({ id: m.id, msg_id: msgId, name: m.name, size: m.size, to: c.code, to_name: c.name, state: "uploaded" as const, at: Date.now(), live: true as const, session: this.session, csize: m.csize }))].slice(-500);
     });
-    const info: SentInfo = { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}) };
+    // (A message with files that the owner started in their own turn is theirs, as a text is: its answer comes back as the
+    // answer to their message, with no question: sendNow's rule.)
+    const info: SentInfo = { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(!this.turnView.tainted && !extra.reply_to ? { own: true as const } : {}) };
     let r: SendResult;
     try {
       r = await this.sendEnvelope(env, c.relay, null);
