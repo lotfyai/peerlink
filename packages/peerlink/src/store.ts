@@ -146,7 +146,12 @@ export interface LocalLink {
   implicit?: true;
 }
 
+/** What a message shows that waited at the server before 0.3.0 (the update of the server dropped it). */
+export const OLD_WAIT_NOTE = "not sent: it waited at the peerlink server, and the server keeps no waiting message since its update. Send it again if it still matters";
+
 export interface StateFile {
+  /** 1: the records of messages that waited at the server before 0.3.0 say that they were not sent (see updateState). */
+  nothing_stored?: number;
   v: 1;
   /** Relays where this identity is registered. */
   relays: Record<string, { registered_at: number }>;
@@ -391,6 +396,16 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     if (s.key_notices) s.key_notices = s.key_notices.filter((r) => now - r.at < WEEK);
     if (s.key_notices && !s.key_notices.length) delete s.key_notices;
     if (s.notices_out && !s.notices_out.length) delete s.notices_out;
+    // Before 0.3.0 the server kept a message for a closed session ("waits for that session to open"). The server of 0.3.0
+    // keeps none, and its update dropped what waited there: such a record never says "waits" again (one time, at the first
+    // write of this version).
+    if (!s.nothing_stored) {
+      for (const o of s.outgoing ?? []) {
+        const last = o.timeline?.at(-1)?.state;
+        if ((last === "waiting_open" || last === "queued") && !o.timeline!.some((e) => e.state === "delivered")) addToTimeline(o, "refused", now, OLD_WAIT_NOTE);
+      }
+      s.nothing_stored = 1;
+    }
     for (const r of s.requests_out ?? []) if (r.state === "sent" && now - r.at > WEEK) r.state = "expired";
     for (const o of s.outgoing ?? []) if (o.timeline?.length === 1 && o.timeline[0]!.note === REQUEST_NOTE && now - o.sent_at > WEEK) addToTimeline(o, "expired", now, "they did not accept your contact request in 7 days");
     if (s.outgoing) {

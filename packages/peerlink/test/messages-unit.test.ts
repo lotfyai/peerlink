@@ -12,7 +12,7 @@ import { endpointForDir } from "../src/endpoints.ts";
 import { loadOrCreateIdentity, type Identity } from "../src/identity.ts";
 import { RelayCallError } from "../src/relay-client.ts";
 import { SessionApp } from "../src/session-app.ts";
-import { addToTimeline, loadState, updateContacts, updateState, type Contact, type FileIn, type OutgoingRecord } from "../src/store.ts";
+import { OLD_WAIT_NOTE, addToTimeline, loadState, updateContacts, updateState, type Contact, type FileIn, type OutgoingRecord } from "../src/store.ts";
 
 const RELAY = "https://relay.test";
 const END = (c: string) => `e${c.repeat(19)}`;
@@ -172,6 +172,27 @@ describe("the relay does not answer, or refuses", () => {
     expect(say("unauthorized", "request time too far from relay time")).toContain("clock is wrong");
     expect(say("offline", "no internet")).toBe("peerlink is not connected, so nothing was sent to Sara Ali: no internet");
     expect(say("something_new", "x")).toBeUndefined();
+  });
+});
+
+describe("after the update to 0.3.0", () => {
+  it("a message that waited at the server before says that it was not sent; a delivered one stays as it was", async () => {
+    const rec = (id: string, timeline: OutgoingRecord["timeline"]): OutgoingRecord => ({ id, to: ids.Sara!.code, name: "Sara", sent_at: 1, timeline }) as OutgoingRecord;
+    const state = JSON.parse(await fs.readFile(path.join(home, "state.json"), "utf8")) as Record<string, unknown>;
+    delete state.nothing_stored;
+    state.outgoing = [
+      rec("w1", [{ state: "sent", at: 1 }, { state: "waiting_open", at: 2 }]),
+      rec("w2", [{ state: "sent", at: 1 }, { state: "queued", at: 2 }]),
+      rec("d1", [{ state: "sent", at: 1 }, { state: "delivered", at: 2 }, { state: "queued", at: 3 }]),
+    ];
+    await fs.writeFile(path.join(home, "state.json"), JSON.stringify(state));
+    await updateState(() => {});
+    const out = (await loadState()).outgoing!;
+    expect(out.map((o) => stateOf(o))).toEqual([OLD_WAIT_NOTE, OLD_WAIT_NOTE, "waits, that session is closed or busy"]);
+    // One time only: a later record of an older server keeps its words.
+    const now = Date.now();
+    await updateState((st) => void st.outgoing!.push({ ...rec("w3", [{ state: "sent", at: now }, { state: "waiting_open", at: now }]), sent_at: now }));
+    expect(stateOf((await loadState()).outgoing!.at(-1)!)).toBe("waits for that session to open");
   });
 });
 

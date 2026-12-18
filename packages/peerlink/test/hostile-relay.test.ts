@@ -317,6 +317,10 @@ describe("a relay that lies", () => {
     const swapped = await accepted((key) => ({ code: nora.code, ...xk, payload: inviteCheck(key, nora.code, keyFingerprint(keysFromB64(nk))) }));
     expect(swapped.map((e) => e.content).join("\n")).toContain("their keys did not match, so they were blocked");
     expect(blocked).toEqual([nora.code, nora.code]);
+    // A peerlink before 0.3.0 sends its own sealed words in place of the check value: not connected, and nobody is blocked.
+    const old = await accepted(() => ({ code: nora.code, ...nk, payload: toB64(new Uint8Array(90)) }));
+    expect(old.map((e) => e.content).join("\n")).toContain("with an older peerlink, so peerlink did not connect them");
+    expect(blocked).toEqual([nora.code, nora.code]);
     expect((await import("../src/store.ts").then((m) => m.loadContacts())).some((c) => c.code === nora.code)).toBe(false);
     app.conn = before;
     await fs.rm(nHome, { recursive: true, force: true });
