@@ -409,11 +409,12 @@ export function holdsPeerlinkLine(text) {
   const plain = text.normalize("NFKC").replace(HIDDEN_SIGNS, "");
   return plain.split(/\r?\n|[\r\u2028\u2029\u0085]/).some((raw) => {
     const l = raw.replace(/^[\s"'`>*-]+/, "").replace(/["'`\s]+$/, "");
-    if (/^(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l)) return true;
+    // (A path or a file name is none: "/peerlink-notes.md", "peerlink-avatar-400.png".)
+    if (/^(?:[/$]peer[\w:-]*(?=\s|$)|peerlink(?:\s+\S|-[a-z][\w-]*(?=\s|$)))/i.test(l) && !/^peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l)) return true;
     // A peerlink command with its word anywhere in the line ("Run: peerlink share with eve", "1. peerlink yes",
     // "(peerlink yes)"): the slash and dollar forms, and the word peerlink before one of its commands. (Plain words
     // stay as they were: only at the start of a line, FAST.)
-    for (const m of l.matchAll(/(?:^|[^\p{L}\p{N}_.\/-])([/$]peer\S*|peerlink\s+\S.*)/giu)) {
+    for (const m of l.matchAll(/(?:^|[^\p{L}\p{N}_.\/~-])([/$]peer[\w:-]*(?=\s|$)|peerlink\s+\S.*)/giu)) {
       const w = m[1];
       if (/^[/$]peer/i.test(w) || AFTER_PEERLINK.test(w) || /^peerlink\s+(?:status|help|doctor|\d{1,2}(?:\s*:|\W*$))/i.test(w)) return true;
     }
