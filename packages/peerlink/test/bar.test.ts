@@ -73,7 +73,9 @@ describe("the bar: every state of the table", () => {
       const colored = await bar({});
       expect(plain(colored), s.name).toBe(s.text);
       const sign = s.text[5]!;
-      expect(colored.startsWith(`peer>${rgb({ "●": dark.online, "○": dark.lost, "✗": dark.failed, "–": dark.closed }[sign]!)}${sign}\x1b[39m `), s.name).toBe(true);
+      // (Online and shared with nobody: the dot is gray, as its dim word. Green is only for a session somebody can write to.)
+      const alone = sign === "●" && s.text.startsWith("peer>● not shared");
+      expect(colored.startsWith(`peer>${rgb(alone ? dark.closed : { "●": dark.online, "○": dark.lost, "✗": dark.failed, "–": dark.closed }[sign]!)}${sign}\x1b[39m `), s.name).toBe(true);
       const thing = s.text.includes(" · ") ? s.text.slice(s.text.indexOf(" · ") + 3, -"<link".length) : null;
       if (s.thing === "amber") expect(colored, s.name).toContain(` · ${rgb(dark.lost)}${thing}\x1b[39m<link`);
       else if (s.thing === "red") expect(colored, s.name).toContain(` · ${rgb(dark.failed)}${thing}\x1b[39m<link`);
@@ -317,6 +319,19 @@ describe("the bar: the rules", () => {
     expect(model({}, { state: "online", update: true })).toBe("peer>● sara · update ready<link");
     // A message from a person who is blocked now is no thing.
     expect(barLine(barModel({ ep, contacts: [{ name: "sara", code: CODES.sara, blocked: true }], state: inbox(1), live: { state: "online" }, now }))).toBe("peer>● not shared<link");
+  });
+
+  it("the dot is green only when somebody can write here: online and not shared has a gray dot", () => {
+    const dark = STATUS_COLORS.dark;
+    const code = (hex: string) => `38;2;${parseInt(hex.slice(1, 3), 16)};${parseInt(hex.slice(3, 5), 16)};${parseInt(hex.slice(5, 7), 16)}`;
+    const shared = barLine(barModel({ ep: { id: SESSION, shares: [CODES.sara] }, contacts: [{ name: "sara", code: CODES.sara }], state: {}, live: { state: "online" } }), { palette: dark });
+    const alone = barLine(barModel({ ep: { id: SESSION, shares: [] }, contacts: [], state: {}, live: { state: "online" } }), { palette: dark });
+    expect(shared.replace(/\x1b\[[0-9;]*m/g, "")).toBe("peer>● sara<link");
+    expect(alone.replace(/\x1b\[[0-9;]*m/g, "")).toBe("peer>● not shared<link");
+    // The colour right before the dot.
+    const before = (line: string) => /\x1b\[([0-9;]+)m●/.exec(line)?.[1];
+    expect(before(shared)).toBe(code(dark.online));
+    expect(before(alone)).toBe(code(dark.closed));
   });
 
   it("a good thing stays 10 minutes; what waits or went wrong stays an hour at most; a need stays until it is answered", () => {
