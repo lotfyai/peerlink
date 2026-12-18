@@ -1052,14 +1052,17 @@ export default plainPlugin({ home: ${jsString(home)} });
  * tui.js: each OpenCode window loads it. It writes one small file while the window is open (its process id and folder), so
  * that the plugin in OpenCode's server knows that a person can see this folder: peerlink never sends a prompt into a
  * folder that no window shows (OpenCode's shared server keeps a folder for up to an hour after its window closed).
+ * It also offers a question of peerlink as a list for the arrow keys (PEERLINK_LISTS).
  */
 export function opencodeTuiPart(home: string): string {
   return `${OPENCODE_PART_MARKER}
-// An OpenCode window is open in this folder, while this process runs. (No connection, no other file.)
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// An OpenCode window is open in this folder, while this process runs. (No connection.) A question of peerlink that the
+// person asked for here opens as a list for the arrow keys.
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const RUN = ${jsString(path.join(home, "run"))};
+${PEERLINK_LISTS}
 
 export default {
   id: "peerlink",
@@ -1078,11 +1081,102 @@ export default {
       } catch {}
     };
     process.once("exit", gone);
-    return gone;
+    const lists = peerlinkLists(ctx, dir);
+    return () => {
+      lists();
+      gone();
+    };
   },
 };
 `;
 }
+
+/**
+ * The part of tui.js that offers a question of peerlink as a list for the arrow keys: OpenCode's own ui.dialog.select,
+ * drawn in this window, which only a key press of the person answers. It offers the share list that the person's own
+ * prompt asked for ("share with sara": pick.ts savePicks marks it `own`), never a list of the agent's own call. The row
+ * that changes nothing is marked (the list's own "not now" row, else "Not now"), so Enter by habit changes nothing. A
+ * chosen row goes back as the person's own line ("peerlink share sara always allow"), and only while that list is still
+ * the newest question of this folder's session (its id). It reads peerlink's files only. Returns its end.
+ */
+const PEERLINK_LISTS = `
+export function peerlinkLists(ctx, dir, since = Date.now()) {
+  const ui = ctx?.ui;
+  const client = ctx?.client;
+  if (typeof ui?.dialog?.select !== "function" || typeof client?.session?.prompt !== "function") return () => {};
+  const home = path.dirname(RUN);
+  const NOT_NOW = "not-now";
+  const clean = (t) =>
+    String(t ?? "")
+      .replace(/\\u001b(?:\\[[0-9;:?]*[ -\\/]*[@-~]|\\][^\\u0007\\u001b]*(?:\\u0007|\\u001b\\\\)?|.)?/g, "")
+      .replace(/[\\u0000-\\u001f\\u007f-\\u009f]+/g, " ")
+      .trim()
+      .slice(0, 200);
+  const read = (name) => {
+    try {
+      return JSON.parse(readFileSync(path.join(home, name), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const dirs = new Set([dir]);
+  try {
+    dirs.add(realpathSync(dir));
+  } catch {}
+  // The person's own question of this folder's session that waits now (10 minutes, as pick.ts), made after "since".
+  const waiting = () => {
+    const byDir = read("endpoints.json")?.byDir ?? {};
+    const picks = read("state.json")?.picks ?? {};
+    for (const [key, e] of Object.entries(byDir)) {
+      if (![...dirs].some((d) => key === d + "#opencode" || key.startsWith(d + "#opencode#"))) continue;
+      const p = typeof e?.id === "string" ? picks[e.id] : null;
+      if (!p || p.own !== true || typeof p.id !== "string" || typeof p.at !== "number" || p.at < since || Date.now() - p.at > 600000) continue;
+      if (!Array.isArray(p.then) || !p.then.length || !Array.isArray(p.labels) || p.labels.length !== p.then.length || !p.then.every((t) => typeof t === "string")) continue;
+      return p;
+    }
+    return null;
+  };
+  const dialog = (q) => {
+    const own = q.then.findIndex((t) => /^not (?:now|yet)$/i.test(t.trim()));
+    const options = q.then.map((t, i) => ({ title: String(i + 1) + "  " + (clean(q.labels[i]) || clean(t)), value: i === own ? NOT_NOW : String(i) }));
+    if (own < 0) options.push({ title: "Not now: change nothing", value: NOT_NOW });
+    return { title: clean(q.question) || "Choose one:", options, current: NOT_NOW };
+  };
+  const offered = new Set();
+  let stamp = 0;
+  let busy = false;
+  const look = async () => {
+    if (busy) return;
+    let at;
+    try {
+      at = statSync(path.join(home, "state.json")).mtimeMs;
+    } catch {
+      return;
+    }
+    if (at === stamp) return;
+    stamp = at;
+    const q = waiting();
+    const route = ui.router?.current?.();
+    if (!q || offered.has(q.id) || route?.type !== "session" || typeof route.sessionID !== "string") return;
+    offered.add(q.id);
+    busy = true;
+    try {
+      const v = await ui.dialog.select(dialog(q));
+      if (typeof v !== "string" || v === NOT_NOW) return;
+      const row = q.then[Number(v)];
+      // (A row that needs a text: the person types it. The row must still be of the newest question here.)
+      if (typeof row !== "string" || row.endsWith(":") || waiting()?.id !== q.id) return;
+      await client.session.prompt({ sessionID: route.sessionID, text: "peerlink " + row });
+    } catch {
+    } finally {
+      busy = false;
+    }
+  };
+  const timer = setInterval(() => void look(), 400);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+`;
 
 /** The files of peerlink's OpenCode plugin folder. */
 const OPENCODE_PARTS = ["server.js", "tui.js"] as const;

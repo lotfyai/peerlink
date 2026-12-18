@@ -116,6 +116,11 @@ export interface PickList {
   labels?: string[];
   /** The question of the list, in one line ("How can sara use "shop"?"). */
   question?: string;
+  /**
+   * The agent's list of a share that the person's own prompt asked for (pick.ts savePicks): OpenCode's window offers its
+   * rows for the arrow keys, and a row goes back as the person's own line. A number still takes none of it.
+   */
+  own?: true;
 }
 
 /** A file someone sent to one of this person's sessions. */
