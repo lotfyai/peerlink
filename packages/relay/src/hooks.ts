@@ -232,10 +232,15 @@ export class HookPass {
     });
   }
 
-  /** A frame "hook_ok" of a helper. Only the connection that got the request can answer it. */
-  answer(ws: WebSocket, f: Record<string, unknown>): void {
+  /**
+   * A frame "hook_ok" of a helper. Only the connection that got the request can answer it, one time. True when it was the
+   * answer to a waiting request; any other hook_ok is a frame like every other (the caller counts it).
+   */
+  answer(ws: WebSocket, f: Record<string, unknown>): boolean {
     const w = this.waiting.get(String(f.n));
-    if (w && w.ws === ws) w.done(f as unknown as HookAnswerFrame);
+    if (!w || w.ws !== ws) return false;
+    w.done(f as unknown as HookAnswerFrame);
+    return true;
   }
 
   /** A connection ended: nobody waits for its answers. */

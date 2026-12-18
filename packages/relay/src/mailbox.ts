@@ -719,8 +719,9 @@ export class MailboxBase extends DurableObject<Env> {
       const done = this.probes.get(String(f.n));
       if (done) return done(true);
     }
-    // (The same for the answer to a webhook request that this relay passed on.)
-    if (f.t === "hook_ok") return this.hookPass.answer(ws, f);
+    // (The same for the answer to a webhook request that this relay passed on, from the connection that got it, one time.
+    // Any other hook_ok, probe_ok or chat answer is a frame like every other: counted below, then dropped. M6.)
+    if (f.t === "hook_ok" && this.hookPass.answer(ws, f)) return;
     // One code must not use up the relay's daily quota with frames after login.
     const minute = Math.floor(Date.now() / 60_000);
     if (minute !== this.frames.minute) this.frames = { minute, n: 0 };
@@ -730,7 +731,6 @@ export class MailboxBase extends DurableObject<Env> {
       if (this.frames.n > this.limits.framesPerMinute * 2) closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames");
       return;
     }
-    if (f.t === "probe_ok") return;
     // The answer of a helper to a question of this relay for a chat app (chat-apps.ts): it counts like the answer to a check.
     if ((f.t === "chat_ok" || f.t === "chat_part") && this.chatApps?.onFrame(ws, f)) return;
     // Confirming goes on over the limit: else the message would come again and again. Far over it, the connection ends for today.
@@ -738,6 +738,8 @@ export class MailboxBase extends DurableObject<Env> {
       if ((this.today().n.frames ?? 0) >= 1.5 * this.limits.framesPerDay) return closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames today");
       this.spend("frames", 1, Infinity);
     }
+    // (An answer that nobody waits for: counted, and dropped.)
+    if (f.t === "probe_ok" || f.t === "hook_ok" || f.t === "chat_ok" || f.t === "chat_part") return;
     if (f.t === "ack") return this.onAck(ws, att, f);
     // The background service of this account holds closed sessions for chat apps (chat-apps.ts hold): in memory only.
     if (f.t === "chat_hold") return void (this.chatUsed() && this.chat.hold(ws, f));
