@@ -26,7 +26,7 @@ import { startedAt } from "./window.ts";
 import { claudeBin, codexBin, opencodeBin, packageRoot, readRecord, whichBin } from "./install.ts";
 import { answer, done, failed, step, type Row } from "./say.ts";
 import { installService, removeService, serviceHost, serviceState, waitService, type ServiceHost } from "./service-install.ts";
-import { CAN_WAKE, WAKE_PROMPT, canWake } from "./wake.ts";
+import { CAN_WAKE, CODEX_UNTRUSTED, WAKE_PROMPT, canWake } from "./wake.ts";
 import { RUN_ENV, askService, clock, isHeld, loadWake, newWakeId, runDir, runIn, runLineText, runLines, runsNow, serviceInfo, takeEnded, updateWake, type HeldGrant, type RunMark, type WakeAgent, type WakeRecord } from "./wake-store.ts";
 
 /** The commands of this part, in one place (their final form comes from the command names of the release). */
@@ -705,6 +705,7 @@ export function wakeDropWords(why: unknown, note: unknown, name: string): string
     case "closed":
       return `${name}'s session is closed, and it does not open for you. ${name} must be there for your messages`;
     case "not_opened":
+      if (n === CODEX_UNTRUSTED) return `${name}'s computer could not open the session: Codex does not work without a window in a folder that is no git repository and that ${name} did not mark as trusted. Nothing was done`;
       return `${name}'s computer could not open the session: ${n || "the agent did not start"}. Nothing was done`;
     case "no_progress":
       return `${name}'s session made no progress for 15 minutes and was stopped. Ask ${name} to look`;

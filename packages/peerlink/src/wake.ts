@@ -16,7 +16,7 @@
 //   Antigravity CLI       peerlink's helper does not start in print mode, and peerlink's own tools are refused there. So
 //                         the guard would be off: NO wake. Its senders hear "closed".
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { processesSoon } from "../../../plugin/hooks/windows.mjs";
 import type { WakeAgent } from "./wake-store.ts";
@@ -42,7 +42,7 @@ export const canWake = (agent: string | null | undefined): agent is WakeAgent =>
  * peerlink never passes one of them.
  */
 export const STRONGER_SWITCH =
-  /^(?:--permission-mode|--allowedTools|--allowed-tools|--disallowedTools|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--bare|--sandbox|--full-auto|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--trust|--ignore-rules|--ignore-user-config|-c|--config|--auto|--mode|--settings|--agent|--model|-m|--fork-session|--fork)(?:=|$)/;
+  /^(?:--ask-for-approval|-a|-s|--permission-mode|--allowedTools|--allowed-tools|--disallowedTools|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--bare|--sandbox|--full-auto|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--trust|--ignore-rules|--ignore-user-config|-c|--config|--auto|--mode|--settings|--agent|--model|-m|--fork-session|--fork)(?:=|$)/;
 
 export interface WakeCommand {
   file: string;
@@ -166,6 +166,9 @@ export function failWords(agent: WakeAgent, code: number | null, err: string, sp
   const name = { "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity CLI" }[agent];
   if (spawnError) return spawnError.code === "ENOENT" ? `${name} is not on that computer any more` : `${name} did not start`;
   const e = err.slice(-4000);
+  // (Codex's plain run in a folder that is no git repository and that the person did not trust in Codex: a fixed code word;
+  // the sender's side says it with the owner's name, wake-helper.ts wakeDropWords.)
+  if (agent === "codex" && /Not inside a trusted directory|--skip-git-repo-check/i.test(e)) return CODEX_UNTRUSTED;
   if (/No conversation found|no rollout found|session .{0,80}not found|thread .{0,80}not found|conversation .{0,80}not found|NotFoundError/i.test(e)) return "the conversation is gone";
   if (/already has an active writer|open in another/i.test(e)) return `${name} has this conversation open in another program`;
   if (/not logged in|\/login|log ?in again|invalid api key|authentication|unauthorized|\b401\b|credit balance|usage limit|rate limit/i.test(e)) return `${name} is not logged in, or its plan has no room now`;
@@ -256,6 +259,29 @@ export async function processesBelow(root: number): Promise<Set<number>> {
   for (const todo = [root]; todo.length && below.size < 2000; ) for (const k of kids.get(todo.pop()!) ?? []) if (!below.has(k)) below.add(k), todo.push(k);
   return below;
 }
+
+/** The fixed word for "Codex refused a folder that is no git repository and that the person did not trust". */
+export const CODEX_UNTRUSTED = "codex-untrusted-folder";
+
+/** Is this folder in a git repository (a `.git` here or in a parent folder)? Codex's plain run needs one, or the skip. */
+export function insideGitRepo(dir: string): boolean {
+  let d = path.resolve(dir);
+  for (let i = 0; i < 64; i++) {
+    if (existsSync(path.join(d, ".git"))) return true;
+    const up = path.dirname(d);
+    if (up === d) return false;
+    d = up;
+  }
+  return false;
+}
+
+/**
+ * Codex's plain run (`codex exec resume`, with no window) gets `--skip-git-repo-check` only for a folder that is no git
+ * repository AND that the person's own Codex settings mark as trusted, exactly that folder (its path or its real path; a
+ * trusted parent folder does not count). It repeats a trust that the person gave in Codex itself, and it changes neither
+ * the sandbox nor the approval mode (no such switch ever goes with it: STRONGER_SWITCH).
+ */
+export const codexSkipsGitCheck = (codexHome: string, dir: string): boolean => !insideGitRepo(dir) && codexTrusts(codexHome, dir);
 
 /**
  * Codex: does the person's own Codex settings file trust this folder? (`[projects."<folder>"]` with `trust_level =

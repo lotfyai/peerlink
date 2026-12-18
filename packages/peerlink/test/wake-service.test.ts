@@ -9,8 +9,8 @@ import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm, genBoxKeyPair, genSi
 import { Identity } from "../src/identity.ts";
 import { WakeService, grantHolds, keyMark, type WakeConn } from "../src/service-core.ts";
 import { sessionState, updateState, type Contact } from "../src/store.ts";
-import { RunSide } from "../src/wake-helper.ts";
-import { STRONGER_SWITCH, WAKE_PROMPT, codexTrusts, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
+import { RunSide, wakeDropWords } from "../src/wake-helper.ts";
+import { CODEX_UNTRUSTED, STRONGER_SWITCH, WAKE_PROMPT, codexSkipsGitCheck, failWords, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
 import { WAKE_LINE } from "../src/antigravity.ts";
 import { askService, loadWake, newServiceSocket, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type WakeRecord } from "../src/wake-store.ts";
 
@@ -860,26 +860,45 @@ describe("wake: only this user can be the background service (security pass 6, S
 });
 
 describe("wake: Codex's own check of a folder that is no git repository", () => {
-  it("plain `codex exec` skips its git-repository check only where the person trusted the folder in Codex's own settings; through Codex's own background program it is never needed", () => {
+  it("the plain Codex run skips its git-repository check only for a folder that is no git repository AND that the person's own Codex settings trust (exactly that folder); never with a switch of the sandbox or the approval mode", () => {
     const cx = mkdtempSync(path.join(os.tmpdir(), "pl-cx-"));
-    const shop = mkdtempSync(path.join(os.tmpdir(), "pl-shop-"));
-    const other = mkdtempSync(path.join(os.tmpdir(), "pl-other-"));
+    const root = mkdtempSync(path.join(os.tmpdir(), "pl-folders-"));
+    const trusted = path.join(root, "trusted");
+    const untrusted = path.join(root, "untrusted");
+    const repo = path.join(root, "repo");
+    const child = path.join(trusted, "child");
+    for (const d of [trusted, untrusted, repo, child]) mkdirSync(d, { recursive: true });
+    mkdirSync(path.join(repo, ".git"));
     try {
-      expect(codexTrusts(cx, shop)).toBe(false);
-      writeFileSync(path.join(cx, "config.toml"), `model = "x"\n[projects.${JSON.stringify(shop)}]\ntrust_level = "trusted"\n[projects.${JSON.stringify(other)}]\ntrust_level = "untrusted"\n[tui]\ntrust_level = "trusted"\n`);
-      expect(codexTrusts(cx, shop)).toBe(true);
-      expect(codexTrusts(cx, other)).toBe(false);
-      expect(codexTrusts(cx, path.join(os.tmpdir(), "pl-nowhere"))).toBe(false);
-      const trusted = wakeCommand("codex", "c-1", { bin: "codex", codexTrusted: true });
-      expect(trusted.args).toContain("--skip-git-repo-check");
-      expect(trusted.args.filter((a) => STRONGER_SWITCH.test(a))).toEqual([]);
+      writeFileSync(path.join(cx, "config.toml"), `model = "x"\n[projects.${JSON.stringify(trusted)}]\ntrust_level = "trusted"\n[projects.${JSON.stringify(repo)}]\ntrust_level = "trusted"\n[projects.${JSON.stringify(untrusted)}]\ntrust_level = "untrusted"\n[tui]\ntrust_level = "trusted"\n`);
+      // A trusted folder with no git: the skip.
+      expect(codexSkipsGitCheck(cx, trusted)).toBe(true);
+      // Not trusted (or trusted as "untrusted"), and a folder under a trusted one: no skip.
+      expect(codexSkipsGitCheck(cx, untrusted)).toBe(false);
+      expect(codexSkipsGitCheck(cx, child)).toBe(false);
+      expect(codexSkipsGitCheck(cx, path.join(root, "nowhere"))).toBe(false);
+      // A git repository: Codex needs no skip there, so none.
+      expect(codexSkipsGitCheck(cx, repo)).toBe(false);
+      // No settings file at all: no skip.
+      expect(codexSkipsGitCheck(path.join(root, "no-codex-home"), trusted)).toBe(false);
+      const plain = wakeCommand("codex", "c-1", { bin: "codex", codexTrusted: true });
+      expect(plain.args).toContain("--skip-git-repo-check");
+      for (const c of [plain, wakeCommand("codex", "c-1", { bin: "codex" }), wakeCommand("codex", "c-1", { bin: "codex", codexHasIt: true, codexTrusted: true })]) {
+        expect(c.args.filter((a) => STRONGER_SWITCH.test(a))).toEqual([]);
+        expect(c.args.join(" ")).not.toMatch(/--sandbox|--full-auto|--dangerously|--ask-for-approval|approval_policy|sandbox_mode|(?:^| )-[acs](?: |$)/);
+      }
       expect(wakeCommand("codex", "c-1", { bin: "codex" }).args).not.toContain("--skip-git-repo-check");
-      const remote = wakeCommand("codex", "c-1", { bin: "codex", codexHasIt: true, codexTrusted: true });
-      expect(remote.args).not.toContain("--skip-git-repo-check");
-      expect(remote.args.slice(-2)).toEqual(["--remote", "unix://"]);
+      expect(wakeCommand("codex", "c-1", { bin: "codex", codexHasIt: true, codexTrusted: true }).args).not.toContain("--skip-git-repo-check");
+      for (const bad of ["-a", "-s", "--ask-for-approval"]) expect(STRONGER_SWITCH.test(bad), bad).toBe(true);
     } finally {
-      for (const d of [cx, shop, other]) rmSync(d, { recursive: true, force: true });
+      for (const d of [cx, root]) rmSync(d, { recursive: true, force: true });
     }
+  });
+
+  it("not trusted: Codex refuses the plain run, and the sender reads one clear sentence why the session did not open", () => {
+    const why = failWords("codex", 1, "Reading additional input from stdin.\nNot inside a trusted directory and --skip-git-repo-check was not specified.\n");
+    expect(why).toBe(CODEX_UNTRUSTED);
+    expect(wakeDropWords("not_opened", why, "Omar")).toBe("Omar's computer could not open the session: Codex does not work without a window in a folder that is no git repository and that Omar did not mark as trusted. Nothing was done");
   });
 });
 
