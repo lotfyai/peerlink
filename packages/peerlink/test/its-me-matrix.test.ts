@@ -192,12 +192,14 @@ describe("It's me: each thing the agent does keeps the turn, and the reply goes 
     expect(guardSays("PowerShell", { command: `Copy-Item "${saved}" site-b.png` })).toBe("allow");
     expect(guardSays("PowerShell", { command: `Copy-Item "${saved}" ./a.png` })).toBe("allow");
     expect(guardSays("PowerShell", { command: `cat '${saved}'` })).toBe("allow");
-    await stillMe(e, "cp his file");
-    // Only a write INTO the received folder is refused (and a form that the guard cannot read for sure: fail closed).
+    // Only a write INTO the received folder is refused (and a form that the guard cannot read for sure: fail closed). A
+    // refused attempt does not lower the turn (7f7e4c77): the reply below still goes.
     expect(guardSays("PowerShell", { command: `Set-Content "${path.join(path.dirname(saved), "x.txt")}" "x"` })).toMatch(/^deny /);
     expect(guardSays("PowerShell", { command: `Copy-Item ./site-a.png "${path.dirname(saved)}/"` })).toMatch(/^deny /);
     expect(guardSays("PowerShell", { command: `Remove-Item "${saved}"` })).toMatch(/^deny /);
     expect(guardSays("PowerShell", { command: `Copy-Item -Destination ./a.png -Path "${saved}"` })).toMatch(/^deny /);
+    expect(guardSays("Write", { file_path: path.join(path.dirname(saved), "y.txt"), content: "x" })).toMatch(/^deny /);
+    await stillMe(e, "cp his file");
   });
 
   it("a helper agent (Task) that ends, and its result comes in the prompt", async () => {
@@ -433,6 +435,12 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
     ids.push(await lotfySends("BANANA: and the footer"));
     ids.push(await lotfySends("CHERRY: and the logo"));
     for (const t of ["BANANA", "CHERRY"]) await mhook("UserPromptSubmit", { prompt: monitorLine(await lineOf(mon, t)) });
+    // The turn's sources are Lotfy's alone, never {kind:"unknown"} (39589361): a helper agent started now carries the turn's
+    // sources, and its result keeps "It's me" only when every one of them is a peer of that row (ed0ec97, sameSender).
+    await mhook("SubagentStart", { agent_id: "burstHelper01", agent_type: "general-purpose" });
+    await mhook("SubagentStop", { agent_id: "burstHelper01", agent_type: "general-purpose" });
+    await mhook("UserPromptSubmit", { prompt: `<task-notification>\n<task-id>burstHelper01</task-id>\n<status>completed</status>\n<summary>Agent "check the page" completed</summary>\n<result>ok</result>\n</task-notification>` });
+    expect(await mturn(mshop), "a source that is no peer of the row is in the turn").toMatchObject({ tainted: true, access: "me" });
     const t = await mturn(mshop);
     for (const [i, word] of ["APPLE", "BANANA", "CHERRY"].entries()) {
       const r = await mshop.call("reply", { msg_id: ids[i], text: `${word} done` });

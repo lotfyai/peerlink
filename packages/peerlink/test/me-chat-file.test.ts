@@ -186,9 +186,10 @@ describe("an answer to the owner's own chat app", () => {
     expect(q.turn).toMatchObject({ tainted: true, access: "me", from: appName });
     const keys = await session.call("reply", { msg_id: q.msg_id, text: "x", files: [path.join(home, "chat.json")] });
     expect([keys.isError, keys.text], keys.text).toEqual([true, expect.stringContaining("is in peerlink's own folder")]);
-    // (The answer to the other chat app is in a turn that it did not start: no file goes there.)
+    // (The answer to the other chat app: in an "It's me" turn nothing waits (9429a8e8), but a file from outside the project
+    // goes only back to the app whose "It's me" this turn has: no file goes there.)
     const elsewhere = await session.call("reply", { msg_id: o.msg_id, text: "x", files: [avatar] });
-    expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, `✗ Not sent: no file goes to ${otherName} now\n\n  This turn also has text from somebody else. Send the text alone.`]);
+    expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, "✗ Not sent: peerlink-avatar-400.png is outside this project\n\n  This session is in the home folder, so only the user can send files."]);
     // The file to this app works: the turn of the other app is not in this one.
     expect((await session.call("reply", { msg_id: q.msg_id, text: "The avatar; the key file stays here.", files: [avatar] })).isError).toBe(false);
     await ends();
