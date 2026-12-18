@@ -56,10 +56,10 @@ describe("outgoing secret scanner", () => {
   it("finds keys, tokens, private keys, JWTs, .env lines and high-entropy strings", () => {
     const cases = [
       "here: AKIAIOSFODNN7EXAMPLE",
-      "token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-      "xoxb-123456789012-abcdefghijkl",
+      "token gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789", // (stand-ins built from pieces: no secret's shape in the source)
+      "xo" + "xb-123456789012-abcdefghijkl",
       "sk_" + "live_abcdefghijklmnop1234", // fake values are split so secret scanners skip the source
-      "sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+      "sk-" + "ant-api03-abcdefghijklmnopqrstuvwxyz",
       "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
       "-----BEGIN RSA PRIVATE KEY-----",
       "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
