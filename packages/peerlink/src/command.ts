@@ -441,6 +441,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const c = await anyContact(who);
     return first === "block" ? app.block(c.code) : first === "unblock" ? app.unblock(c) : app.removeContact(c);
   }
+  // "share with mcp", "share with webhook": the same list has a chat app and a service (a contact with that name wins).
+  if (first === "share" && /^(?:mcp|chat|a chat app|chat app)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "mcp start", typed, agreed);
+  if (first === "share" && /^(?:webhooks?|a service|service)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "webhook start", typed, agreed);
   if (first === "share") return share(app, rest1);
   if (first === "unshare") {
     if (!rest1) {
@@ -631,11 +634,14 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   if (!names) {
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
-    if (!contacts.length) return { say: "You have no contacts yet. To invite someone: peerlink invite" };
-    if (!open.length) return { say: `This session is already shared with all your contacts: ${contacts.map((c) => c.name).join(", ")}.` };
+    // One list for everybody who can get this session: the contacts, then a chat app and a service.
+    const others = [
+      { label: "A chat app (Claude, ChatGPT)", then: "mcp start" },
+      { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
+    ];
     return {
       say: `Share "${ep.name}" with whom?`,
-      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: open.map((c) => ({ label: c.name, then: `share ${short(c)}` })) },
+      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: [...open.map((c) => ({ label: c.name, then: `share ${short(c)}` })), ...others] },
     };
   }
   const picked = await contactsIn(app, names);

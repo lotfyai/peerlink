@@ -80,6 +80,7 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peerlink-help")).toMatch(/^All commands, with the word peerlink before them/);
     expect(await typed(ali, "/peerlink-status")).toMatch(/^ali-app {3}● online/);
     expect(await typed(ali, "/peerlink-sessions")).toMatch(/^Sessions\n\n {2}Shared with you:\n {4}sara\/payments/);
+    expect(await typed(ali, "/peerlink-share")).toMatch(/^Share "ali-app" with whom\?[\s\S]*A chat app \(Claude, ChatGPT\)[\s\S]*A service \(GitHub, Stripe, a script\)/);
   }, 240_000);
 
   it("with words, in the forms a person types: each one does its work", async () => {
@@ -100,6 +101,10 @@ describe("every slash command", () => {
       ["peerlink message thanks", /^✓ Sent to sara\/payments/],
       ["/peerlink-task sara: say hi", /^✓ Task sent to sara\/payments/],
       ["/peerlink-webhook start", /^Which service sends the events\?/],
+      // The share list has everybody who can get this session: a chat app and a service too.
+      ["/peerlink-share with webhook", /^Which service sends the events\?/],
+      ["/peerlink-share with mcp", /^Add this address in your chat app/],
+      ["/peerlink-mcp stop", /No chat app can ask this session/],
       ["/peerlink-webhook list", /^You have no webhooks/],
       ["/peerlink-mcp stop", /No chat app can ask this session/],
       ["/peerlink-invite omar", /^Send this line to one person/],

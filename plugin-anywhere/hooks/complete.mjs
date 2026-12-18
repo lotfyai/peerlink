@@ -59,6 +59,12 @@ export const SLASH = {
   help: "All commands",
 };
 
+/** Who else a session can open to, in the list of "share with": the row writes the line that does it. */
+const OTHERS = [
+  { text: "mcp", line: "mcp start", about: "a chat app: Claude, ChatGPT" },
+  { text: "webhook", line: "webhook start", about: "a service: GitHub, Stripe, a script" },
+];
+
 /** What "webhook start" can make (SERVICES in webhook-command.ts). */
 const SERVICES = [["github", "events of a repository"], ["github-actions", "a step in a workflow, no secret"], ["stripe", "payments"], ["gitlab", "pipelines, pushes"], ["slack", "events of your Slack app"], ["linear", "issues"], ["other", "any script that signs with curl"]];
 const TERMINAL = [
@@ -194,7 +200,10 @@ export function complete(before, names, { terminal = false } = {}) {
     case "send":
       return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file "));
     case "share":
-      return /^with +/i.test(rest) ? rows(rest.replace(/^with +/i, ""), plain(people.filter((c) => !c.shared))) : rows(rest, [{ text: "with ", about: "a contact" }]);
+      // A session opens to a contact, to a chat app or to a service: all three are in this one list.
+      return /^with +/i.test(rest)
+        ? rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.text))])
+        : rows(rest, [{ text: "with ", about: "a contact, a chat app or a service" }]);
     case "unshare":
       return rows(rest, plain(people.filter((c) => c.shared)));
     case "ask":
