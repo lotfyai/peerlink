@@ -30,7 +30,7 @@ import { mailCodeOf } from "@peerlink/protocol";
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
 import { UserError, agentNamed, agentWord, inClosingLine, nameMatches, noAgentSession } from "./app.ts";
-import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
+import { allEndpoints, endpointById, folderGone, helperOf } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
@@ -42,7 +42,7 @@ import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
 import { helpText } from "./help.ts";
 import type { Wish } from "./wish.ts";
-import { rowLabel, rowWords, type StrongRow } from "./access.ts";
+import { rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
@@ -873,7 +873,9 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
   const doors = await openMcps();
   const about = (id: string, agent: string | undefined): string => {
     const e = all.find((x) => x.id === id && !x.parked);
-    const open = byRow(e?.shares ?? [], e?.rows, nameOf);
+    // (The rows as the guard sees them: a strong row lives with the helper that holds the session, for the keys then.)
+    const now = rowsNow(e, contacts, id === app.session && app.bridge ? process.pid : helperOf(id));
+    const open = byRow(e?.shares ?? [], now.rows, nameOf, now.ended);
     const apps = doors.find((d) => d.session === id);
     return [id === app.session ? "this session" : agent ? agentWord(agent) : null, open.asked.length ? `shared with ${and(open.asked)}` : null, ...open.strong, apps ? `open for ${apps.apps.length ? `${and(apps.apps)} chat` : "a chat app"}` : null].filter(Boolean).join(", ");
   };
@@ -903,7 +905,15 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   if (app.outsideTurn) return { say: answer(sessionHead(label, conn.connected, null), { notes: [OUTSIDE] }) };
   const active = contacts.filter((c) => !c.blocked);
   const blocked = contacts.filter((c) => c.blocked);
-  const senders = byRow((ep?.shares ?? []).filter((code) => !blocked.some((c) => isPerson(c, code))), ep?.rows, nameOf);
+  const helper = ep ? (ep.id === app.session && app.bridge ? process.pid : helperOf(ep.id)) : null;
+  const now = ep ? rowsNow(ep, contacts, helper) : { rows: {}, ended: [] };
+  const senders = byRow((ep?.shares ?? []).filter((code) => !blocked.some((c) => isPerson(c, code))), now.rows, nameOf, now.ended);
+  // An own session that is "me" here (peerlink share with docs, typed in this one): "docs is you" (MINOR-3).
+  const all_ = await allEndpoints();
+  for (const [k, v] of Object.entries(ep?.rows ?? {})) {
+    const other = k.startsWith("local:") && v.row === "me" && helper !== null && v.by === helper ? all_.find((e) => e.id === k.slice("local:".length)) : undefined;
+    if (other) senders.strong.push(`${other.name} is you`);
+  }
   const who = senders.asked;
   const rows: Row[] = [];
   const asks = (st.requests_in ?? []).filter((r) => r.state === "pending").map((r) => nameOf(r.from));

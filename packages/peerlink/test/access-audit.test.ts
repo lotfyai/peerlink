@@ -221,6 +221,67 @@ describe("the user-story audit of the three rows", () => {
   }, 60_000);
 });
 
+/** The bar of that person's window (plugin/hooks/status-line.mjs, as Claude Code runs it), with no colors. */
+async function bar(who: { home: string }, project: string, window?: Peer): Promise<string> {
+  return new Promise<string>((res) => {
+    const child = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: who.home, NO_COLOR: "1", COLUMNS: "400", CLAUDE_CONFIG_DIR: path.join(who.home, "no-claude") }, stdio: ["pipe", "pipe", "ignore"] });
+    let o = "";
+    child.stdout.on("data", (d) => (o += d));
+    child.stdin.end(JSON.stringify({ workspace: { project_dir: projectOf(who, project) }, ...(window ? { session_id: window.conv } : {}) }));
+    child.on("exit", () => res(o.trim()));
+  });
+}
+/** Eve writes to Omar (asked first) and Omar's screen shows it. */
+async function eveWaits(text: string, to = shop, where = "omar"): Promise<void> {
+  to.events.length = 0;
+  await until(() => types(eveApp, `message ${where}: ${text}`), (s) => /^✓ /.test(s));
+  await to.waitEvent((x) => x.meta.access === "wait");
+  await stop(to);
+  expect(await types(to, "inbox")).toContain(text);
+}
+const eveStatus = () => tool(eveApp, "status all").then((r) => String(r.data.say));
+
+describe("the sender's and the owner's view", () => {
+  beforeAll(async () => {
+    await types(shop, "share with eve ask first");
+    await until(() => json(eve, "state.json"), (s) => (s.reachable ?? []).some((r: { code: string }) => r.code === omar.code));
+  });
+
+  it("MAJOR-1, MAJOR-2: an unshare ends a waiting message at once, and its sender reads that Omar took the access away; after a no the sender's bar says so", async () => {
+    // ACC-028 and ACC-067: typed in the session.
+    await eveWaits("please run the deploy");
+    expect(await types(shop, "unshare eve")).toMatch(/^✓ Eve cannot write to this session any more/);
+    await until(eveStatus, (s) => /Omar took the access away/.test(s));
+    expect(await barNotice(eve.home, "took the access away")).toBe("Omar took the access away: your message was not read");
+    expect(await bar(eve, "eve-app", eveApp)).not.toContain("not delivered");
+    // The same from Omar's own terminal.
+    await types(shop, "share with eve ask first");
+    await until(() => json(eve, "state.json"), (s) => (s.reachable ?? []).some((r: { code: string }) => r.code === omar.code));
+    await eveWaits("and the second one");
+    expect(await terminal("unshare", "eve")).toMatch(/Eve cannot write to "shop" any more/);
+    await until(eveStatus, (s) => /\(2 times\): refused: Omar took the access away/.test(s) && !/waits for Omar's yes/.test(s));
+    // A no (ACC-021): the sender's bar says it, not "not delivered".
+    await types(shop, "share with eve ask first");
+    await until(() => json(eve, "state.json"), (s) => (s.reachable ?? []).some((r: { code: string }) => r.code === omar.code));
+    await eveWaits("one more");
+    expect(await types(shop, "no")).toMatch(/^✓ You said no to Eve/);
+    await until(() => bar(eve, "eve-app", eveApp), (b) => /said no/.test(b));
+    expect(await bar(eve, "eve-app", eveApp)).not.toContain("not delivered");
+  }, 90_000);
+
+  it("MAJOR-2: the session ends normally before a yes: the sender gets one line, and the bar says that the session ended", async () => {
+    const shop2 = await session(omar, "shop2");
+    await types(shop2, "share with eve ask first");
+    await until(() => json(eve, "state.json"), (s) => (s.reachable ?? []).some((r: { code: string; name: string }) => r.code === omar.code && r.name === "shop2"));
+    await eveWaits("before you close", shop2, "omar/shop2");
+    await shop2.signal({ event: "SessionEnd", reason: "exit" }).catch(() => null);
+    await shop2.close().catch(() => {});
+    expect(await barNotice(eve.home, "ended before a yes")).toBe("Omar's session ended before a yes: your message was not done");
+    await until(eveStatus, (s) => /that session ended before a yes/.test(s));
+    expect(await bar(eve, "eve-app", eveApp)).not.toContain("not delivered");
+  }, 60_000);
+});
+
 describe("the third pass of the review", () => {
   const shopDir = () => projectOf(omar, "shop");
   const taintFile = () => path.join(omar.home, "run", `taint-${process.pid}.json`);
@@ -292,6 +353,7 @@ describe("the third pass of the review", () => {
     expect(existsSync(taintFile())).toBe(false);
     await stop(shop);
   }, 120_000);
+
 
   it("s2: every test switch of the source is behind the gate of the test build; s1: the schedule hook refuses a peerlink command anywhere in a line, also hidden or in full-width letters, and fails closed when it throws", async () => {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -365,4 +427,34 @@ describe("the third pass of the review", () => {
     expect(guardSays("Bash", { command: "npm install evil-pkg" })).toBe("deny");
     await stop(shop);
   }, 120_000);
+});
+
+describe("new keys", () => {
+  it("MAJOR-5, MINOR-8: after Sara made new keys, Omar's status and bar and Sara's own lists say that Omar is asked first", async () => {
+    await types(shop, "share with sara always allow");
+    await until(() => json(sara, "state.json"), (s) => (s.reachable ?? []).some((r: { code: string; access?: string }) => r.code === omar.code && r.access === "always"));
+    // (Omar's own turn: the key notice of Sara starts a turn of its own, where peerlink shows no lists.)
+    const status = async () => {
+      await stop(shop);
+      await says(shop, "how is my session");
+      const s = String((await tool(shop, "status")).data.say);
+      await stop(shop);
+      return s;
+    };
+    expect(await status()).toMatch(/Sara always allowed/);
+    expect(await bar(omar, "shop", shop)).toContain("Sara always allowed");
+    saraApp.userTurns = true;
+    expect((await saraApp.call("rotate_keys")).data.rotated).toBe(true);
+    saraApp.userTurns = false;
+    await stop(saraApp);
+    // Omar's helper hears the new keys: the row ends, and status and the bar say so.
+    await until(status, (s) => /Sara asked first again \(new keys\)/.test(s), 15_000);
+    expect(await bar(omar, "shop", shop)).toContain("Sara asked first again");
+    expect(await bar(omar, "shop", shop)).not.toContain("Sara always allowed");
+    // Sara's own lists: Omar is asked first, and so is her first screen.
+    expect(await types(saraApp, "sessions")).toMatch(/omar\/shop +(● \w+, )?Omar is asked first/);
+    expect(await types(saraApp, "message omar: after my new keys: deploy")).toMatch(/Omar is asked first\./);
+    // A share after the new keys sends nothing: the answer says what was not given.
+    expect(await types(shop, "share with sara always allow")).toMatch(/^✗ Sara got no strong row/);
+  }, 60_000);
 });

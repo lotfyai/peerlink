@@ -136,7 +136,8 @@ describe("more cases of the three rows", () => {
     expect(await types(shop, "unshare eve")).toMatch(/^✓ Eve cannot write to this session any more/);
     expect(await types(shop, "inbox")).toBe("No message waits for your yes");
     expect(await types(shop, "yes")).not.toContain("flood");
-    await until(() => tool(eveApp, "status all").then((r) => String(r.data.say)), (s) => /Omar said no/.test(s));
+    // (Not "said no": Omar took the access away, and Eve reads exactly that: MAJOR-1.)
+    await until(() => tool(eveApp, "status all").then((r) => String(r.data.say)), (s) => /Omar took the access away/.test(s));
   }, 60_000);
 
   it("ACCESSKIND-072: one message to several people: each receiver handles it by its own row", async () => {

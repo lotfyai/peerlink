@@ -1285,8 +1285,10 @@ export class PeerApp {
       }
     });
     this.shared.delete(c.code);
+    // A strong row was for the keys that the owner checked: it ends here (access.ts grantOf), and the owner hears it in this line.
+    const rows = (await allEndpoints()).some((e) => e.shares.includes(c.code) && e.rows && Object.hasOwn(e.rows, c.code));
     return {
-      content: `${label(c)} made new peerlink keys. Sending to ${c.name} is blocked until you connect again. Make a new link for ${c.name}: peerlink invite ${shortName(c)}`,
+      content: `${label(c)} made new peerlink keys. Sending to ${c.name} is blocked until you connect again.${rows ? ` ${c.name} is asked first again in your sessions.` : ""} Make a new link for ${c.name}: peerlink invite ${shortName(c)}`,
       meta: cleanMeta({ kind: "system", event: "key_change", from_name: c.name, msg_id: p.id }),
     };
   }
@@ -1310,6 +1312,8 @@ export class PeerApp {
     if (r.t !== "receipt" || r.to !== this.identity.code || typeof r.for !== "string" || !ULID_RE.test(r.for) || !RECEIPT_STATES.includes(r.state)) throw new Error("bad receipt");
     let found = false;
     let task: { id: string; name: string } | null = null;
+    // A message that did not get done there, and the sender is not looking: one line for them.
+    let over: string | null = null;
     await updateState((s) => {
       const o = (s.outgoing ?? []).find((x) => x.id === r.for && x.to === c.code);
       if (!o) return;
@@ -1319,12 +1323,12 @@ export class PeerApp {
       const at = Math.min(Math.max(Number(r.at) || Date.now(), o.sent_at), Date.now());
       // "not_shared": the session it went to is not shared with us (any more): nothing entered it.
       if (r.state === "not_shared") {
-        addToTimeline(o, "refused", at, "that session is not shared with you");
+        if (addToTimeline(o, "refused", at, `${c.name} took the access away`)) over = `${c.name} took the access away: your message was not read`;
         this.forgetReachable(s, o);
       } else if (r.ask === "waits" || r.ask === "yes" || r.ask === "no" || r.ask === "ended") {
         // The owner there is asked first: the message waits for their yes, they said yes or no, or the session ended.
         const a = askNote(r.ask, c.name);
-        addToTimeline(o, a.state, at, a.note);
+        if (addToTimeline(o, a.state, at, a.note) && (r.ask === "no" || r.ask === "ended")) over = r.ask === "no" ? `${c.name} said no to your message` : `${c.name}'s session ended before a yes: your message was not done`;
       } else if (r.state === "dropped") {
         // A message that was already read there stays so (a relay can replay an old envelope).
         if (r.why === "time_limit" || !(o.timeline ?? []).some((e) => e.state === "started" || e.state === "done" || e.state === "replied")) addToTimeline(o, "refused", at, dropWords(r.why));
@@ -1334,6 +1338,7 @@ export class PeerApp {
         notePlace(o, r.state, r);
       }
     });
+    if (over) this.onAskOver(over);
     if (!found) this.receiptBeforeRecord(c.code, r.for, r.state, Math.min(Number(r.at) || Date.now(), Date.now()), r.why, r.ask ? askNote(r.ask, c.name) : undefined);
     const t = task as { id: string; name: string } | null;
     if (t) this.onTaskReceipt(t.id, t.name, r.state, { ...(typeof r.pos === "number" ? { pos: r.pos } : {}), ...(typeof r.eta_s === "number" ? { eta_s: r.eta_s } : {}) });
@@ -1346,6 +1351,9 @@ export class PeerApp {
 
   /** Extension point: a receipt about a task this person sent (its state, place in line, estimate). */
   protected onTaskReceipt(_id: string, _name: string, _state: ReceiptState, _place: { pos?: number; eta_s?: number }): void {}
+
+  /** Extension point: a message of mine ended with no yes there (a no, the session ended, the access was taken away). */
+  protected onAskOver(_line: string): void {}
 
   /** Extension point: a receipt arrived before the message's own record was saved. */
   protected receiptBeforeRecord(_code: string, _forId: string, _state: ReceiptState, _at: number, _why?: DropReason, _ask?: { state: "queued" | "started" | "refused"; note: string }): void {}
@@ -3001,7 +3009,9 @@ export class PeerApp {
   async shareWith(contacts: Contact[], row: StrongRow | "ask" = "ask", endpointId = this.session): Promise<string[]> {
     if (row !== "ask")
       for (const c of contacts) {
-        await this.assertKeysConfirmed(c);
+        // (A share sends nothing: the answer says what was not given.)
+        if (c.key_mismatch || c.key_confirm)
+          throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} has new peerlink keys, and nobody checked them yet.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect again", `peerlink invite ${shortName(c)}`) }));
         if (c.verified === "unverified")
           throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} was added by a code, so nobody checked their keys.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect with a link", `peerlink invite ${shortName(c)}`) }));
       }
@@ -3058,7 +3068,17 @@ export class PeerApp {
     await this.sayShares([ep.id]);
     // (The same line again: they were told already, and nothing changed.)
     if (!c.blocked && had) await this.tellContact(c, "unshare", { endpoint: ep.id });
+    await this.accessTaken();
     return had;
+  }
+
+  /**
+   * Somebody lost access here (unshare, block, remove, also in the person's own terminal): every open session ends that
+   * sender's messages that wait for a yes, and the sender hears it at once (session-app.ts pruneAsks).
+   */
+  protected async accessTaken(): Promise<void> {
+    const { allHelpers, askHelper } = await import("./bridge.ts");
+    await Promise.all((await allHelpers().catch(() => [])).map((h) => askHelper(h.sock, { event: "AccessChanged" }, 3000).catch(() => null)));
   }
 
   /** Rename this session; contacts it is shared with learn the new name. */
@@ -4755,6 +4775,7 @@ export class PeerApp {
     await this.forgetAccess(code, true);
     // Their tasks end with the block, also after an unblock.
     updateApproval((a) => void delete a.tasks.contacts[code]);
+    await this.accessTaken();
     const n = c?.name ?? code;
     return { blocked: c ? label(c) : code, say: answer(done(`${n} is blocked`), { notes: ["No message comes from there, and no session of yours is shared there any more."], next: c ? step("undo it", `peerlink unblock ${shortName(c)}`) : null }) };
   }
@@ -4781,6 +4802,7 @@ export class PeerApp {
     await this.atServer(c.code, "forget");
     updateApproval((a) => void delete a.tasks.contacts[c.code]);
     this.shared.delete(c.code);
+    await this.accessTaken();
     return { removed: label(c), say: answer(done(`${c.name} is not a contact any more`), { notes: ["No session of yours is shared there any more."], next: step("connect again", "peerlink invite") }) };
   }
 
@@ -4830,6 +4852,7 @@ export class PeerApp {
     this.noticeWaits = false;
     await this.sayShares(had.map((e) => e.id));
     if (!c.blocked) await Promise.all(had.map((e) => this.tellContact(c, "unshare", { endpoint: e.id })));
+    await this.accessTaken();
     return had.map((e) => e.name);
   }
 
@@ -4930,6 +4953,11 @@ export class PeerApp {
       if (r === this.identity.relay) continue;
       await this.relayFor(r).op("rotate_keys", args).catch((e) => failed.push(`relay ${r}: ${(e as Error).message}`));
     }
+    // A strong row that a contact gave me was for my old keys: from now on each of them is asked first (their guard does
+    // so: access.ts grantOf), and my lists say the same until they choose a row again.
+    await updateState((s) => {
+      for (const r of s.reachable ?? []) delete r.access;
+    });
     // 5. Last, tell the contacts (the notices were encrypted with the old keys above).
     const told = await this.sendKeyNotices();
     for (const { c } of outbox) {

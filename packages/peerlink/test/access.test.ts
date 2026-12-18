@@ -206,7 +206,7 @@ describe("contacts vs session access", () => {
       () => aliApp.call("message_status", { message_id: r.data.msg_id }),
       (x) => x.data.messages?.[0]?.state === "refused",
     );
-    expect(ms.data.messages[0].timeline.at(-1).note).toBe("that session is not shared with you");
+    expect(ms.data.messages[0].timeline.at(-1).note).toMatch(/^\S+ took the access away$/);
   }, 60_000);
 
   it("the same conversation, opened again: it stays shared, says so at start, and the message that waited comes in", async () => {

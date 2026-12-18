@@ -115,7 +115,7 @@ describe("inside the mark", () => {
 describe("the status line is a small script", () => {
   it("runs with Node's own modules only and prints the same line as before", async () => {
     const src = readFileSync(path.join(HOOKS, "status-line.mjs"), "utf8");
-    expect([...src.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1])).toEqual(["node:child_process", "node:fs", "node:os", "node:path", "./colors.mjs"]);
+    expect([...src.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1])).toEqual(["node:child_process", "node:crypto", "node:fs", "node:os", "node:path", "./colors.mjs"]);
     const home = path.join(tmp, "sl", ".peerlink");
     const proj = path.join(tmp, "sl-proj");
     await fs.mkdir(home, { recursive: true });

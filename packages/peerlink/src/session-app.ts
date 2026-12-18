@@ -107,7 +107,7 @@ interface Place {
 type Held = NonNullable<StateFile["held"]>[number];
 
 /** Signals from another helper of this person: they say nothing about the conversation of this session. */
-const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand"]);
+const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand", "AccessChanged"]);
 
 /** The sender's watcher shows a task's result within seconds; else the session gets the normal line after this time. */
 const WATCH_SHOWS_MS = 20_000;
@@ -308,8 +308,9 @@ export class SessionApp extends PeerApp {
           st.shown = st.shown?.filter((h) => h.id !== m.id);
         });
         this.pendingStart.delete(m.id);
-        this.sendReceipt(m.id, { from: m.code, session: m.session }, "dropped", { ask: "no" });
-        this.endFiles(m, "the person said no");
+        // Its sender reads "Omar took the access away" (a blocked or removed sender hears nothing).
+        this.sendReceipt(m.id, { from: m.code, session: m.session }, "not_shared");
+        this.endFiles(m, "that session is not shared any more");
       }
     }
   }
@@ -321,6 +322,15 @@ export class SessionApp extends PeerApp {
   /** A message that waited is over with no yes: its files, which stayed at the server, are refused there. */
   private endFiles(m: Asked, reason: string): void {
     if (m.files?.length || m.outside) this.rejectFiles(m.files ?? [], m.outside?.id ?? null, reason);
+  }
+  /** A message of the person ended there with no yes: one line for them (the bar, and the next hook in an agent with no bar). */
+  protected override onAskOver(line: string): void {
+    this.userNotice(line);
+  }
+  /** Access was taken away in this session (unshare, block, remove): its own waiting messages first, then the other helpers. */
+  protected override async accessTaken(): Promise<void> {
+    await this.pruneAsks().catch((e) => this.log(`waiting messages not ended: ${(e as Error).message}`));
+    await super.accessTaken();
   }
   /** The session ends, or starts again: its strong rows end, and their senders hear that the owner is asked first again. */
   private async endStrongRows(session = this.session): Promise<void> {
@@ -2329,7 +2339,7 @@ export class SessionApp extends PeerApp {
   /** Codex: the state of this session under the answer (Claude Code has its bar). A question stays the last line. */
   private async withState(r: { handled: boolean; say?: string; watch?: string }): Promise<{ handled: boolean; say?: string; watch?: string }> {
     if (!r.handled || !r.say || !/^(?:codex|antigravity)$/.test(this.agentLabel() ?? "") || OPEN_QUESTION.test(r.say) || HAS_SESSION_HEAD.test(r.say)) return r;
-    const line = await codexState(this.session, this.connectionInfo().connected).catch(() => null);
+    const line = await codexState(this.session, this.connectionInfo().connected, process.pid).catch(() => null);
     return line ? { ...r, say: `${clearLines(r.say)}\n\n${line}` } : r;
   }
 
@@ -2629,6 +2639,8 @@ export class SessionApp extends PeerApp {
     if ((s.event as string) === "OtherInFront") return this.otherInFront((s as unknown as { other: Other }).other);
     // Codex: the window of this conversation has another helper process, which gives its calls to this one.
     if ((s.event as string) === "ToolCall") return this.forwardedCall?.((s as { call?: unknown }).call);
+    // Another process of this person took access away (app.ts accessTaken): the waiting messages of that sender end now.
+    if ((s.event as string) === "AccessChanged") return this.pruneAsks().then(() => this.turnInfoNow()).then(() => ({ ok: true }), () => ({ ok: false }));
     if (s.event === "UserNotice") {
       const text = (s as { text?: unknown }).text;
       if (typeof text !== "string" || !text.trim()) return { ok: false };
@@ -3434,6 +3446,7 @@ export class SessionApp extends PeerApp {
     let open = 0;
     let begun = 0;
     let messages = 0;
+    let asked = 0;
     // The name its owner gave the session, when known (the relay knows only a random id).
     let where = session;
     await updateState((st) => {
@@ -3442,7 +3455,7 @@ export class SessionApp extends PeerApp {
         if ((o.timeline ?? []).some((e) => e.state === "done" || e.state === "replied" || e.state === "expired" || e.state === "refused")) continue;
         // It waited there for the owner's yes: such a message lives in that session's memory, and ended with it.
         if (state === "closed" && (o.timeline ?? []).at(-1)?.state === "queued" && / yes$/.test((o.timeline ?? []).at(-1)?.note ?? "")) {
-          addToTimeline(o, "refused", Date.now(), "that session ended before a yes");
+          if (addToTimeline(o, "refused", Date.now(), "that session ended before a yes")) asked++;
           continue;
         }
         const ran = (o.timeline ?? []).some((e) => e.state === "started");
@@ -3453,6 +3466,8 @@ export class SessionApp extends PeerApp {
         if (o.session_name) where = o.session_name;
       }
     });
+    // (No agent reads a message that waits for a yes: it was not done, and the person hears it in one line.)
+    if (asked) this.userNotice(`${name}'s session ended before a yes: ${asked === 1 ? "your message was" : `${asked} of your messages were`} not done`);
     if (!open) return false;
     // What had started does not wait in a mailbox: it is read already, and nothing starts it again there.
     if (begun === open) {

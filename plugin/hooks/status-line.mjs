@@ -4,6 +4,7 @@
 // the user's own status line first, then adds who can reach this session and one recent item (a notice, the
 // last message, or this session's newest task).
 import { execFileSync, execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,9 +31,12 @@ const readJson = (f) => {
 const visible = (s) => [...s.replace(/\x1b\[[0-9;:]*m/g, "")].length;
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f<>]/g, " ").slice(0, 20);
 /** The last message, in as few words as possible. Read, and all is well: only the time. A word only when it says more. */
-function lastMessage(name, state, when) {
+function lastMessage(name, state, when, note) {
   const say = (words, color) => ({ who: name, full: `${name} ${words}`, short: words, color });
   if (["waiting_open", "queued", "closed", "lost"].includes(state)) return say(`waiting ${when.replace(/ ago$/, "")}`, "lost");
+  // A message that asked its owner first: what happened to it there (the receipt's note), not a failure of the way.
+  const why = typeof note === "string" ? (/\b(said no|took the access away)$/.exec(note)?.[1] ?? (/ended before a yes/.test(note) ? "session ended, not done" : null)) : null;
+  if (state === "refused" && why) return say(`${why} ${when}`, "failed");
   if (["refused", "failed", "expired"].includes(state)) return say(`not delivered ${when}`, "failed");
   return say(`${{ done: "", started: "", replied: "answered " }[state] ?? `${wordOf(TASK_WORDS, state)} `}${when}`);
 }
@@ -118,25 +122,34 @@ export async function main() {
   ep = ofThisWindow(byDir, ep, info.session_id);
   const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
   const state = readJson(path.join(home(), "state.json"));
-  // The row of each sender (a strong row is said by its own words; no row: the owner is asked first).
-  const rowOf = (code) => (["always", "me"].includes(ep?.rows?.[code]?.row) ? ep.rows[code].row : null);
-  const open = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked);
-  const nameOf = (code) => clean(contacts.find((c) => c.code === code)?.name ?? code);
-  const shared = open.filter((code) => !rowOf(code)).map(nameOf);
-  const strong = open.filter(rowOf).map((code) => (rowOf(code) === "me" ? `${nameOf(code)} is you` : `${nameOf(code)} always allowed`));
   // The helper writes run/state-<session>.json (online, working, lost, failed); a helper that is gone: closed.
   let status = null;
+  let helper = null;
   const st = ep?.id ? readJson(path.join(home(), "run", `state-${ep.id}.json`)) : null;
   if (st && typeof st.state === "string" && palette[st.state]) {
     let alive = false;
     try {
       process.kill(Number(st.pid), 0);
       alive = true;
-    } catch {
-      /* gone */
+    } catch (e) {
+      alive = e?.code === "EPERM";
     }
     status = alive ? st.state : "closed";
+    if (alive) helper = Number(st.pid);
   }
+  // The row of each sender, as the guard sees it (access.ts grantOf): a strong row holds while the helper that it was given
+  // in holds the session, for the keys of the sender then. One that ended says so; no row: the owner is asked first.
+  const keyOf = (c) => createHash("sha256").update(`${c.sign_pk}|${c.box_pk}`).digest("hex").slice(0, 16);
+  const given = (code) => ["always", "me"].includes(ep?.rows?.[code]?.row);
+  const rowOf = (code) => {
+    const c = contacts.find((x) => x.code === code);
+    const g = ep?.rows?.[code];
+    return given(code) && c && !c.key_mismatch && !c.key_confirm && c.verified !== "unverified" && g.key === keyOf(c) && helper !== null && g.by === helper ? g.row : null;
+  };
+  const open = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked);
+  const nameOf = (code) => clean(contacts.find((c) => c.code === code)?.name ?? code);
+  const shared = open.filter((code) => !rowOf(code) && !given(code)).map(nameOf);
+  const strong = open.filter((code) => rowOf(code) || given(code)).map((code) => (rowOf(code) === "me" ? `${nameOf(code)} is you` : rowOf(code) ? `${nameOf(code)} always allowed` : `${nameOf(code)} asked first again`));
   // What needs the person (it takes the place of the recent item), and an open door for a chat app in two words.
   let needs = null;
   let chat = "";
@@ -175,7 +188,7 @@ export async function main() {
     const o = outgoing[i];
     if (!o || typeof o !== "object" || o.task === true) continue;
     const e = lastStep(o);
-    if (e && Number.isFinite(e.at) && now - e.at < 3_600_000) items.push({ at: e.at, ...lastMessage(clean(o.name), e.state, ago(e.at)) });
+    if (e && Number.isFinite(e.at) && now - e.at < 3_600_000) items.push({ at: e.at, ...lastMessage(clean(o.name), e.state, ago(e.at), e.note) });
     break;
   }
   // This session's newest task (sent from this session, or with no sending session saved): "Sara finished your
