@@ -20,4 +20,20 @@ f="$dir/monitor-$id.log"
 # Count first: a line that comes between the count and tail is printed, not skipped.
 n=$(($(wc -l < "$f") + 1))
 printf '%s\n' "$$" > "$dir/monitor-$id.pid"
+# Claude Code runs this in a shell of its own: Claude Code is that shell's parent. It ends this monitor at a normal end;
+# when Claude Code is gone with no end (a crash, kill -9), a small watcher ends the tail within 10 seconds, so no tail is
+# left for a window that does not exist. (The watcher ends too when the tail ends.)
+agent=$PPID
+case $(ps -o comm= -p "$agent" 2>/dev/null) in *sh) agent=$(ps -o ppid= -p "$agent" 2>/dev/null | tr -d ' ') ;; esac
+case $agent in "" | 0 | 1 | *[!0-9]*) ;; *)
+  me=$$
+  # (Only this monitor's own tail: a process number that another program has by now is never ended.)
+  mine() { case $(ps -o command= -p "$me" 2>/dev/null) in *"$f"*) return 0 ;; esac; return 1; }
+  (
+    # (The first look after 10 s: by then this process is the tail.)
+    while sleep 10 && kill -0 "$agent" 2>/dev/null && mine; do :; done
+    mine && kill "$me" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  ;;
+esac
 exec tail -n "+$n" -F "$f" 2>/dev/null

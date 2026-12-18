@@ -14,7 +14,9 @@
 //            start well: the next waits are 0.3 s, 1 s, 1 s, and from the 5th such death in a row on, 30 s.
 //   a hang   the helper touches its file every 20 seconds. No touch between two looks, 45 seconds apart, two times in a row:
 //            it is killed, and started again.
-//   no agent the agent closed its pipe, and the helper died two times in a row without a goodbye: the keeper ends.
+//   no agent the agent closed its pipe, and the helper died two times in a row without a goodbye: the keeper ends. It
+//            also ends when the agent's process is gone, or peerlink's run folder is (an uninstall, a test that removed
+//            its folder): then no helper is started again, so nothing of peerlink is left behind with no window.
 //   signals  TERM is how an agent ends its server: the keeper ends at once and leaves the helper alone, which finds out by
 //            itself if the window closed or peerlink was only loaded again. INT and HUP (Ctrl+C, a closed terminal) end
 //            nothing here: the helper sees the agent go.
@@ -58,6 +60,7 @@ tick=${test ? "${PEERLINK_KEEPER_TICK:-45}" : "45"}
 # A helper that lived shorter than this did not start well (seconds).
 young=${test ? `\${PEERLINK_KEEPER_YOUNG:-${KEEPER_YOUNG_S}}` : KEEPER_YOUNG_S}
 export PEERLINK_WINDOW_PID=$$ PEERLINK_AGENT_PID=$PPID PEERLINK_KEEP_FILE="$k.json" PEERLINK_KEEPER=sh PEERLINK_KEEP_ID="$kid"
+agent=$PPID
 # (Bytes, not characters: a line is cut at its tab also in a locale that this text does not fit.)
 LC_ALL=C
 exec 3<&0
@@ -84,6 +87,9 @@ supervise() {
   while kill -0 $$ 2>/dev/null; do
     # The agent is gone and the helper cannot start: nobody is left to keep it for.
     [ -e "$k.eof" ] && [ $n -ge 2 ] && break
+    # (The agent's process is gone, or the run folder is, where the mark of the end above would be: no new helper.)
+    kill -0 "$agent" 2>/dev/null || break
+    [ -d "$h/run" ] || break
     born=$(date +%s)
     PEERLINK_KEEP_ENDS=$n "$node" "$cli" serve "$@" <&4 4<&- &
     c=$!
@@ -111,6 +117,7 @@ supervise() {
     [ $code -eq ${START_AGAIN} ] && continue
     [ $(($(date +%s) - born)) -ge "$young" ] && n=0
     n=$((n + 1))
+    { kill -0 "$agent" 2>/dev/null && [ -d "$h/run" ]; } || break
     case $n in 1) sleep ${KEEPER_WAITS_S[0]} ;; 2) sleep ${KEEPER_WAITS_S[1]} ;; 3 | 4) sleep ${KEEPER_WAITS_S[2]} ;; *) sleep ${KEEPER_LOOP_S} ;; esac
   done
   # The helper said goodbye while the agent's pipe is still open (somebody ended peerlink in this window): the part that

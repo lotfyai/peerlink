@@ -279,7 +279,28 @@ export class Peer {
   }
 
   async close(): Promise<void> {
+    // (The fixture ends what it started: the client ends the keeper, and the helper ends by itself a moment later. One that
+    // is still there after 5 s is ended here, by its own number from its own registration, so that no test leaves it.)
+    let helper: number | null = null;
+    try {
+      helper = helperOf(this);
+    } catch {
+      /* it never registered */
+    }
     await this.client.close().catch(() => {});
+    if (!helper) return;
+    for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+      try {
+        process.kill(helper, 0);
+      } catch {
+        return;
+      }
+    }
+    try {
+      process.kill(helper, "SIGKILL");
+    } catch {
+      /* it ended just now */
+    }
   }
 }
 
