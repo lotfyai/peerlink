@@ -4111,7 +4111,7 @@ export class PeerApp {
     const hit = Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? findSecretPattern(text) : findSecret(text);
     if (hit) {
       throw new UserError(
-        forModel(`Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${!/possible/.test(hit.kind) ? "" : chat ? " Is it no secret, for example the hash of a file? Put the text in a file, and send that file with this reply (files)." : " Is it no secret, for example the hash of a file? Tell the user: they can put it in a file and send it themselves: peerlink send <name> the file <path>"}`),
+        forModel(`Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${!/possible/.test(hit.kind) ? "" : chat ? " Is it no secret, for example the hash of a file? Put the text in a file, and send that file with this reply (files)." : " Is it no secret, for example the hash of a file? Tell the user: they can put it in a file and send it with a message themselves: peerlink message <name>: @<path>"}`),
       );
     }
   }

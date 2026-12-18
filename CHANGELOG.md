@@ -13,6 +13,11 @@ The first release where peerlink's server stores nothing of what you send. Updat
 - **One chat app connector for all sessions:** `/peer mcp start`, then `/peer share claude chat`. The chat Worker proves each sign-in.
 - **Org accounts:** `/peer org <work address>` shows your colleagues at your company domain. A bare `/peer share` lists them after your contacts.
 - **Webhooks with nothing stored:** the signing secret stays on your computer, and each webhook has its own screen (`/peer webhook <name>`).
+- **A file is part of a message, both ways.** Paste a picture, drag a file, or write `@<path>` in a message. The file arrives with its message: the other agent sees a picture and reads a text file. There is no `get` and no `save` any more. A file for a chat app is content of the answer.
+- **"Always allow" and "It's me" hold** until you take them away or start a new conversation: an update, `/reload-plugins` and a closed window keep them.
+- **Short screens:** one result line, at most one more line, and one next step.
+- **Lists:** "Not now" is the first row and is marked, so Enter at once changes nothing.
+- **No program of peerlink stays** after its window is gone, also after a crash or an uninstall.
 - **Every agent starts with its own command:** `claude`, `codex`, `agy` or `opencode`.
 - **A safer guard:** a turn that came from outside writes only inside its own project, and every guard hook fails closed.
 - New slogan: "Your agent has friends now."
