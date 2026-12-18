@@ -65,6 +65,11 @@ it. `peerlink uninstall` removes it too.
   turns "linger" on. A Linux with no systemd for your user cannot do it: a strong row works there while the window is open.
 - Windows: a task in Task Scheduler, "at log on" of your user, with no window.
 
+Only your own user can be this background program: it listens in a place that only your user can reach (a private folder,
+checked at each start, or on Windows a pipe with a new random name), and the background program and peerlink's helpers
+prove themselves to each other with a key of each start that only your own peerlink folder holds. Another user of the
+computer who listens in its place gets no question and can give no answer.
+
 It starts again at your next login. The computer must be on, awake and logged in. **peerlink never keeps a computer awake**:
 a sleeping computer is "not reachable".
 

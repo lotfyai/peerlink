@@ -19,7 +19,7 @@ import { testNumber, homeFile, pidAlive } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
 import { loadState, sessionState, type Contact } from "./store.ts";
 import { CAN_WAKE, canWake, failWords, newSigns, readOutput, startRun, wakeCommand, type RunHandle, type RunSigns, type WakeCommand } from "./wake.ts";
-import { addRunLine, clearMark, clearServiceInfo, isHeld, loadWake, markEnded, runDir, serviceSocket, soonHeld, takeEnded, writeMark, writeServiceInfo, type HeldGrant, type RunEnd, type WakeFile, type WakeRecord } from "./wake-store.ts";
+import { addRunLine, clearMark, clearServiceInfo, isHeld, loadWake, markEnded, newServiceSocket, runDir, sameProof, serviceProof, soonHeld, takeEnded, writeMark, writeServiceInfo, type HeldGrant, type RunEnd, type WakeFile, type WakeRecord } from "./wake-store.ts";
 
 /** The connection of one wake id, as the service needs it (relay-client.ts gives the real one). */
 export interface WakeConn {
@@ -224,9 +224,13 @@ export class WakeService {
 
   // ------------------------------------------------------------------ start and stop
 
+  /** This start's secret (wake-store.ts ServiceInfo.key) and the folder made for the socket, if any. */
+  private key = randomBytes(32).toString("hex");
+  private sockDir: string | null = null;
+
   async start(): Promise<void> {
-    const sock = serviceSocket();
-    await fs.mkdir(path.dirname(sock), { recursive: true, mode: 0o700 }).catch(() => {});
+    const sock = await newServiceSocket();
+    if (process.platform !== "win32" && path.dirname(sock) !== runDir()) this.sockDir = path.dirname(sock);
     if (process.platform !== "win32") await fs.rm(sock, { force: true }).catch(() => {});
     this.server = net.createServer((c) => this.onSocket(c));
     await new Promise<void>((resolve, reject) => {
@@ -234,7 +238,7 @@ export class WakeService {
       this.server!.listen(sock, () => resolve());
     });
     if (process.platform !== "win32") await fs.chmod(sock, 0o600).catch(() => {});
-    await writeServiceInfo({ pid: process.pid, sock, started_at: this.startedAt, version: this.d.version });
+    await writeServiceInfo({ pid: process.pid, sock, started_at: this.startedAt, version: this.d.version, key: this.key });
     await this.sync();
     // A helper or a terminal that could not reach the socket still changed the file: looked at every 2 seconds (one stat).
     this.watch = setInterval(() => void this.syncIfChanged().catch((e) => this.d.log(`sync: ${(e as Error).message}`)), 2000);
@@ -255,6 +259,7 @@ export class WakeService {
     await Promise.all([...this.held.values()].map((h) => h.conn.stop(1000, "bye").catch(() => {})));
     this.held.clear();
     await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+    if (this.sockDir) await fs.rm(this.sockDir, { recursive: true, force: true }).catch(() => {});
     clearServiceInfo();
     this.onStopped();
   }
@@ -778,9 +783,16 @@ export class WakeService {
       } catch {
         return void c.end("{}\n");
       }
-      void this.handle(msg)
+      // Only a caller that read this start's key from this user's own folder (S4).
+      const n = typeof msg.n === "string" && /^[0-9a-f]{32}$/.test(msg.n) ? msg.n : null;
+      if (!n || !sameProof(msg.mac, serviceProof(this.key, "client", n))) {
+        this.d.log("a caller without the key was refused");
+        return void c.end("{}\n");
+      }
+      const { n: _n, mac: _m, ...question } = msg;
+      void this.handle(question)
         .catch((e) => ({ error: (e as Error).message }))
-        .then((r) => c.end(`${JSON.stringify(r ?? {})}\n`));
+        .then((r) => c.end(`${JSON.stringify({ ...(r ?? {}), proof: serviceProof(this.key, "service", n) })}\n`));
     });
   }
 

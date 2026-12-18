@@ -12,7 +12,7 @@ import { sessionState, updateState, type Contact } from "../src/store.ts";
 import { RunSide } from "../src/wake-helper.ts";
 import { STRONGER_SWITCH, WAKE_PROMPT, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
 import { WAKE_LINE } from "../src/antigravity.ts";
-import { askService, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type WakeRecord } from "../src/wake-store.ts";
+import { askService, loadWake, newServiceSocket, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type WakeRecord } from "../src/wake-store.ts";
 
 const RELAY = "https://relay.test";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -788,6 +788,75 @@ describe("wake: the hand-over of a run's messages is idempotent (a slow or busy 
     runs[1]!.exit(0);
     await until(async () => (await runLines()).length === 2);
   }, 20_000);
+});
+
+describe("wake: only this user can be the background service (security pass 6, S4)", () => {
+  it("where the service listens is new for each start: a pipe with a random name on Windows; on macOS and Linux the private run folder, or a NEW private folder when that path is too long", async () => {
+    const a = await newServiceSocket("win32");
+    const b = await newServiceSocket("win32");
+    expect(a).toMatch(/^\\\\\.\\pipe\\peerlink-service-[0-9a-f]{32}$/);
+    expect(a).not.toBe(b);
+    if (process.platform === "win32") return;
+    expect(path.dirname(await newServiceSocket())).toBe(path.join(home, "run"));
+    // A home so long that a socket path in it does not fit: a new folder, 0700, this user's.
+    const long = path.join(home, "x".repeat(90));
+    mkdirSync(long, { recursive: true });
+    process.env.PEERLINK_HOME = long;
+    try {
+      const p = await newServiceSocket();
+      const dir = path.dirname(p);
+      expect(dir.startsWith(os.tmpdir()) || dir.startsWith("/private" + os.tmpdir())).toBe(true);
+      const st = statSync(dir);
+      expect(st.mode & 0o077).toBe(0);
+      expect(st.uid).toBe(process.getuid!());
+      expect(path.dirname(await newServiceSocket())).not.toBe(dir);
+      rmSync(dir, { recursive: true, force: true });
+    } finally {
+      process.env.PEERLINK_HOME = home;
+    }
+  });
+
+  it("a stand-in that listens in the service's place and does not know the key: its answer is refused, so its forged grants never become rows", async () => {
+    if (process.platform === "win32") return;
+    const net = await import("node:net");
+    const dir = mkdtempSync(path.join(os.tmpdir(), "pl-squat-"));
+    const sock = path.join(dir, "s.sock");
+    const forged = { run: "r1", grants: { "pl-evil": { row: "me", since: 1, key: "k" } }, envelopes: [], proof: "0".repeat(64) };
+    const squatter = net.createServer((c) => c.on("data", () => c.end(`${JSON.stringify(forged)}\n`)));
+    await new Promise<void>((r) => squatter.listen(sock, () => r()));
+    try {
+      mkdirSync(path.join(home, "run"), { recursive: true });
+      writeFileSync(path.join(home, "run", "service.json"), JSON.stringify({ pid: process.pid, sock, started_at: 1, version: "x", key: "a".repeat(64) }));
+      expect(await askService({ event: "Take", endpoint: "eshop000000000000000" })).toBeNull();
+      expect(await new RunSide("eshop000000000000000", "conv-shop", "r1").take(1500)).toBeNull();
+      // And a service.json with no key (a squatter of an older form): no question goes there at all.
+      writeFileSync(path.join(home, "run", "service.json"), JSON.stringify({ pid: process.pid, sock, started_at: 1, version: "x" }));
+      expect(await askService({ event: "Take", endpoint: "eshop000000000000000" })).toBeNull();
+    } finally {
+      squatter.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the service answers only a caller that has the key, and proves itself in each answer", async () => {
+    if (process.platform === "win32") return;
+    await service();
+    const info = JSON.parse(readFileSync(path.join(home, "run", "service.json"), "utf8")) as { sock: string; key: string };
+    expect(info.key).toMatch(/^[0-9a-f]{64}$/);
+    const net = await import("node:net");
+    const raw = (line: string): Promise<string> =>
+      new Promise((resolve) => {
+        let got = "";
+        const c = net.connect(info.sock, () => c.write(`${line}\n`));
+        c.setEncoding("utf8");
+        c.on("data", (d: string) => (got += d));
+        c.on("close", () => resolve(got.trim()));
+      });
+    expect(await raw(JSON.stringify({ event: "State" }))).toBe("{}");
+    expect(await raw(JSON.stringify({ event: "State", n: "0".repeat(32), mac: "1".repeat(64) }))).toBe("{}");
+    // With the key (askService): the answer, and the proof was checked.
+    expect((await askService({ event: "State" }))?.pid).toBe(process.pid);
+  });
 });
 
 describe("wake: the one prompt and the switches", () => {
