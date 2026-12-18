@@ -11,10 +11,10 @@
 //                         two helpers.
 //   any other window      Nothing here, until it closes: then its own strong rows are handed over (wake-helper.ts).
 import type { Envelope } from "@peerlink/protocol";
-import type { HookSignal } from "./bridge.ts";
+import { processAncestors, type HookSignal } from "./bridge.ts";
 import { endpointById } from "./endpoints.ts";
 import type { StateFile } from "./store.ts";
-import { RunSide, begin, forgetWake, handOver, sessionById, syncService } from "./wake-helper.ts";
+import { RunSide, begin, forgetWake, handOver, learnRun, sessionById, syncService } from "./wake-helper.ts";
 import { isHeld, loadWake, runIn } from "./wake-store.ts";
 
 type Held = NonNullable<StateFile["held"]>[number];
@@ -82,7 +82,8 @@ export class WakeSession {
    * peerlink's launcher starts OpenCode only after the run.)
    */
   async afterRun(conv: string | null, tickMs = 500): Promise<void> {
-    const mine = process.env.PEERLINK_WAKE_RUN;
+    // (The helper of a plain `codex exec` run has no variable that names its run: it learns it from the run's mark.)
+    const mine = await learnRun(conv, () => processAncestors());
     for (let m = runIn(conv); m && m.run !== mine; m = runIn(conv)) await new Promise((r) => setTimeout(r, tickMs));
   }
 

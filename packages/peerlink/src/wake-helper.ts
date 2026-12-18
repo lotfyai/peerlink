@@ -363,6 +363,27 @@ export interface Begin {
 }
 
 /**
+ * Is this helper the helper of the run that works in this conversation, with no variable that says so? Codex gives
+ * peerlink's server only the variables named in its settings (its hooks get them all), so PEERLINK_WAKE_RUN does not reach
+ * the helper of a plain `codex exec` run. The service wrote the run's agent process into the run's mark: when that process
+ * is one of this helper's parents, this helper is that run's, exactly as with the variable (it sets it, for the rest).
+ * Another window of the conversation is no child of the run's agent, so it learns nothing.
+ */
+export async function learnRun(conv: string | null, ancestors: () => Promise<number[]>): Promise<string | null> {
+  if (process.env.PEERLINK_WAKE_RUN) return process.env.PEERLINK_WAKE_RUN;
+  let m = runIn(conv);
+  // (The service writes the agent's process just after it started it.)
+  for (let i = 0; m && !m.agent_pid && i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    m = runIn(conv);
+  }
+  if (!m?.agent_pid || !(await ancestors().catch(() => [] as number[])).includes(m.agent_pid)) return null;
+  process.env.PEERLINK_WAKE_RUN = m.run;
+  process.env.PEERLINK_WAKE_CONV = m.conv;
+  return m.run;
+}
+
+/**
  * A helper starts for a session. The run's own helper (the service gave the run's id to the agent) is told so. A window
  * that opens the conversation of a held session again takes the grants back, and the service lets the session go. A
  * window that opens it while a run works takes nothing: it waits for the run's end.
