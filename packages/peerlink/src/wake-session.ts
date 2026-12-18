@@ -1,0 +1,160 @@
+// A closed session opens by itself (WAKE): what one helper does for it. session-app.ts calls this file at a few places
+// and nothing of it lives there. A helper is in one of three positions:
+//
+//   the helper of a run   The background service started the agent with no window in this conversation. At the service's
+//                         own prompt this helper takes the messages from the service's memory, takes the handed-over
+//                         grants back, and gives the messages to the turn through the prompt hook (no monitor and no
+//                         channel exist in such a run). They wait in this process's memory, never in a file.
+//   a window beside a run The person opened the conversation while a run works in it. This helper starts after the run
+//                         ended, and peerlink's hook holds the person's prompt until then (signal.mjs reads the run's
+//                         mark itself). So one conversation never has two turns at one time, and a session never has
+//                         two helpers.
+//   any other window      Nothing here, until it closes: then its own strong rows are handed over (wake-helper.ts).
+import type { Envelope } from "@peerlink/protocol";
+import type { HookSignal } from "./bridge.ts";
+import { endpointById } from "./endpoints.ts";
+import { claudeBin, codexBin, opencodeBin, packageRoot, readRecord, whichBin } from "./install.ts";
+import type { StateFile } from "./store.ts";
+import { RunSide, begin, forgetWake, handOver, sessionById, syncService } from "./wake-helper.ts";
+import { runIn } from "./wake-store.ts";
+
+type Held = NonNullable<StateFile["held"]>[number];
+
+/** What this file needs of the helper (session-app.ts gives it). */
+export interface WakeHost {
+  session(): string;
+  agent(): Promise<string>;
+  log(msg: string): void;
+  /** One envelope through the helper's own path (keys, sender, row, receipts), in the order of its queue. */
+  feed(env: Envelope): Promise<void>;
+  /** The turn takes what waits, as the hook of an agent that pulls (session-app.ts pull). */
+  pull(s: HookSignal): Promise<{ context?: string; events: Array<{ text: string }> }>;
+  turnInfo(): object;
+  /** The session's second address: a message for it is a message for this session. */
+  setAddress(address: string | null): void;
+}
+
+/** The context of a hook is cut at 8000 characters (signal.mjs): a longer message is cut here, and it says so. */
+const CONTEXT_MAX = 7000;
+
+export class WakeSession {
+  private side: RunSide | null = null;
+  private held: Held[] | null = null;
+  private conv: string | null = null;
+
+  constructor(private h: WakeHost) {}
+
+  /** This helper serves a run with no window. */
+  get inRun(): boolean {
+    return this.side?.run != null;
+  }
+
+  /** Before the helper connects: which position is it in? */
+  async begin(): Promise<void> {
+    const session = this.h.session();
+    if (!/^e[a-z0-9]{19}$/.test(session)) return;
+    this.conv = (await endpointById(session))?.convs?.[0] ?? null;
+    const b = await begin(session, this.conv).catch((e) => (this.h.log(`wake: ${(e as Error).message}`), null));
+    if (!b) return;
+    if (b.run) {
+      this.side = new RunSide(session, this.conv, b.run);
+      this.held = [];
+    }
+    // (A window that took its rows back: the service is there only when it is needed.)
+    else if (b.adopted.length) void syncService().catch(() => null);
+  }
+
+  /**
+   * Before this helper opens its session: while a run with no window works in this conversation, and this is not that
+   * run's helper, it waits. (Claude Code names the conversation at the start. Codex locks such a window itself, and
+   * peerlink's launcher starts OpenCode only after the run.)
+   */
+  async afterRun(conv: string | null, tickMs = 500): Promise<void> {
+    const mine = process.env.PEERLINK_WAKE_RUN;
+    for (let m = runIn(conv); m && m.run !== mine; m = runIn(conv)) await new Promise((r) => setTimeout(r, tickMs));
+  }
+
+  /**
+   * The service's own prompt: this helper takes the messages (an answer for the hook, with the messages as the hook's
+   * context). null: an ordinary prompt.
+   */
+  prompt(s: HookSignal & { wake?: boolean }, ordinary: () => unknown): unknown | null {
+    return s.wake === true || RunSide.isPrompt(s.said) ? this.take(s).then((r) => r ?? ordinary()) : null;
+  }
+
+  private async take(s: HookSignal): Promise<unknown | null> {
+    // (Codex's own background program serves the run with a helper that it had already: that helper learns it here.)
+    this.side ??= new RunSide(this.h.session(), this.conv ?? (await endpointById(this.h.session()))?.convs?.[0] ?? null, null);
+    const t = await this.side.take().catch(() => null);
+    if (!t) {
+      if (!this.side.run) this.side = null;
+      return null;
+    }
+    this.held ??= [];
+    this.h.setAddress(this.side.address);
+    for (const env of t.envelopes) await this.h.feed(env).catch((e) => this.h.log(`wake: a message could not be taken: ${(e as Error).message}`));
+    const { said: _said, ...rest } = s as HookSignal & { wake?: boolean };
+    const p = await this.h.pull({ ...rest, wake: undefined, event: "Pull", then: "UserPromptSubmit", user_typed: false } as HookSignal);
+    let room = CONTEXT_MAX;
+    const texts: string[] = [];
+    for (const e of p.events) {
+      const cut = e.text.length > room;
+      texts.push(cut ? `${e.text.slice(0, Math.max(0, room))}\n(peerlink: the message is longer than a run with no window can take; its end is cut. Say so in your reply.)` : e.text);
+      room -= Math.min(room, e.text.length);
+    }
+    const context = [...texts, p.context].filter(Boolean).join("\n\n");
+    return { ...this.h.turnInfo(), ...(context ? { context } : {}) };
+  }
+
+  /** A message that could not be pushed, in a run: it waits in memory for the hook. true: taken. */
+  keep(h: Held): boolean {
+    if (!this.held) return false;
+    if (!this.held.some((x) => x.id === h.id)) this.held.push(h);
+    return true;
+  }
+
+  /** The hook takes what waits in memory. */
+  takeHeld(): Held[] {
+    return this.held?.splice(0) ?? [];
+  }
+
+  /** A message that came to the run's own session after the run took its messages: the service keeps it for the next run. */
+  async later(env: Envelope): Promise<boolean> {
+    if (!this.side?.took || env.kind !== "peer") return false;
+    return this.side.later(env).catch(() => false);
+  }
+
+  /** The agent did something. */
+  progress(replied = false): void {
+    this.side?.progress(replied);
+  }
+
+  /**
+   * The window (or the run) closes in the normal way: its own strong rows of people are handed over. Returns the codes that
+   * were handed over.
+   */
+  async close(): Promise<Set<string>> {
+    const session = this.h.session();
+    const e = await sessionById(session).catch(() => null);
+    if (!e) return new Set();
+    const agent = await this.h.agent();
+    const rec = await readRecord().catch(() => null);
+    const bin = agent === "claude-code" ? claudeBin() : agent === "codex" ? codexBin() : agent === "opencode" ? opencodeBin() : null;
+    let full: string | null = null;
+    try {
+      full = bin ? whichBin(bin) : null;
+    } catch {
+      /* not found now: the run then looks for it by its name */
+    }
+    const kept = await handOver({ ...e, agent: e.agent ?? (agent === "claude-code" ? undefined : agent) }, { conv: e.convs?.[0] ?? this.conv, bin: full ?? bin, launcher: rec?.launcher ?? null, app: rec?.app ?? packageRoot() }).catch((err) => (this.h.log(`wake: nothing handed over: ${(err as Error).message}`), new Set<string>()));
+    return kept;
+  }
+
+  /** This window went on to another conversation (the agent said which one it has): the same questions again. */
+  async moved(old: string): Promise<void> {
+    if (this.inRun) return;
+    // (The conversation that this window had is not handed over: the window did not close, it left.)
+    if (old !== this.h.session()) await forgetWake(old).catch(() => {});
+    await this.begin();
+  }
+}

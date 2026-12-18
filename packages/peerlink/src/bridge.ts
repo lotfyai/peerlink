@@ -51,6 +51,8 @@ export interface HookSignal {
   msg_ids?: string[];
   /** The prompt had text besides channel tags: the user typed it. */
   user_typed?: boolean;
+  /** UserPromptSubmit: the prompt is peerlink's own fixed line of a run with no window (wake.ts WAKE_PROMPT). */
+  wake?: boolean;
   /** The typed words of a short prompt ("" for a long one): only a clear yes answers an open question (answer.ts). */
   said?: string;
   /** The hooks of this agent send "last": a question that is not in it was not shown to the person. */

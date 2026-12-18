@@ -471,6 +471,7 @@ export class WakeService {
         for: w.env.id,
         state,
         at,
+        wake: true,
         ...(more.why ? { why: more.why } : {}),
         ...(more.note ? { note: more.note.slice(0, 160) } : {}),
         ...(typeof more.pos === "number" ? { pos: more.pos } : {}),

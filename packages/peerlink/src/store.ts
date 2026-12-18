@@ -201,6 +201,11 @@ export interface StateFile {
   /** The verified email (email.ts), in its masked form only ("s···@gmail.com"). `open`: the one that waits for its code. */
   email?: { hint?: string; open?: string };
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
+  /**
+   * Second addresses of sessions that their owners let open for me while their window is closed (a strong row there):
+   * "<code>|<endpoint>" -> address. Never shown.
+   */
+  wake_to?: Record<string, string>;
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
   requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string; /** Asked again within a day after a deny: only status and "requests" list it. */ quiet?: boolean }>;

@@ -326,16 +326,18 @@ export async function removeService(h: ServiceHost = serviceHost()): Promise<{ r
   }
   if (f) await fs.rm(f.path, { force: true }).catch(() => {});
   if (kind === "systemd" && was) await h.run("systemctl", ["--user", "daemon-reload"]);
-  // A process that the manager did not know (the stand-in, or a start by hand).
+  // It ends by itself after "Stop" (its runs first). A process that does not, and that the manager did not know (the
+  // stand-in, or a start by hand), is ended.
+  for (const end = Date.now() + 3000; serviceInfo() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
   const left = serviceInfo();
-  if (left) {
+  if (left && left.pid !== process.pid) {
     try {
       process.kill(left.pid, "SIGTERM");
     } catch {
       /* gone */
     }
+    for (const end = Date.now() + 2000; serviceInfo() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
   }
-  for (const end = Date.now() + 3000; serviceInfo() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
   return { removed: was };
 }
 

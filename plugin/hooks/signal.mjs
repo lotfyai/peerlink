@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, WAKE_PROMPT, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -67,6 +67,16 @@ async function main() {
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
     case "SessionStart": {
+      // A run with no window works in this conversation (the person opened its window meanwhile): the window says so. The
+      // helper of this window starts after the run. (Codex locks such a window itself.)
+      const beside = isCodexHook() ? null : runBeside(input.session_id);
+      if (beside) {
+        markStale(input.session_id, beside.for);
+        out({ systemMessage: besideLine(beside), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "" } });
+        return;
+      }
+      // The window read the conversation again, after the run: it shows all of it now.
+      if (!isCodexHook()) clearStale(input.session_id);
       // The helper writes the guard's taint file under Claude Code's process id: tell it the id. It answers
       // with who can reach this session, so a shared session is never forgotten.
       const start = { ...base, source: input.source, claude_pid: claudePid() };
@@ -158,6 +168,24 @@ async function main() {
           return;
         }
       }
+      // Two writers: while a run with no window works in this conversation, no prompt of this window starts (it stays in
+      // the input box). After the run a window that opened before its end must read the conversation again first: Claude
+      // Code keeps the conversation in the window's memory, and the end of the run is not in it.
+      if (!isCodexHook()) {
+        const beside = runBeside(input.session_id);
+        const old = beside ? null : staleFor(input.session_id);
+        if (beside || old) {
+          if (/^peerlink\s+stop\s+work$/i.test(said.trim())) {
+            const r = beside ? await stopRunBeside(input.session_id) : null;
+            block(r && r.stopped === true ? `Stopped the work for ${beside.for}\n\n  ${beside.for} will read that you stopped it.\n  To go on here: type /resume and choose this conversation again.` : "No work runs in this conversation now.", true);
+            if (beside) markStale(input.session_id, beside.for);
+            return;
+          }
+          if (beside) markStale(input.session_id, beside.for);
+          block(beside ? besideWait(beside) : besideOld(old));
+          return;
+        }
+      }
       // Channel tags (advanced mode) and lines from peerlink's monitor (the default) carry the same facts.
       const mon = monitorTags(input.prompt);
       const tags = [...channelTags(input.prompt), ...mon];
@@ -181,7 +209,10 @@ async function main() {
       // Background agents that finished (their result is in this prompt): the helper knows which ran a peer's task.
       const agentIds = finishedAgentIds(input.prompt);
       const facts = { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
-      const [r, more] = await Promise.all([request(helper, facts, 1500), tell(facts, 1500)]);
+      // A run with no window: its one prompt is peerlink's own fixed line, and the helper answers with the messages that the
+      // run was started for (it takes them from the background service first, so it gets more time).
+      const wake = typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT;
+      const [r, more] = await Promise.all([request(helper, wake ? { ...facts, wake: true } : facts, wake ? 15000 : 1500), tell(facts, 1500)]);
       const also = more.find((x) => x && typeof x === "object" && x.tainted === true);
       const state =
         r && typeof r === "object" && typeof r.tainted === "boolean"

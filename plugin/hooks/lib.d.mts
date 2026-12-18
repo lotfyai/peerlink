@@ -5,6 +5,14 @@ export function readInput(timeoutMs?: number): Promise<Record<string, unknown> |
 export function out(obj: unknown): void;
 /** The summary Claude Code writes for peerlink's monitor events. */
 export const MONITOR_SUMMARY: string;
+export const WAKE_PROMPT: string;
+export function runBeside(conversation: unknown): { for: string; since: number; run: string } | null;
+export function staleFor(conversation: string): string | null;
+export function markStale(conversation: string, who: string): void;
+export function clearStale(conversation: string): void;
+export const besideLine: (b: { for: string; since: number }) => string;
+export const besideWait: (b: { for: string; since: number }) => string;
+export const besideOld: (who: string) => string;
 /** Lines from peerlink's monitor in a task-notification prompt, shaped like channelTags. */
 export function monitorTags(prompt: unknown): Array<{ kind: string; kinds: string[]; from_name?: string; hook_name?: string; msg_id?: string; monitor: true }>;
 /** The prompt has text besides channel tags and task notifications: the user typed something. */

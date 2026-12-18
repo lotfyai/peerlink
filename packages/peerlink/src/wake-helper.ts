@@ -135,6 +135,36 @@ export async function newWakeAddress(endpoint: string, lost: string[] = []): Pro
   return address;
 }
 
+/**
+ * What a share notice to this person carries beside the session: the second address, when this person has a strong row
+ * there now (held by a living helper, or handed over by one that closed). Everybody else gets a notice with no address,
+ * which takes an older one away.
+ */
+export async function wakeFor(endpoint: string, code: string): Promise<{ wake?: string }> {
+  const e = await sessionById(endpoint);
+  if (!e || !e.shares.includes(code)) return {};
+  const rec = (await loadWake()).sessions[endpoint];
+  if (rec && isHeld(rec) && Object.hasOwn(rec.grants, code)) return { wake: rec.wake };
+  const r = rowsOf(e)[code];
+  if (!isStrong(r) || typeof r.by !== "number" || !pidAlive(r.by)) return {};
+  const address = await wakeAddress(e, e.convs?.[0] ?? null);
+  return address ? { wake: address } : {};
+}
+
+/** The people that still have a strong row in this session (they must learn its new second address). */
+export async function strongIn(endpoint: string): Promise<string[]> {
+  const e = await sessionById(endpoint);
+  const rec = (await loadWake()).sessions[endpoint];
+  const held = rec && isHeld(rec) ? Object.keys(rec.grants) : [];
+  const live = Object.entries(rowsOf(e))
+    .filter(([code, r]) => !code.startsWith("local:") && e!.shares.includes(code) && isStrong(r) && typeof r.by === "number" && pidAlive(r.by))
+    .map(([code]) => code);
+  return [...new Set([...held, ...live])];
+}
+
+/** Does this session have a second address at all? (Only then a lost row changes something here.) */
+export const hasWake = async (endpoint: string): Promise<boolean> => Boolean((await loadWake()).sessions[endpoint]);
+
 /** This session is over for the service: a new conversation in its folder, or the session was removed. */
 export async function forgetWake(endpoint: string): Promise<void> {
   let had = false;
@@ -230,8 +260,18 @@ export interface Begin {
  */
 export async function begin(endpoint: string, conv: string | null): Promise<Begin> {
   const none: Begin = { run: null, busy: null, adopted: [] };
-  const rec = (await loadWake()).sessions[endpoint];
-  if (!rec) return none;
+  const f = await loadWake();
+  const rec = f.sessions[endpoint];
+  if (!rec) {
+    // A new conversation in a folder: the conversations of that folder that the service holds are over ("a new
+    // conversation in that folder ends the strong row"). Not for a run's own helper, and not before the agent said
+    // which conversation this window has (it can be the held one).
+    if (conv && !process.env.PEERLINK_WAKE_RUN) {
+      const me = await sessionById(endpoint);
+      for (const r of Object.values(f.sessions)) if (me && r.endpoint !== endpoint && r.conv !== conv && isHeld(r) && r.agent === wakeAgentOf(me.agent) && sameFolder(r.dir, me.dir)) await forgetWake(r.endpoint);
+    }
+    return none;
+  }
   const mark = runIn(rec.conv);
   const mine = process.env.PEERLINK_WAKE_RUN;
   if (mark && mine && mark.run === mine) return { run: mine, busy: null, adopted: [] };

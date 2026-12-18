@@ -214,6 +214,8 @@ export interface ReceiptPlain extends BoundFields {
    * step (with "waiting_approval": the step that needs the person's yes). At most 160 characters; shown as data, cleaned.
    */
   note?: string;
+  /** This receipt is from the background service of a closed session, not from a window's helper. */
+  wake?: true;
 }
 
 /**
@@ -230,6 +232,12 @@ export interface ControlPlain extends BoundFields {
   name?: string;
   /** access_answer: allowed or denied. */
   allowed?: boolean;
+  /**
+   * share, only to a sender with a strong row: the second address of that session (a session name). A message that the
+   * session's own address refuses as "closed" goes there, and the owner's background service opens the session for it.
+   * A share notice without it takes it away. Never shown to a person or a model.
+   */
+  wake?: string;
 }
 
 export type PeerPlain = PeerMsgPlain | KeyChangePlain | ControlPlain;

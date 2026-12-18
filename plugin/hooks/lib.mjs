@@ -2,8 +2,8 @@
 // Every hook finishes in well under 100 ms. signal.mjs exits 0 on any internal
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -526,6 +526,65 @@ export function fromPeerOrHook(tag) {
 
 /** The description of peerlink's plugin monitor (plugin.json); Claude Code puts it in the turn's prompt. */
 export const MONITOR_SUMMARY = 'Monitor event: "peerlink inbox"';
+
+/**
+ * A run with no window works in this conversation now (the background service wrote its mark: wake-store.ts), and this hook
+ * is not a hook of that run. Returns who it works for and since when, or null.
+ */
+export function runBeside(conversation) {
+  if (typeof conversation !== "string" || !conversation) return null;
+  try {
+    const file = path.join(runDir(), `wake-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`);
+    const m = JSON.parse(readFileSync(file, "utf8"));
+    if (!m || m.conv !== conversation || !alive(m.service)) return null;
+    if (process.env.PEERLINK_WAKE_RUN && process.env.PEERLINK_WAKE_RUN === m.run) return null;
+    return { for: String(m.for ?? "somebody").replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40), since: Number(m.since) || Date.now(), run: String(m.run) };
+  } catch {
+    return null;
+  }
+}
+
+/** "This window saw a run beside it": its conversation in memory is older than the file. One small file for the window. */
+const staleFile = (conversation) => path.join(runDir(), `wake-old-${createHash("sha256").update(`${conversation}|${claudePid() ?? 0}`).digest("hex").slice(0, 24)}`);
+export function markStale(conversation, who) {
+  try {
+    writeFileSync(staleFile(conversation), String(who).slice(0, 40), { mode: 0o600 });
+  } catch {
+    /* the run folder cannot be written: the prompt is still held while the run works */
+  }
+}
+export function staleFor(conversation) {
+  try {
+    return readFileSync(staleFile(conversation), "utf8") || "somebody";
+  } catch {
+    return null;
+  }
+}
+export function clearStale(conversation) {
+  rmSync(staleFile(conversation), { force: true });
+}
+
+/** `peerlink stop work`, typed in a window beside a run: the hook asks the background service itself (no helper yet). */
+export async function stopRunBeside(conversation) {
+  try {
+    const info = JSON.parse(readFileSync(path.join(runDir(), "service.json"), "utf8"));
+    if (!alive(info.pid)) return null;
+    return await request({ sock: info.sock, pid: info.pid }, { event: "StopWork", conv: conversation }, 4000);
+  } catch {
+    return null;
+  }
+}
+
+const hhmm = (t) => `${String(new Date(t).getHours()).padStart(2, "0")}:${String(new Date(t).getMinutes()).padStart(2, "0")}`;
+/** The texts of a window beside a run (the same words as wake-helper.ts). */
+export const besideLine = (b) => `peerlink works in this conversation for ${b.for} right now, since ${hhmm(b.since)}. It ends by itself; to end it now: peerlink stop work`;
+export const besideWait = (b) =>
+  `peerlink works in this conversation for ${b.for} right now, since ${hhmm(b.since)}, so your prompt did not start.\n\n  Your text is still in the input box: press Enter when the work ended.\n  To end the work now: peerlink stop work`;
+export const besideOld = (who) =>
+  `peerlink finished its work for ${who} in this conversation. This window opened before that, so it does not show the end of it.\n\n  To go on here: type /resume and choose this conversation again. Your text is still in the input box.`;
+
+/** The one prompt of a run with no window that peerlink's background service starts (packages/peerlink/src/wake.ts). */
+export const WAKE_PROMPT = "peerlink: something waits for this session. peerlink's next message here says what it is.";
 
 /** A prompt made only of peerlink lines ("peerlink: ..."), as Codex shows a queued peerlink notice. */
 export function peerlinkLinesOnly(prompt) {
