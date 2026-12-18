@@ -34,6 +34,13 @@ export async function savePicks(session: string, rows: string[], byAgent = false
   });
 }
 
+/** The question of a list in one line, as the person read it: the first line of the answer, else the list's own words. */
+function questionOf(r: Record<string, unknown>, say: string): string {
+  const first = say.trim().split("\n")[0]!.trim();
+  const q = (r.choose as { question?: unknown } | undefined)?.question;
+  return (first.endsWith("?") || typeof q !== "string" || !q.trim() ? first : q.trim()).slice(0, 200);
+}
+
 /** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
 export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false, show: string | null = null): Promise<{ say: string; listed: boolean }> {
   const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
@@ -44,7 +51,8 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
     const fresh = Object.entries(s.picks ?? {}).filter(([, p]) => Date.now() - p.at < OPEN_MS);
     // (The words that showed it: not a number, and not a row of another list.)
     const again = show && !NUMBER.test(show.trim().replace(/^peerlink\s+/i, "")) ? show.trim().replace(/^peerlink\s+/i, "").split("\n")[0]!.slice(0, 80) : null;
-    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then), ...(byAgent ? { agent: true as const } : {}), ...(keep ? { text: keep } : {}), ...(again ? { show: again } : {}) } };
+    // (The question and the words of each row: Claude Code's module shows them as a list over the input box, register.js.)
+    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then), labels: options.map((o) => o.label), question: questionOf(r, say), ...(byAgent ? { agent: true as const } : {}), ...(keep ? { text: keep } : {}), ...(again ? { show: again } : {}) } };
   });
   const text = options[0]!.then.endsWith(":") && !keep ? ": <text>" : "";
   return { say: `${say}\n\n${options.map((o, i) => `    ${String(i + 1).padStart(options.length > 9 ? 2 : 1)}  ${o.label}`).join("\n")}\n\n  Type the number: peerlink 1${text}`, listed: true };
@@ -55,12 +63,26 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
  * every sign; on the command line a shell takes "i'm" as an open quote and waits. Returns the complete words, "" when
  * the person stopped, null when nothing is missing.
  */
-export async function askMissing(r: Record<string, unknown>, words: string, ask: (question: string) => Promise<string | null>, show: (text: string) => void): Promise<string | null> {
+export async function askMissing(
+  r: Record<string, unknown>,
+  words: string,
+  ask: (question: string) => Promise<string | null>,
+  show: (text: string) => void,
+  /** A list that the arrow keys move (ui.ts chooseRow): the index of the row, or null when the person stopped. */
+  choose: ((labels: string[]) => Promise<number | null>) | null = null,
+): Promise<string | null> {
   const text = async (head: string): Promise<string> => {
     const t = (await ask("Message:"))?.trim();
     return t ? `${head.replace(/\s*:?\s*$/, "")}: ${t}` : "";
   };
   const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
+  if (options.length && choose) {
+    show(String(r.say ?? ""));
+    const i = await choose(options.map((o) => o.label));
+    const row = i === null ? undefined : options[i];
+    if (!row) return "";
+    return row.then.endsWith(":") ? text(row.then) : row.then;
+  }
   if (options.length) {
     show(`${String(r.say ?? "")}\n${options.map((o, i) => `  ${i + 1}  ${o.label}`).join("\n")}`);
     for (let tries = 0; tries < 3; tries++) {

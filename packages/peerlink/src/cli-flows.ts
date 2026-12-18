@@ -6,7 +6,7 @@ import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { loadsItself } from "./anywhere.ts";
-import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle } from "./ui.ts";
+import { askLine, chooseRow, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
 import { ANSWER_WORDS, answer, done, failed, step as nextStep, type Entry } from "./say.ts";
 import { peerName } from "./app.ts";
@@ -502,7 +502,8 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
       // A person at the terminal: peerlink asks for the row and the text here.
       if (process.stdin.isTTY && process.stdout.isTTY)
         for (let more = 0; more < 3; more++) {
-          const next = await askMissing(r, words, askLine, (t) => void process.stdout.write(`${paintAnswer(clearLines(t))}\n\n`));
+          // (A real terminal: the rows are a list for the arrow keys. TERM=dumb or PEERLINK_PLAIN: the numbers.)
+          const next = await askMissing(r, words, askLine, (t) => void process.stdout.write(`${paintAnswer(clearLines(t))}\n\n`), interactive() ? (labels) => chooseRow(labels) : null);
           if (next === null) break;
           if (!next) {
             process.stdout.write(`${paintAnswer(failed("Not sent"))}\n`);

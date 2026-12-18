@@ -177,6 +177,97 @@ export async function askHidden(question: string): Promise<string> {
   });
 }
 
+/** The marked row of a list and the digits typed so far. `end`: Enter took the row, or the person stopped. */
+export interface MenuState {
+  i: number;
+  digits: string;
+  end?: "take" | "stop";
+}
+
+/**
+ * What keys do to a list in a terminal: Up and Down move (round at the ends), a typed number marks its row, Enter takes
+ * the marked row, q, Esc and Ctrl+C stop. Any other key does nothing.
+ */
+export function menuKeys(state: MenuState, keys: string, rows: number): MenuState {
+  let { i, digits } = state;
+  for (let k = 0; k < keys.length; k++) {
+    const rest = keys.slice(k);
+    const arrow = /^\x1b[[O]([AB])/.exec(rest);
+    if (arrow) {
+      i = (i + (arrow[1] === "A" ? -1 : 1) + rows) % rows;
+      digits = "";
+      k += arrow[0].length - 1;
+      continue;
+    }
+    const other = /^\x1b\[[0-9;]*[ -/]*[@-~]/.exec(rest);
+    if (other) {
+      k += other[0].length - 1;
+      continue;
+    }
+    const ch = keys[k]!;
+    if (ch === "\r" || ch === "\n") return { i, digits: "", end: "take" };
+    if (ch === "\x1b" || ch === "\u0003" || ch === "q" || ch === "Q") return { i, digits: "", end: "stop" };
+    if (/\d/.test(ch)) {
+      // ("1" then "2" is row 12 where the list has 12 rows; else row 2.)
+      const both = Number(digits + ch);
+      const n = digits && both >= 1 && both <= rows ? both : Number(ch);
+      if (n >= 1 && n <= rows) (i = n - 1), (digits = digits && both === n ? "" : ch);
+      continue;
+    }
+  }
+  return { i, digits };
+}
+
+/** The lines of a list in a terminal: the marked row in bold with "❯", long rows wrap under their own words. */
+export function menuLines(labels: string[], i: number): string[] {
+  const wide = String(labels.length).length;
+  const lines = labels.flatMap((label, k) => {
+    const head = `  ${k === i ? "❯" : " "} ${String(k + 1).padStart(wide)}  `;
+    const [first = "", ...more] = wrap(label, 76 - head.length);
+    return [`${head}${k === i ? bold(first) : first}`, ...more.map((x) => `${" ".repeat(head.length)}${k === i ? bold(x) : x}`)];
+  });
+  return [...lines, "", `  ${dim("Choose a row with the arrow keys, or type its number. q or Esc: stop")}`];
+}
+
+/**
+ * A list of rows in a terminal: the person chooses with the arrow keys and Enter, or types the number. Returns the index
+ * of the row, or null when the person stopped (q, Esc, Ctrl+C, or the input ended).
+ */
+export async function chooseRow(labels: string[], io: { input: NodeJS.ReadableStream & { setRawMode?: (on: boolean) => unknown }; output: { write: (s: string) => unknown } } = { input: process.stdin, output: process.stdout }): Promise<number | null> {
+  if (!labels.length) return null;
+  let state: MenuState = { i: 0, digits: "" };
+  let drawn = 0;
+  const show = (): void => {
+    const lines = menuLines(labels, state.i);
+    io.output.write(`${drawn ? `\x1b[${drawn}A\r\x1b[J` : ""}${lines.join("\n")}\n`);
+    drawn = lines.length;
+  };
+  const decoder = new StringDecoder("utf8");
+  return new Promise((resolve) => {
+    const raw = typeof io.input.setRawMode === "function";
+    const done = (v: number | null): void => {
+      io.input.off("data", on);
+      io.input.off("end", ended);
+      if (raw) io.input.setRawMode!(false);
+      io.input.pause();
+      resolve(v);
+    };
+    const on = (d: Buffer | string): void => {
+      const next = menuKeys(state, typeof d === "string" ? d : decoder.write(d), labels.length);
+      const moved = next.i !== state.i;
+      state = next;
+      if (moved || next.end === "take") show();
+      if (next.end) done(next.end === "take" ? next.i : null);
+    };
+    const ended = (): void => done(null);
+    show();
+    if (raw) io.input.setRawMode!(true);
+    io.input.on("data", on);
+    io.input.on("end", ended);
+    io.input.resume();
+  });
+}
+
 /** A yes/no question; the default is the safe answer. */
 export async function confirm(question: string, defaultYes = false): Promise<boolean> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });

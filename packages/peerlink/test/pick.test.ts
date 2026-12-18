@@ -1,6 +1,6 @@
 // Nobody types a name: the numbered list ("peerlink message", then "peerlink 2: hello"), in a session and in a terminal.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -61,6 +61,11 @@ describe("a numbered list instead of names", () => {
     const list = await until(() => type(app, "message"), /sara\/web[\s\S]*Type|sara\/payments[\s\S]*sara\/web/);
     expect(list).toMatch(/^Who gets the message\?\n\n {4}1 {2}sara\/(payments|web)\n {4}2 {2}sara\/(payments|web)\n\n {2}Type the number: peerlink 1: <text>$/);
     const n = /(\d) {2}sara\/web/.exec(list)![1]!;
+    // The list keeps its question and the words of each row: Claude Code's module shows them over the input box.
+    const saved = Object.values(JSON.parse(await fs.readFile(path.join(ali, "state.json"), "utf8")).picks as Record<string, { then: string[]; labels: string[]; question: string }>).find((p) => p.then.includes("message sara/web:"))!;
+    expect(saved.question).toBe("Who gets the message?");
+    expect(saved.labels[Number(n) - 1]).toBe("sara/web");
+    expect(saved.labels).toHaveLength(saved.then.length);
     expect(await type(app, n)).toBe(`Write your text after the number: peerlink ${n}: <text>\nIt goes to sara/web.`);
     expect(await type(app, "7: hello")).toBe("The list has 2 rows, so nothing was done. Type a number from 1 to 2.");
     const first = await type(app, `${n}: line one\nline two`);
@@ -99,6 +104,38 @@ describe("a numbered list instead of names", () => {
   }, 60_000);
 });
 
+describe("a real terminal: the list is a menu", () => {
+  it("peerlink message: arrow keys and Enter choose the session, then the text is asked; the message goes", async () => {
+    const env = { ...process.env, PEERLINK_HOME: ali, PEERLINK_TEST_OPEN_ACCESS: "0", TERM: "xterm", NO_COLOR: "1", NODE_OPTIONS: `--import=${new URL("fixtures/tty.mjs", import.meta.url).href}` } as Record<string, string | undefined>;
+    delete env.PEERLINK_NAME;
+    delete env.PEERLINK_PLAIN;
+    const c = spawn(process.execPath, [CLI, "message"], { env: env as NodeJS.ProcessEnv });
+    let out = "";
+    c.stdout.on("data", (d) => (out += String(d)));
+    c.stderr.on("data", (d) => (out += String(d)));
+    const seen = async (re: RegExp) => {
+      for (const end = Date.now() + 20_000; !re.test(out); await new Promise((r) => setTimeout(r, 50))) if (Date.now() > end) throw new Error(out);
+    };
+    await seen(/q or Esc: stop/);
+    // No numbered list of the old form: the rows are the menu.
+    expect(out).not.toContain("Type the number");
+    expect(out).toMatch(/Who gets the message\?/);
+    const rows = [...out.matchAll(/^ {2}[❯ ] (\d) {2}(\S+)/gm)].map((m) => m[2]);
+    const at = rows.indexOf("sara/web");
+    expect(at).toBeGreaterThanOrEqual(0);
+    c.stdin.write("\x1b[B".repeat(at));
+    c.stdin.write("\r");
+    await seen(/Message:/);
+    // (A pipe stays open until its end: a terminal's input does not hold the program.)
+    c.stdin.end("chosen with the arrow keys\n");
+    await new Promise((r) => c.once("close", r));
+    // (Each move draws the list again in its place.)
+    if (at > 0) expect(out).toMatch(/\x1b\[\d+A\r\x1b\[J/);
+    expect(out).toContain("Sent to sara/web");
+    expect((await web.waitEvent((x) => x.content === "chosen with the arrow keys")).meta.from_name).toBe("Ali");
+  }, 60_000);
+});
+
 describe("what is missing is asked in the terminal", () => {
   const run = async (r: Record<string, unknown>, words: string, answers: Array<string | null>) => {
     const asked: string[] = [];
@@ -111,6 +148,21 @@ describe("what is missing is asked in the terminal", () => {
   it("the row, then the text: an apostrophe and every other sign stay as they are", async () => {
     const r = await run(choose, "message", ["2", `i'm fine & "you"? $5 100%`]);
     expect(r).toEqual({ next: `message omar/api: i'm fine & "you"? $5 100%`, asked: ["Number:", "Message:"], shown: ["Who gets the message?\n  1  sara/web\n  2  omar/api"] });
+  });
+
+  it("a real terminal: the rows are a list for the arrow keys; the question is shown once, with no numbers; q stops", async () => {
+    const shown: string[] = [];
+    const asked: string[] = [];
+    const lists: string[][] = [];
+    const go = (row: number | null, answers: string[]) =>
+      askMissing(choose, "message", async (q) => (asked.push(q), answers.shift() ?? null), (t) => void shown.push(t), async (labels) => (lists.push(labels), row));
+    expect(await go(1, ["hello"])).toBe("message omar/api: hello");
+    expect(shown).toEqual(["Who gets the message?"]);
+    expect(lists).toEqual([["sara/web", "omar/api"]]);
+    expect(asked).toEqual(["Message:"]);
+    expect(await go(null, [])).toBe("");
+    const three = { say: 'How can sara use "shop"?', choose: { options: [{ label: "Ask first: ...", then: "share sara ask first" }, { label: "Always allow: ...", then: "share sara always allow" }, { label: "It's me: ...", then: "share sara it's me" }] } };
+    expect(await askMissing(three, "share sara", async () => null, () => {}, async () => 1)).toBe("share sara always allow");
   });
 
   it("a wrong number asks again; Enter alone or Ctrl+C stops; a name with no text asks only for the text", async () => {

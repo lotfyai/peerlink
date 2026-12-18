@@ -110,6 +110,10 @@ export interface PickList {
   text?: string;
   /** The words that showed the list ("message", "share sara"): an old list names them. */
   show?: string;
+  /** The words of each row, as the list showed them ("Ask first: another person. ..."). */
+  labels?: string[];
+  /** The question of the list, in one line ("How can sara use "shop"?"). */
+  question?: string;
 }
 
 /** A file someone sent to one of this person's sessions. */
