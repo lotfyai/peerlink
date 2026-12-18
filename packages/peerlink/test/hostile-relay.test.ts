@@ -194,6 +194,60 @@ describe("a relay that lies", () => {
     await fs.rm(malloryHome, { recursive: true, force: true });
   });
 
+  it("a false accept of my invite (a wrong check value, or the right code with swapped keys): refused, blocked, and the person reads why", async () => {
+    const { loadOrCreateIdentity } = await import("../src/identity.ts");
+    const { loadState } = await import("../src/store.ts");
+    const { inviteCheck, keyFingerprint, keysFromB64, fromB64: fb } = await import("@peerlink/protocol");
+    const nHome = await fs.mkdtemp(path.join(os.tmpdir(), "pl-nora-"));
+    const xHome = await fs.mkdtemp(path.join(os.tmpdir(), "pl-xavi-"));
+    process.env.PEERLINK_HOME = nHome;
+    const nora = (await loadOrCreateIdentity({ relay: "https://relay.test", displayName: "Nora" })).identity;
+    process.env.PEERLINK_HOME = xHome;
+    const xavi = (await loadOrCreateIdentity({ relay: "https://relay.test", displayName: "Xavi" })).identity;
+    process.env.PEERLINK_HOME = home;
+    const blocked: string[] = [];
+    const before = app.conn;
+    app.conn = { ack: () => {}, request: async (op: string, a: Record<string, unknown>) => (op === "create_invite" ? { token: a.token, expires: Date.now() + 3_600_000 } : (op === "block" && blocked.push(String(a.code)), {})) };
+    const accepted = async (data: (key: Uint8Array) => Record<string, unknown>) => {
+      await app.createInvite();
+      const st = await loadState();
+      const [tokenHash, inv] = Object.entries(st.invites as Record<string, { secret: string; claimed?: number }>).find(([, i]) => !i.claimed)!;
+      const key = deriveKey(fb(inv.secret), "invite");
+      return deliver(sealed("system", "relay", { t: "system", ts: Date.now(), event: "invite_accepted", text: "", data: { token_hash: tokenHash, relay: "https://relay.test", ...data(key) } }));
+    };
+    const nk = nora.publicKeysB64;
+    const xk = xavi.publicKeysB64;
+    // A wrong check value: the server made it up (it never has the link's secret).
+    const wrong = await accepted(() => ({ code: nora.code, ...nk, payload: "0".repeat(64) }));
+    expect(wrong.map((e) => e.content).join("\n")).toContain("their keys did not match, so they were blocked");
+    // Nora's code, with Xavi's keys put in by the server: her check value covers her own keys, so it does not fit.
+    const swapped = await accepted((key) => ({ code: nora.code, ...xk, payload: inviteCheck(key, nora.code, keyFingerprint(keysFromB64(nk))) }));
+    expect(swapped.map((e) => e.content).join("\n")).toContain("their keys did not match, so they were blocked");
+    expect(blocked).toEqual([nora.code, nora.code]);
+    expect((await import("../src/store.ts").then((m) => m.loadContacts())).some((c) => c.code === nora.code)).toBe(false);
+    app.conn = before;
+    await fs.rm(nHome, { recursive: true, force: true });
+    await fs.rm(xHome, { recursive: true, force: true });
+  });
+
+  it("a relay that passes a contact's message to a session that is not shared with that contact: refused here, and counted for doctor", async () => {
+    const { loadOrCreateIdentity } = await import("../src/identity.ts");
+    const { updateContacts, loadState } = await import("../src/store.ts");
+    const pHome = await fs.mkdtemp(path.join(os.tmpdir(), "pl-pia-"));
+    process.env.PEERLINK_HOME = pHome;
+    const pia = (await loadOrCreateIdentity({ relay: "https://relay.test", displayName: "Pia" })).identity;
+    process.env.PEERLINK_HOME = home;
+    const pk = pia.publicKeysB64;
+    await updateContacts((list) => void list.push({ name: "Pia", code: pia.code, relay: "https://relay.test", sign_pk: pk.sign_pk, box_pk: pk.box_pk, added_at: Date.now() } as never));
+    const { PeerApp } = await import("../src/app.ts");
+    const sender = new PeerApp({ session: "x", notify: async () => {}, log: () => {} }) as unknown as { identity: unknown; buildPeer: (t: unknown, b: unknown, s: string) => Envelope };
+    sender.identity = pia;
+    const env = sender.buildPeer({ code: app.identity.code, box_pk: toB64(app.identity.boxPk), relay: "https://relay.test" }, { text: "let me in", hop: 0 }, "main");
+    expect(await deliver(env)).toEqual([]);
+    expect((await loadState()).refused_unshared).toMatchObject({ n: 1, code: pia.code });
+    await fs.rm(pHome, { recursive: true, force: true });
+  });
+
   it("a file link from the relay can only point to the relay itself", async () => {
     const { sameOrigin } = await import("../src/file-transfer.ts");
     expect(sameOrigin("https://relay.peerlink-cli.com", "/f/pl-AAAA-AAAA/abc_DEF-123")).toBe("https://relay.peerlink-cli.com/f/pl-AAAA-AAAA/abc_DEF-123");

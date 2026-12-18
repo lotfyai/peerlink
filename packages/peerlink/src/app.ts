@@ -3006,6 +3006,18 @@ export class PeerApp {
   /** Extension point: a message for a session that is not shared with its sender (receipt "refused"). */
   protected async onNotShared(env: Envelope, c: Contact, _plain: PeerMsgPlain): Promise<void> {
     this.log(`message ${env.id} from ${c.code} dropped: this session is not shared with them`);
+    await this.countRefused(c.code).catch(() => {});
+  }
+
+  /**
+   * The server passed on a message of a contact to a session that is not shared with that contact (its list can be late,
+   * or it is a bad server). This helper's own list decides, and it refused it: counted, for "peerlink doctor".
+   */
+  protected async countRefused(code: string): Promise<void> {
+    await updateState((s) => {
+      const r = s.refused_unshared && Date.now() - s.refused_unshared.at < 7 * 24 * 3_600_000 ? s.refused_unshared : { n: 0, at: 0, code };
+      s.refused_unshared = { n: r.n + 1, at: Date.now(), code };
+    });
   }
 
   /** An encrypted control message to one contact: never shown in their sessions. */

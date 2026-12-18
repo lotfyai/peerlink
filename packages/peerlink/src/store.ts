@@ -188,6 +188,8 @@ export interface StateFile {
   notices_out?: Array<{ code: string; op: string; env: Envelope; at: number }>;
   /** When a helper of this computer last sent everything again for a person (all open helpers hear the same call). */
   again_at?: Record<string, number>;
+  /** Messages that the server passed on to a session not shared with their sender, refused here (for doctor). */
+  refused_unshared?: { n: number; at: number; code: string };
   /** When the helpers of this computer last sent their kept notices again at a login (at most every 10 minutes). */
   notices_again_at?: number;
   /** Messages that were typed while there was no connection: sealed already, they go out at the next connection (session-app.ts). */

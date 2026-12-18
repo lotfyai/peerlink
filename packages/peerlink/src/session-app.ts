@@ -1366,6 +1366,7 @@ export class SessionApp extends PeerApp {
    */
   protected override async onNotShared(env: Envelope, c: { code: string }, plain: { from_session?: string; files?: unknown; reply_to?: unknown }): Promise<void> {
     this.log(`message ${env.id} from ${c.code} dropped: this session is not shared with them`);
+    await this.countRefused(c.code).catch(() => {});
     const knew = (await endpointById(this.session))?.unshared?.[c.code] !== undefined || ((await loadState()).outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session);
     if (!knew) return;
     // Its files go back too: the sender hears it now, and their space is free.
@@ -1937,6 +1938,10 @@ export class SessionApp extends PeerApp {
     if (this.conn?.state !== "online") issues.push(`peerlink is not connected to its server${info2.cause ? `: ${info2.cause}` : ""}. Messages wait until it is connected.`);
     const wake = this.monitorProblem();
     if (wake) issues.push(wake);
+    // (Messages that the server passed on to a session that is not shared with their sender: this helper refused them.)
+    const refused = (await loadState()).refused_unshared;
+    if (refused && Date.now() - refused.at < 7 * 24 * 3_600_000)
+      issues.push(`The server passed on ${refused.n === 1 ? "a message" : `${refused.n} messages`} of a contact to a session that is not shared with them. peerlink refused ${refused.n === 1 ? "it" : "them"}: only your own list of shares decides.`);
     const pushed = await this.push("peerlink doctor: this is a test event. If you can read it, tell the user in one sentence: peerlink delivery works.", {
       kind: "system",
       event: "doctor_test",
