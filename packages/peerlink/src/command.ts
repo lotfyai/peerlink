@@ -25,6 +25,7 @@
 import { mailCodeOf } from "@peerlink/protocol";
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { UserError, agentNamed, agentWord, inClosingLine, nameMatches, noAgentSession } from "./app.ts";
 import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
@@ -151,6 +152,19 @@ async function whoList(app: SessionApp, keep: string | null = null, lastOne: str
   return { say: note ? answer(question, { notes: [note] }) : question, choose: { question, options }, ...(keep ? { keep } : {}) };
 }
 
+/** "send a.png" with no name: the people who can get it (no session of my own: a file goes to a person). */
+async function whoGetsFile(app: SessionApp, files: string, lastOne: string | null): Promise<Record<string, unknown>> {
+  const options = (await recipients(app)).filter((o) => !/ {3}yours\b/.test(o.label)).map((o) => ({ label: o.label, then: `file ${o.then.replace(/^message\s+|:$/g, "")}: ${files}` }));
+  const at = lastOne ? options.findIndex((o) => o.label.toLowerCase() === lastOne.toLowerCase() || (!lastOne.includes("/") && o.label.toLowerCase().startsWith(`${lastOne.toLowerCase()}/`))) : -1;
+  if (at >= 0) {
+    const [row] = options.splice(at, 1);
+    options.unshift({ ...row!, label: `${row!.label}   (the last one)` });
+  }
+  if (!options.length) return { say: (await loadContacts()).some((c) => !c.blocked) ? "No contact shared a session with you yet. To ask for one: peerlink ask <name> for access" : "You have no contacts yet. To invite someone: peerlink invite" };
+  const question = `Who gets ${clip(files)}?`;
+  return { say: question, choose: { question, options } };
+}
+
 /**
  * A typed text with no colon whose first word is also a name ("message sara said the tests fail"): never a guess. One row
  * for each reading: the whole text for the last one (or, with nobody before, for each other one), and the rest for
@@ -268,7 +282,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (to && fileLike(to[1]!) && (await isContact(app, to[2]!))) [first, rest1] = ["file", `${to[2]}: ${to[1]}`];
     else if (from && fileLike(from[2]!) && (await isContact(app, from[1]!))) [first, rest1] = ["file", `${from[1]}: ${from[2]}`];
   }
-  if (first === "send" && !rawOne) return { say: "Send which file, and to whom?\n\n  To send one: peerlink send <name> the file <path>" };
+  if (first === "send" && !rawOne) return { say: answer("Send which file?", { next: step("send one", "peerlink send <name> <path>") }) };
   else if (first === "send" && (fm = /^the\s+files?\s+(.+)\s+to\s+(\S.*?)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[2]}: ${fm[1]}`];
   else if (first === "stop" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `off ${fm[1]}`];
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
@@ -426,6 +440,21 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (!m) {
       // "tell sara the build is fixed": a contact and a text, with no colon between them.
       const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
+      // "send": a file, never a text, and never on a guess.
+      if (typed && first === "send") {
+        const to = await splitName(app, words.slice(1), true);
+        const cname = to.contactId ? ((await loadContacts()).find((x) => isPerson(x, to.contactId)) ?? null) : null;
+        // "send sara": which file.
+        if (cname && !to.rest) return { say: answer(`Send which file to ${cname.name}?`, { next: step("send one", `peerlink send ${to.name} <path>`) }) };
+        const rest = cname ? rawRest.slice(rawRest.toLowerCase().indexOf(to.name.toLowerCase()) + to.name.length).trim() : rawRest;
+        const here = splitPaths(rest, projectDir());
+        // "send sara hello there": no such file here. A text is a message.
+        if (cname && !(here.length && here.every((p) => existsSync(path.resolve(projectDir(), p)))))
+          return { status: "not_done", say: answer(failed("Not sent"), { notes: [`"${clip(rest)}" is not a file here.`], next: step("send a text", `peerlink message ${to.name}: ${rest}`) }) };
+        // "send a.png": who gets it, the one this conversation wrote to last first.
+        if (!cname && here.length && here.every((p) => existsSync(path.resolve(projectDir(), p)))) return whoGetsFile(app, rest, await app.lastTarget());
+        if (!cname && /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(rest)) return { status: "not_done", say: answer(failed("Not sent"), { notes: [`"${clip(rest)}" is not a file here.`] }) };
+      }
       if (typed && first !== "send") {
         // A name alone ("message sara"): what to write, and the line to type.
         const alone = words.length === 2 ? await splitName(app, words.slice(1), true) : null;

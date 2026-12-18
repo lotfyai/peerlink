@@ -116,7 +116,7 @@ describe("every slash command", () => {
     // lines, "peerlink: new session. ...": it is not part of the answer.)
     const answerOf = (s: string | null) => s?.replace(/(?:\npeerlink: [^\n]*)+$/, "") ?? null;
     expect(await typed(ali, "/peer message")).toMatch(/^Who gets the message\?\n\n +1 {2}sara\/payments/);
-    expect(answerOf(await typed(ali, "/peer send"))).toBe("Send which file, and to whom?\n\n  To send one: peerlink send <name> the file <path>");
+    expect(answerOf(await typed(ali, "/peer send"))).toBe("Send which file?\n\n  To send one: peerlink send <name> <path>");
     expect(answerOf(await typed(ali, "/peer ask"))).toBe("Ask whom for access?\n\n  To ask a contact for one of their sessions: peerlink ask <name>");
     expect(await typed(ali, "/peer reply")).toMatch(/^✗ Nothing to answer\n\n {2}This session has no message that waits for an answer\./);
     expect(await typed(ali, "/peer accept")).toMatch(/^Paste the invite link after the word accept/);
@@ -385,7 +385,7 @@ describe("every slash command", () => {
       const first = where.codex ? "$peerlink" : "/peer";
       // A list with numbers, a next step, a help head and an unknown word.
       expect(await typed(ali, `${first} share`, where), root).toContain(`Type the number: ${root} 1`);
-      expect(await typed(ali, `${first} send`, where), root).toContain(`To send one: ${root} send <name> the file <path>`);
+      expect(await typed(ali, `${first} send`, where), root).toContain(`To send one: ${root} send <name> <path>`);
       expect(await typed(ali, `${first} help all`, where), root).toMatch(root === "peerlink" ? /^All commands, with the word peerlink before them/ : new RegExp(`^All commands, with ${root.replace("$", "\\$")} before them`));
       // What is for a terminal stays the program's own line, in every place. (Codex: its own list in that place.)
       expect(await typed(ali, `${first} help all`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peerlink" : "To remove peerlink, in a terminal: peerlink uninstall");
