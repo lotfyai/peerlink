@@ -1757,10 +1757,9 @@ export class SessionApp extends PeerApp {
   /** This window has another session from now on: nothing of the last conversation stays in it. */
   private async changeSession(ep: Endpoint): Promise<void> {
     const old = this.session;
-    // The conversation that this window had ends here: its strong rows end with it, and what waited for it. (Not at the
-    // start of a helper that only now hears which conversation it has: that session was never its own.) The session that
-    // the window takes has no strong row left from an earlier holder.
-    if (!this.convPending) await this.endStrongRows(old);
+    // The conversation that this window had stays as it is: a topic keeps its shares and their strong rows (the owner's
+    // rule, 2026-12-18): opened again, it has them all. Only the person ends a row. What waited for it moves with it.
+    void old;
     for (const m of this.asks.keepFor(ep.id)) this.askEnded(m.id, { from: m.code, session: m.session }, m);
     // The session that the window takes is the same conversation opened again (a new one has no strong row): its rows are
     // this window's now. (WAKE: also a conversation that the background service holds.)
