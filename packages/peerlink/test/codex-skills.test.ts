@@ -131,7 +131,7 @@ describe("a typed line", () => {
     expect(anywhereForm("$peerlink-status")).toEqual({ kind: "status", words: "status" });
     expect(anywhereForm("$peerlink-share is broken, please find out why it does that")).toBeNull();
     expect(answerOf("$peerlink yes")).toBe("yes");
-    expect([wishes("$peerlink-share with sara", { act: "open", who: ["sara"] }), wishes("$peerlink-share with eve", { act: "open", who: ["sara"] })]).toEqual([true, false]);
+    expect([wishes("$peerlink-share with sara", { act: "open", who: ["sara"], row: null }), wishes("$peerlink-share with eve", { act: "open", who: ["sara"], row: null })]).toEqual([true, false]);
   });
 
   it("a session's row goes to exactly that session; with no text, or when it is gone, nothing is sent and the answer says what to type", async () => {

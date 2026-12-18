@@ -10,13 +10,24 @@ import { unwrapPastes } from "./paste.ts";
 import { rowWords } from "./access.ts";
 
 export type Act = "open" | "accept" | "files" | "unblock" | "webhook" | "mcp";
-/** `who`: the names or links that must be in the prompt, each one exactly. */
-export interface Wish {
-  act: Act;
-  who: string[];
-  /** open: the row that the call asks for (access.ts). None: the call only shares, or only lists the rows. */
-  row?: "ask" | "always" | "me";
-}
+/** The row that a call asks for (access.ts). */
+export type WishRow = "ask" | "always" | "me";
+/**
+ * `who`: the names or links that must be in the prompt, each one exactly. A share ("open", also of a chat app) and "mcp"
+ * ALWAYS say the row of the call: the type has no form without it, so no caller can forget it again (M4 of the sixth
+ * review: the chat share and "mcp start" passed none, and a plain "share with chatgpt" counted for "it's me").
+ */
+export type Wish =
+  | {
+      act: "open" | "mcp";
+      who: string[];
+      /** The row that the call asks for. null: the call only shares, or only lists the rows. */
+      row: WishRow | null;
+    }
+  | { act: Exclude<Act, "open" | "mcp">; who: string[] };
+
+/** The ONE wish of a share, for a person, an own session and a chat app alike: the names, and the row of the call. */
+export const shareWish = (who: string[], row: WishRow | null | undefined): Wish => ({ act: "open", who, row: row ?? null });
 
 const set = (s: string): Set<string> => new Set(plainWords(s).map(normalizeName));
 const SMALL = set(
@@ -63,16 +74,19 @@ export function wishes(said: string, wish: Wish, people: readonly string[] = [])
   let line = (unwrapPastes(said).typed.trim().split("\n")[0] ?? "").trim();
   line = line.replace(/^[/$]?peerlink(?:[\s:]+|-(?=\p{L}))/iu, "");
   const { act, who } = wish;
+  // (A caller that is no TypeScript can still leave the row out: then the call asks for no row.)
+  const row = "row" in wish ? (wish.row ?? null) : null;
   // "لو سمحت" is "please"; "لو" alone is "if".
   line = line.replace(/لو سمحت[ي]?/g, " ");
   // "share with sara, always allow": the row in the person's own words. A strong row needs them: with no row in the
-  // prompt, only "Ask first" is what the person asked for.
-  if (act === "open") {
+  // prompt, only "Ask first" is what the person asked for. "mcp start <row>" also shares this session with the first app:
+  // every row of it needs the person's own row words ("start mcp" connects, and shares nothing).
+  if (act === "open" || act === "mcp") {
     const said = rowWords(line);
     if (said.row && said.names) {
-      if (wish.row !== said.row) return false;
+      if (row !== said.row) return false;
       line = said.names;
-    } else if (wish.row === "always" || wish.row === "me") return false;
+    } else if (row === "always" || row === "me" || (act === "mcp" && row !== null)) return false;
   }
   if (!line || line.length > 200) return false;
   if (/[?؟？]/.test(line) && !ASKS.test(line)) return false;

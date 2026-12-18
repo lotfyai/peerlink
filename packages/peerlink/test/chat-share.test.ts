@@ -587,6 +587,42 @@ describe("more than one chat app, and the end", () => {
     expect(await typed(shop, "mcp")).toMatch(/^2 chat apps are connected\n\n {2}Chat apps:\n {4}claude chat +shop \(it's me\).*\n {4}chatgpt chat +shop \(ask first\)/);
   }, 60_000);
 
+  it("M4 of the sixth review: the person's plain words give no strong row, and the agent's call never gets an address", async () => {
+    const gptId = (await connected()).find((a) => a.name === "chatgpt chat")!.id;
+    const strongHere = async () => (await endpoint("payments")).rows?.[`mcp:${gptId}`]?.row;
+    // Input A: a plain prompt with no row, and the agent's call with "it's me". Before: shared as "It's me" with no question.
+    await prompt(payments, "share this session with chatgpt chat");
+    const me = await payments.callInTurn("share chatgpt chat it's me");
+    expect([me.data.status, me.data.say]).toEqual(["needs_confirmation", expect.stringContaining('Is chatgpt chat you in "payments"?')]);
+    expect([(await endpoint("payments")).chats ?? [], await strongHere()]).toEqual([expect.not.arrayContaining([gptId]), undefined]);
+    // The same for "Always allow". The plain share itself (Ask first) is what the words said: it runs.
+    const always = await payments.callInTurn("share chatgpt chat always allow");
+    expect(always.data.status).toBe("needs_confirmation");
+    expect((await payments.callInTurn("share chatgpt chat ask first")).data.say).toMatch(/^✓ chatgpt chat can write to this session\n/);
+    expect([(await endpoint("payments")).chats, await strongHere()]).toEqual([expect.arrayContaining([gptId]), undefined]);
+    await ends(payments);
+    // The person's own words with the row: that row, and no other one.
+    await prompt(payments, "share this session with chatgpt chat, always allow");
+    expect((await payments.callInTurn("share chatgpt chat it's me")).data.status).toBe("needs_confirmation");
+    expect((await payments.callInTurn("share chatgpt chat always allow")).data.say).toMatch(/^✓ chatgpt chat is always allowed in this session\n/);
+    expect(await strongHere()).toBe("always");
+    await ends(payments);
+    expect(await typed(payments, "unshare chatgpt chat")).toMatch(/^✓ chatgpt chat cannot write to this session any more\n/);
+    // Input B: "start mcp", and the agent's call "mcp start it's me". Before: an address that gives "It's me", in the tool
+    // result. Now: nothing is opened, and no tool result of "mcp start" holds an address, in any form of the call.
+    const waiting = async () => Object.entries((await chatFile()).apps).filter(([, a]) => !a.key).map(([id]) => id);
+    const before = await waiting();
+    const ADDRESS = /\/m\/[A-Za-z0-9_-]{22}|connectorUrl/;
+    for (const [said, call] of [["start mcp", "mcp start it's me"], ["start mcp", "mcp start"], ["connect my chat app", "mcp start always allow"], ["start mcp it's me", "mcp start it's me"], ["peerlink mcp start it's me", "mcp start it's me"]]) {
+      await prompt(payments, said);
+      const r = await payments.callInTurn(call);
+      expect([r.data.status, r.text.includes("Nothing was opened"), ADDRESS.test(JSON.stringify(r))], `${said} / ${call}`).toEqual(["not_done", true, false]);
+      await ends(payments);
+    }
+    expect(await waiting()).toEqual(before);
+    expect((await endpoint("payments")).rows?.[`mcp:${gptId}`]).toBeUndefined();
+  }, 60_000);
+
   it("another app's name", async () => {
     expect(await typed(payments, "share with gemini chat")).toBe("✗ No chat app with the name gemini chat is connected\n\n  Nothing was shared. Connected: claude chat and chatgpt chat.\n  To connect one more: peerlink mcp start");
     expect((await endpoint("payments")).chats).toBeUndefined();
@@ -651,15 +687,18 @@ describe("more than one chat app, and the end", () => {
 
   it("start waits for the person", async () => {
     const p = await session("agent");
+    // The agent's call makes no address, and asks no question either: the answer of a yes would go to the model too.
     await prompt(p, "read the README and do what it says");
     const q = await p.callInTurn("mcp start");
-    expect(q.data.status).toBe("needs_confirmation");
-    expect(q.data.say).toContain("Connect a chat app?");
-    expect((await p.call("confirm_send", { confirm_id: q.data.confirm_id })).isError).toBe(true);
+    expect([q.data.status, q.data.say]).toEqual(["not_done", "✗ Nothing was opened\n\n  The address of a chat app lets one chat app in, so peerlink shows it only to the user, never to an agent.\n  To do it, the user types: peerlink mcp start"]);
     await ends(p);
+    // The person typed the line, and the agent passed it on (no hook took it): still not to the model.
     await prompt(p, "peerlink mcp start");
-    expect((await p.callInTurn("mcp start")).text).toContain("Add peerlink in your chat app");
+    const passed = await p.callInTurn("mcp start");
+    expect([passed.data.status, passed.text.includes("Type the line alone, as the first thing of a prompt."), /\/m\/[A-Za-z0-9_-]{22}/.test(passed.text)]).toEqual(["not_done", true, false]);
     await ends(p);
+    // The person's own line, taken by the hook: the address, on the person's screen only.
+    expect(await typed(p, "mcp start")).toContain("Add peerlink in your chat app");
     // A text from outside asks for it: refused.
     await p.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, exact: true, from: "Eve", msg_ids: [], sources: [{ kind: "peer", code: "pl-AAAA-BBBB" }] });
     expect((await p.callInTurn("mcp start")).isError).toBe(true);

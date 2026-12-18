@@ -18,7 +18,7 @@ import { cmd, dropUnknownChats, forgetChatApp, reachOf, rowLabel, rowWords, shar
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints, isEndpointId } from "./endpoints.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { ago, and, answer, count, done, step } from "./say.ts";
+import { ago, and, answer, count, done, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { loadContacts, loadState } from "./store.ts";
 
@@ -58,16 +58,42 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
     return { say: `The row is chosen at the share now: ${cmd(`share with ${one} ${rowLabel(row).toLowerCase()}`)}` };
   }
   if (/^(?:start|on|open|connect)$/i.test(first) && (more.length === 0 || row)) {
-    if (!isEndpointId(app.session)) return { say: `Type this in a coding session: ${cmd(`mcp start${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`)}` };
-    const make = () => start(app, row);
-    // Each start lets somebody in: it needs the person's own words. With a row it also shares this session.
-    if (typed) return make();
-    const what = row
-      ? `Connect a chat app, and share "${app.sessionLabel}" with it (${rowLabel(row)})? The first chat app that uses the new address in 10 minutes gets in${row === "ask" ? ", and you are asked first for each message." : row === "me" ? ". Your agent then takes what comes from it as your own prompt, with no peerlink block." : ". Your agent then does at once what comes from it. Commands too."}`
-      : "Connect a chat app? The first chat app that uses the new address in 10 minutes gets in. It reaches no session until you share one with it.";
-    return app.whenAsked({ what, shows: ["chat app", ...(row ? [app.sessionLabel] : [])], wish: { act: "mcp", who: [] } }, make);
+    const line = cmd(`mcp start${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`);
+    if (!isEndpointId(app.session)) return { say: `Type this in a coding session: ${line}` };
+    if (!app.seesPrompts()) throw new UserError(NO_PROMPTS);
+    // The address lets one chat app in, and with a row it shares this session: it is shown only where the person alone
+    // reads it, never to the model (M4 of the sixth review). So only the person's own typed line makes one, and no call
+    // of the agent: also not after a yes (that answer would go to the model).
+    const where = personOnly(app, typed, row);
+    return where === true ? start(app, row) : { status: "not_done", say: where };
   }
   return { say: `Type: ${cmd("mcp")}, ${cmd("mcp start")} or ${cmd("mcp stop <name>")}` };
+}
+
+const NO_PROMPTS = "This agent does not tell peerlink what you type, so peerlink cannot be sure who connects a chat app. Type it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.";
+
+/**
+ * Where the answer of "mcp start" goes, by the place (root.mjs: what each place can show). true: only the person reads it;
+ * else the answer that says what the person types, and where. The answer of a line that a hook took from the person's own
+ * prompt (Claude Code, Codex, Antigravity: app.promptRun) is shown to the person and never to the model. OpenCode has no
+ * such place: every answer of peerlink goes to its model, also of a line that the person typed. There the person's own line
+ * makes an address with no row (as a copy that somebody else is faster with: the app is in, with no session, and the
+ * person sees who came in); a row needs a place that only the person reads.
+ */
+function personOnly(app: SessionApp, typed: boolean, row: ChatRow | null): true | string {
+  const line = cmd(`mcp start${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`);
+  if (typed && app.promptRun) return true;
+  if (typed && app.agentOfNow === "opencode") {
+    if (!row) return true;
+    return answer(failed("Nothing was opened"), {
+      notes: ["In OpenCode the agent reads every answer of peerlink, also the address of a chat app. So the address comes with no row here.", "Connect the chat app first. Then share this session with it, with the row, by its name."],
+      next: step("connect it", cmd("mcp start")),
+    });
+  }
+  return answer(failed("Nothing was opened"), {
+    notes: ["The address of a chat app lets one chat app in, so peerlink shows it only to the user, never to an agent.", typed ? "Type the line alone, as the first thing of a prompt." : null],
+    next: step("do it, the user types", line),
+  });
 }
 
 /** "peerlink mcp": who is connected, which sessions each one reaches, and when it was used. */
@@ -108,7 +134,7 @@ const validBase = (chat: string | undefined): chat is string => !!chat && /^(?:h
 
 /** A fresh address for one chat app, for 10 minutes. `row`: the first app that signs in also gets this session, with that row. */
 async function start(app: SessionApp, row: ChatRow | null): Promise<Record<string, unknown>> {
-  if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who connects a chat app. Type it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.");
+  if (!app.seesPrompts()) throw new UserError(NO_PROMPTS);
   const apps = usedChat() ? await chatApps() : [];
   const [addr, id] = [toB64url(randomBuf(16)), toB64url(randomBuf(16))];
   const until = Date.now() + NEW_APP_MS;

@@ -43,7 +43,7 @@ import { fromNumber, recipients } from "./pick.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
-import type { Wish } from "./wish.ts";
+import { shareWish, type Wish } from "./wish.ts";
 import { rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
@@ -812,7 +812,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     const ep = await endpointById(app.session);
     // Another session of mine: "me" here is the owner's own choice too. (Taking it away needs no question.)
     const own = ep ? await ownLink(app, rest) : null;
-    if (own) return rowWords(rest).row === "ask" ? null : { what: `Let your session ${own.name} give work in ${here}? Your agent then takes what comes from ${own.name} as your own prompt, with no peerlink block.`, shows: [app.sessionLabel, own.name], wish: { act: "open", who: [own.name] } };
+    if (own) return rowWords(rest).row === "ask" ? null : { what: `Let your session ${own.name} give work in ${here}? Your agent then takes what comes from ${own.name} as your own prompt, with no peerlink block.`, shows: [app.sessionLabel, own.name], wish: shareWish([own.name], rowWords(rest).row) };
     const asked = await sharePeople(app, rest).catch(() => null);
     // No row: the answer is the list of the three rows, which changes nothing.
     if (!ep || !asked?.row || !asked.people.length) return null;
@@ -821,12 +821,12 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     if (asked.row === "ask") {
       // (Somebody who has a strong row goes back to "Ask first": that takes something away, so it needs no question.)
       const fresh = asked.people.filter((c) => !ep.shares.includes(c.code)).map((c) => c.name);
-      return fresh.length ? { what: `Share ${here} with ${and(fresh)}? Each message waits for your yes.`, shows: [app.sessionLabel, ...fresh], wish: { act: "open", who: fresh, row: "ask" } } : null;
+      return fresh.length ? { what: `Share ${here} with ${and(fresh)}? Each message waits for your yes.`, shows: [app.sessionLabel, ...fresh], wish: shareWish(fresh, "ask") } : null;
     }
     // ("It's me" for a person: share() asks itself, with who that person is, in every case.)
     if (asked.row === "me") return null;
     const what = `Always allow ${who} in ${here}? Your agent then does at once what comes from ${who}. Commands too.`;
-    return { what, shows: [app.sessionLabel, ...names], wish: { act: "open", who: names, row: asked.row } };
+    return { what, shows: [app.sessionLabel, ...names], wish: shareWish(names, asked.row) };
   }
   if (first === "allow") {
     // The yes to a request for access is a share (answerRequest): with a row it asks as a share does; with none it only
@@ -1069,7 +1069,7 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   // its number (pick.ts), unless the person's own prompt asked for this share.
   if (!row) {
     const r = rowChoice(ep.name, picked);
-    if (!typed) await app.listFromAgent(r, !(await app.asked({ act: "open", who: picked.map((c) => c.name) })));
+    if (!typed) await app.listFromAgent(r, !(await app.asked(shareWish(picked.map((c) => c.name), null))));
     return r;
   }
   // (A colleague of the org list that is only looked at, not saved: sharing needs the person's own line.)

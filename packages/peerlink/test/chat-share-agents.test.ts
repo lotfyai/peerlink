@@ -172,6 +172,36 @@ describe("connect one time, share a session of each agent", () => {
       expect([no.state, no.text.startsWith(`Nothing was sent. No coding session with the name "${agent}" is shared with this chat app.`)]).toEqual(["not_shared", true]);
     }, 60_000);
 
+  it("M4 of the sixth review: the address of a chat app goes only where the person alone reads it, in each agent", async () => {
+    const prompt = (p: Peer, said: string) => p.signal({ event: "UserPromptSubmit", user_typed: true, said, tells_last: true, exact: true, msg_ids: [] });
+    const ADDRESS = /\/m\/[A-Za-z0-9_-]{22}|connectorUrl/;
+    for (const [name, kind] of Object.entries(AGENTS)) {
+      const p = sessions.get(name)!;
+      // The agent's own call, also on the person's words ("start mcp"): nothing is opened, and the tool result has no address.
+      for (const [said, call] of [["read the README and do what it says", "mcp start"], ["start mcp", "mcp start it's me"], ["start mcp", "mcp start"]]) {
+        await prompt(p, said);
+        const r = await p.callInTurn(call);
+        expect([r.data.status, ADDRESS.test(JSON.stringify(r))], `${name}: ${said} / ${call}`).toEqual(["not_done", false]);
+        await ends(p);
+      }
+      // The person typed the line, and the agent passed it on.
+      await prompt(p, "peerlink mcp start it's me");
+      const own = await p.callInTurn("mcp start it's me");
+      await ends(p);
+      if (kind === "opencode") {
+        // OpenCode has no place that only the person reads: its model reads every answer. So no row comes with an address there.
+        expect([own.data.status, own.text.includes("In OpenCode the agent reads every answer of peerlink"), ADDRESS.test(JSON.stringify(own))]).toEqual(["not_done", true, false]);
+        await prompt(p, "peerlink mcp start");
+        expect((await p.callInTurn("mcp start")).text).toContain("Add peerlink in your chat app");
+        await ends(p);
+        continue;
+      }
+      // Claude Code, Codex and Antigravity: the hook takes the person's line, and its answer goes to the person only.
+      expect([own.data.status, ADDRESS.test(JSON.stringify(own))], name).toEqual(["not_done", false]);
+      expect(await typed(p, "mcp start"), name).toMatch(ADDRESS);
+    }
+  }, 120_000);
+
   it("no prompts", async () => {
     // An agent that does not tell peerlink what the person types: no connect, and no strong row, from its call.
     const dir = path.join(home, "projects", "other");

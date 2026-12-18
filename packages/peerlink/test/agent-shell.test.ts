@@ -14,7 +14,7 @@ import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/pee
 
 describe("what the person asked for (wishes)", () => {
   const PEOPLE = ["lotfy", "eve", "omar", "session", "Sara Ali", "sara"];
-  const asks = (said: string, act: Act, ...who: string[]) => wishes(said, { act, who }, PEOPLE);
+  const asks = (said: string, act: Act, ...who: string[]) => wishes(said, act === "open" || act === "mcp" ? { act, who, row: null } : { act, who }, PEOPLE);
   it("share, in the words that people use", () => {
     for (const s of [
       "share this session with lotfy", "share with lotfy", "/peerlink-share lotfy", "peerlink share with lotfy", "Please share this chat with Lotfy.", "can you share this session with lotfy?",
