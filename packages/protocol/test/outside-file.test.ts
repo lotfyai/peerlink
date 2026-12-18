@@ -5,6 +5,7 @@ import {
   OUTSIDE_FILE_EXTRA,
   chatAppName,
   chatMessageId,
+  chatFolder,
   chatNameTag,
   chatProof,
   chatProofText,
@@ -117,11 +118,16 @@ describe("a chat app as a sender: what the chat Worker and the helper make in th
     expect(chatNameTag(key, "shop")).not.toBe(chatNameTag(other, "shop"));
     expect(chatNameTag(key, "shop")).toMatch(/^[0-9a-f]{64}$/);
     expect(chatNameTag(key, "sho")).not.toBe(chatNameTag(key, "shop"));
+    // Two sessions of one chat app with one name: each tag holds its folder, and the name alone fits neither.
+    const [a, b] = [chatNameTag(key, "api", chatFolder("/Users/omar/client-a/api")), chatNameTag(key, "api", chatFolder("C:\\work\\client-b\\api"))];
+    expect(new Set([a, b, chatNameTag(key, "api")]).size).toBe(3);
+    expect([chatFolder("/Users/omar/client-a/api"), chatFolder("C:\\work\\client-b\\api"), chatFolder("/api"), chatFolder("/x/a\"b/c\nd")]).toEqual(["client-a/api", "client-b/api", "api", "a b/c d"]);
   });
 
   it("a locked name, an answer and the words for a page open only with their own key", () => {
-    const name = lockChatName(key, "shop");
-    expect([openChatName(key, name), openChatName(other, name)]).toEqual(["shop", null]);
+    const name = lockChatName(key, "shop", "projects/shop");
+    expect([openChatName(key, name), openChatName(other, name)]).toEqual([{ name: "shop", folder: "projects/shop", two: false }, null]);
+    expect(openChatName(key, lockChatName(key, "api", "client-a/api", true))).toEqual({ name: "api", folder: "client-a/api", two: true });
     // A locked name never opens as an answer, and an answer never as a name.
     expect(openChatAnswer(key, name)).toBeNull();
     const answer = lockChatAnswer(key, "41 tests ran");

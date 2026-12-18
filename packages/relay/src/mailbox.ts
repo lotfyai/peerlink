@@ -704,6 +704,8 @@ export class MailboxBase extends DurableObject<Env> {
       this.spend("frames", 1, Infinity);
     }
     if (f.t === "ack") return this.onAck(ws, att, f);
+    // The background service of this account holds closed sessions for chat apps (chat-apps.ts hold): in memory only.
+    if (f.t === "chat_hold") return void (this.chatUsed() && this.chat.hold(ws, f));
     if (f.t === "req") {
       const rid = typeof f.rid === "string" ? f.rid.slice(0, 64) : "";
       try {
@@ -1442,7 +1444,8 @@ export class MailboxBase extends DurableObject<Env> {
         for (const k of [one, all]) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, Date.now() + 2 * 24 * 3600 * 1000);
       },
       // (A message of a chat app passes or it is refused, like a message of a person: put() stores none of them.)
-      hand: async (env, session) => (await this.put(env, session, sockOf(session))).status as "delivered" | "closed" | "offline" | "unconfirmed",
+      // (`via`: the connection of the background service that holds this closed session for the chat app, frame "chat_hold".)
+      hand: async (env, session, via) => (await this.put(env, session, via ? (this.sockets().find((x) => x.ws === via) ?? null) : sockOf(session))).status as "delivered" | "closed" | "offline" | "unconfirmed",
       notice: async (event, text, data, session) => {
         const sock = sockOf(session);
         if (!sock) return false;
@@ -1490,10 +1493,22 @@ export class MailboxBase extends DurableObject<Env> {
     return this.chatRpc().sessions(hash, a);
   }
   async mcpSend(hash: string, a: AppAuth, m: { id: string; tag: string; ciphertext: string; link?: { hash: string } }): Promise<SendAnswer & { until?: number; maxBytes?: number }> {
-    return this.chatRpc().send(hash, a, m);
+    return this.awake(() => this.chatRpc().send(hash, a, m));
   }
   async mcpRead(hash: string, a: AppAuth, msg: { id: string; tag: string } | null, waitMs: number): Promise<ReadAnswer | null> {
-    return this.chatRpc().read(hash, a, msg, waitMs);
+    return this.awake(() => this.chatRpc().read(hash, a, msg, waitMs));
+  }
+  /**
+   * A call of a chat app can wait for its session's helper (up to 45 seconds): this object is awake all that time, and the
+   * month counts that time as object time (audit F-11), not only the 100 ms of a request.
+   */
+  private async awake<T>(run: () => Promise<T>): Promise<T> {
+    const t = Date.now();
+    try {
+      return await run();
+    } finally {
+      this.count("do_ms", Date.now() - t);
+    }
   }
   async mcpLinkInfo(hash: string): Promise<LinkInfo | null> {
     return this.chatRpc().linkInfo(hash);

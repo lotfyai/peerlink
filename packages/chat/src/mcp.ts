@@ -43,8 +43,19 @@ export function refusal(e: unknown): { text: string; ended: boolean } | null {
     case "mcp_off":
     case "unauthorized":
       return { text: ENDED, ended: true };
-    case "rate_limited":
-      return { text: /today/.test(e instanceof Error ? e.message : String(e)) ? "Too many requests for today. Nothing was sent. It works again at 00:00 UTC." : "Too many messages for now, so nothing was sent. Wait some minutes.", ended: false };
+    case "rate_limited": {
+      // Each limit says when it works again (audit F-10).
+      const said = e instanceof Error ? e.message : String(e);
+      const hour = /in this hour; it works again at (\d\d:00) UTC/.exec(said)?.[1];
+      const text = hour
+        ? `Too many messages in this hour. Nothing was sent. It works again at ${hour} UTC.`
+        : /messages from this chat app today/.test(said)
+          ? "Too many messages from this chat app today. Nothing was sent. It works again at 00:00 UTC."
+          : /today/.test(said)
+            ? "Too many requests for today. Nothing was sent. It works again at 00:00 UTC."
+            : "Too many requests in this minute. Nothing was sent. Wait one minute.";
+      return { text, ended: false };
+    }
     case "server_limit":
       return { text: `Nothing was sent. ${limitText(e)}`, ended: false };
     case "too_large":

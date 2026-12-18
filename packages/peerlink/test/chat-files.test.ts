@@ -253,7 +253,7 @@ describe("a file for the chat", () => {
     const waited = await shop.waitEvent((x) => x.meta.chat_app === "true");
     expect(waited.meta.access).toBe("wait");
     expect(JSON.stringify(waited)).not.toMatch(/asked\.txt|sent after the restart/);
-    expect(await typed("inbox")).toContain("  │ With one file. It is fetched after your yes.");
+    expect(await typed("inbox")).toContain("  │ With one file. It is saved after your yes.");
     expect(await typed("files")).not.toContain("asked.txt");
     // (Everything under peerlink's folder and the project: the file's name is nowhere.)
     const onDisk = async (): Promise<string> => JSON.stringify([...(await fs.readdir(home, { recursive: true })), ...(await fs.readdir(dir, { recursive: true }))]);

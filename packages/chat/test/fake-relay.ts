@@ -1,11 +1,13 @@
 // The relay and the owner's helper in one object, with the same rules on the outside (the real ones: packages/relay and
 // packages/peerlink). One account ("omar"), its chat apps, and its sessions with the apps that each one is shared with.
-import { CHAT_REPEAT_MS, chatHash, chatKeyHash, chatNameTag, chatProof, fromB64, fromUtf8, lockChatAnswer, lockChatName, openCheckedFile, openSealBox, randomBytes, toB64, toB64url, ulid, type ChatMessageState, type ChatPlain } from "@peerlink/protocol";
+import { CHAT_REPEAT_MS, chatHash, chatKeyHash, chatNameTag, chatProof, equalName, fromB64, fromUtf8, lockChatAnswer, lockChatName, openCheckedFile, openSealBox, randomBytes, toB64, toB64url, ulid, type ChatMessageState, type ChatPlain } from "@peerlink/protocol";
 import { x25519 } from "@noble/curves/ed25519.js";
 import type { AddrInfo, AppAuth, LinkInfo, ReadAnswer, Relay, SendAnswer, SessionState, SharedSession } from "../src/door.ts";
 
 interface Session {
   name: string;
+  /** The last two parts of its folder. */
+  folder: string;
   state: SessionState;
   /** Not reachable: no connection, and no goodbye. */
   lost?: boolean;
@@ -20,6 +22,8 @@ interface Msg {
   answers: string[];
   at: number;
   read: boolean;
+  /** When it came. */
+  sent: number;
   file?: string;
   link?: string;
 }
@@ -46,9 +50,9 @@ export class FakeRelay implements Relay {
     return id;
   }
   /** "peerlink share with <app>" in a session. */
-  share(name: string, app: string, state: SessionState = "open"): Session {
-    let s = this.list.find((x) => x.name === name);
-    if (!s) this.list.push((s = { name, state, with: new Set() }));
+  share(name: string, app: string, state: SessionState = "open", folder = ""): Session {
+    let s = this.list.find((x) => x.name === name && x.folder === folder);
+    if (!s) this.list.push((s = { name, folder, state, with: new Set() }));
     s.state = state;
     s.with.add(app);
     return s;
@@ -72,11 +76,21 @@ export class FakeRelay implements Relay {
     if (!app || app.hash !== a.keyHash || app.addr !== hash) throw new Error("unauthorized: this chat app is not connected any more");
     return app;
   }
+  /** Another session of this app has the same name: the tag holds the folder (as the real helper makes it). */
+  private two(app: string, s: Session): boolean {
+    return this.list.filter((x) => x.with.has(app) && equalName(x.name) === equalName(s.name)).length > 1;
+  }
+  tagOf(app: string, key: Uint8Array, s: Session): string {
+    return chatNameTag(key, s.name, this.two(app, s) ? s.folder : undefined);
+  }
+  private labelOf(app: string, key: Uint8Array, s: Session): string {
+    return lockChatName(key, s.name, s.folder, this.two(app, s));
+  }
   private shared(app: string, key: Uint8Array): SharedSession[] {
-    return this.list.filter((s) => s.with.has(app)).map((s) => ({ label: lockChatName(key, s.name), state: s.lost ? "closed" : s.state }));
+    return this.list.filter((s) => s.with.has(app)).map((s) => ({ label: this.labelOf(app, key, s), state: s.lost ? "offline" : s.state }));
   }
   private byTag(app: string, key: Uint8Array, tag: string, part = false): Session | undefined {
-    return this.list.find((s) => s.with.has(app) && (part ? chatNameTag(key, s.name).slice(0, 16) === tag : chatNameTag(key, s.name) === tag));
+    return this.list.find((s) => s.with.has(app) && (part ? this.tagOf(app, key, s).slice(0, 16) === tag : this.tagOf(app, key, s) === tag));
   }
 
   async exists(hash: string): Promise<boolean> {
@@ -119,11 +133,11 @@ export class FakeRelay implements Relay {
   /** What the owner's helper does with a message that the relay handed over: every check of the real one. */
   private take(a: AppAuth, key: Uint8Array, s: Session, m: { id: string; tag: string; ciphertext: string }): void {
     const p = JSON.parse(fromUtf8(openSealBox(fromB64(m.ciphertext), this.pk, this.sk))) as ChatPlain;
-    if (p.id !== m.id || p.app !== a.app || p.tag !== chatNameTag(key, s.name) || p.proof !== chatProof(key, { id: p.id, text: p.text, tag: p.tag, at: p.at, file: p.file }) || Math.abs(Date.now() - p.at) > 600_000) throw new Error("the helper refused the message");
+    if (p.id !== m.id || p.app !== a.app || p.tag !== this.tagOf(a.app, key, s) || p.proof !== chatProof(key, { id: p.id, text: p.text, tag: p.tag, at: p.at, file: p.file }) || Math.abs(Date.now() - p.at) > 600_000) throw new Error("the helper refused the message");
     // The same text for the same session in 10 minutes is the same message.
     const same = [...this.msgs].find(([, x]) => x.app === a.app && x.session === s && x.text === p.text && !p.file && Date.now() - x.at < CHAT_REPEAT_MS);
     if (same) return void this.alias.set(m.id, same[0]);
-    this.msgs.set(m.id, { app: a.app, session: s, state: p.file ? "upload" : "sent", text: p.text, answers: [], at: 0, read: false, ...(p.file ? { file: p.file, link: p.link } : {}) });
+    this.msgs.set(m.id, { app: a.app, session: s, state: p.file ? "upload" : "sent", text: p.text, answers: [], at: 0, read: false, sent: Date.now() + this.msgs.size, ...(p.file ? { file: p.file, link: p.link } : {}) });
     if (p.file) return void this.links.set(p.link!, { dir: "in", id: p.file, state: "open", until: p.link_until ?? 0, maxBytes: 10_000, boxPk: toB64(this.pk), name: p.link_name ?? "", msg: m.id });
     const answer = this.onMessage(p.text, m.id, s.name);
     if (answer !== null) this.answer(m.id, answer);
@@ -135,7 +149,7 @@ export class FakeRelay implements Relay {
     const app = this.need(hash, a);
     const s = this.byTag(a.app, app.key, m.tag);
     if (!s) return { status: "not_shared", session: "closed", sessions: this.shared(a.app, app.key), account: this.account };
-    if (s.lost) return { status: "offline", session: "closed", account: this.account };
+    if (s.lost) return { status: "offline", session: "offline", account: this.account };
     if (s.state === "closed") return { status: "closed", session: "closed", account: this.account };
     const before = s.state;
     this.take(a, app.key, s, m);
@@ -145,7 +159,7 @@ export class FakeRelay implements Relay {
   answer(id: string | null, text: string, done = true, from?: { app: string; session: string }): string {
     if (id === null) {
       id = ulid();
-      this.msgs.set(id, { app: from!.app, session: this.session(from!.session), state: "done", text: "", answers: [], at: 0, read: false });
+      this.msgs.set(id, { app: from!.app, session: this.session(from!.session), state: "done", text: "", answers: [], at: 0, read: false, sent: Date.now() + this.msgs.size });
     }
     const m = this.msgs.get(id)!;
     m.answers.push(lockChatAnswer(this.apps.get(m.app)!.key, text));
@@ -162,14 +176,20 @@ export class FakeRelay implements Relay {
       if (!this.byTag(a.app, app.key, msg.tag, true)) return null;
       id = this.alias.get(msg.id) ?? msg.id;
     } else {
-      const next = [...this.msgs].filter(([, m]) => m.app === a.app && m.session.with.has(a.app) && m.session.state !== "closed" && m.answers.length && !m.read).sort((x, y) => x[1].at - y[1].at)[0];
-      if (!next) return null;
-      id = next[0];
+      // As the relay: the oldest unread answer; else the newest message of this app, read before; else nothing, with the states.
+      const mine = [...this.msgs].filter(([, m]) => m.app === a.app && m.session.with.has(a.app) && m.session.state !== "closed" && !m.session.lost);
+      const next = mine.filter(([, m]) => m.answers.length && !m.read).sort((x, y) => x[1].at - y[1].at)[0];
+      const last = next ? undefined : mine.sort((x, y) => (y[1].at || y[1].sent) - (x[1].at || x[1].sent))[0];
+      if (!next && !last) return { none: true, label: "", session: "closed", account: this.account, sessions: this.shared(a.app, app.key) };
+      id = (next ?? last)![0];
+      const m = this.msgs.get(id)!;
+      if (m.answers.length) m.read = true;
+      return { got: { id, state: m.state, answers: m.answers }, label: this.labelOf(a.app, app.key, m.session), session: m.session.state, account: this.account, sessions: this.shared(a.app, app.key), ...(next ? {} : { again: true as const }) };
     }
     const m = this.msgs.get(id);
-    const s = msg ? this.byTag(a.app, app.key, msg.tag, true)! : m!.session;
-    const label = lockChatName(app.key, s.name);
-    if (s.state === "closed" || s.lost) return { gone: s.lost ? "offline" : "closed", label, session: "closed", account: this.account };
+    const s = this.byTag(a.app, app.key, msg.tag, true)!;
+    const label = this.labelOf(a.app, app.key, s);
+    if (s.state === "closed" || s.lost) return { gone: s.lost ? "offline" : "closed", label, session: s.lost ? "offline" : "closed", account: this.account };
     if (!m || m.app !== a.app || m.session !== s) return null;
     if (m.answers.length) m.read = true;
     return { got: { id, state: m.state, answers: m.answers }, label, session: s.state, account: this.account };

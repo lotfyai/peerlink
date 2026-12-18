@@ -63,8 +63,21 @@ export const chatHash = (id: string): string => toHex(sha256(utf8(id)));
 /** The hash of an app's key: all that the relay has of it. */
 export const chatKeyHash = (key: Uint8Array): string => toHex(sha256(key));
 
-/** The name tag of a session for one chat app. Two apps have two different tags for one name. */
-export const chatNameTag = (key: Uint8Array, name: string): string => toHex(hmac(sha256, key, utf8(`peerlink session tag\n${equalName(name)}`)));
+/**
+ * The name tag of a session for one chat app. Two apps have two different tags for one name. `folder`: only when two
+ * sessions of one chat app have the same name: then the tag holds the folder too, and the name alone matches none of them.
+ */
+export const chatNameTag = (key: Uint8Array, name: string, folder?: string): string =>
+  toHex(hmac(sha256, key, utf8(`peerlink session tag\n${equalName(name)}${folder ? `\n${equalName(folder)}` : ""}`)));
+
+/**
+ * The folder of a session as a chat app sees it: the last two parts of its path ("client-a/api"), so that the person can
+ * tell two sessions with one name apart. Only letters, digits, spaces and `. _ -` in each part; at most 60 characters.
+ */
+export function chatFolder(dir: string): string {
+  const parts = dir.split(/[\\/]+/).filter(Boolean).slice(-2).map((p) => p.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim()).filter(Boolean);
+  return parts.join("/").slice(-60);
+}
 
 const boxKey = (use: string, secret: Uint8Array): Uint8Array => sha256(concat(utf8(`peerlink chat ${use}\n`), secret));
 
@@ -81,9 +94,17 @@ function open(key: Uint8Array, box: string): string | null {
   }
 }
 
-/** A session's name, locked with the app's key. (Not the key of the answers: a locked name never opens as an answer.) */
-export const lockChatName = (key: Uint8Array, name: string): string => lock(boxKey("session name", key), name);
-export const openChatName = (key: Uint8Array, box: string): string | null => open(boxKey("session name", key), box)?.slice(0, 40) ?? null;
+/**
+ * A session's name and folder (chatFolder), locked with the app's key. (Not the key of the answers: a locked name never
+ * opens as an answer.) `two`: another session of this chat app has the same name, so its tag holds the folder.
+ */
+export const lockChatName = (key: Uint8Array, name: string, folder = "", two = false): string => lock(boxKey("session name", key), `${name}\n${folder}${two ? "\n2" : ""}`);
+export function openChatName(key: Uint8Array, box: string): { name: string; folder: string; two: boolean } | null {
+  const t = open(boxKey("session name", key), box);
+  if (t === null) return null;
+  const [name = "", folder = "", two = ""] = t.split("\n");
+  return { name: name.slice(0, 40), folder: folder.slice(0, 60), two: two === "2" };
+}
 
 /**
  * A few words for a page that has no token (the sign-in page, the page of a link for one file), locked with a key from the
@@ -199,6 +220,8 @@ export type ChatMessageState =
   | "working"
   | "waiting"
   | "done"
+  /** An answer was written, and it waits for the owner's yes: the same turn also had a message of another sender. */
+  | "held"
   /** 20 messages of this chat app wait in this session already: this one was not taken. */
   | "full";
 

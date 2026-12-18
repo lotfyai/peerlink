@@ -79,7 +79,7 @@ import { CHOOSE_USERNAME, FOR_EVER, NO_USERNAMES, claimUsername, fetchUsername, 
 import { isPerson } from "./store.ts";
 import { ChatDesk, MAX_ANSWER_BYTES, type ChatQuestion } from "./chat-desk.ts";
 import { chatAccess, chatSharesOf, chatSharesSaid } from "./chat-share.ts";
-import { chatApp, usedChat } from "./chat-store.ts";
+import { chatApp, chatApps, usedChat } from "./chat-store.ts";
 import { forgetChatAtNewKeys, onConnected, syncChat } from "./mcp.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, openConversation, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { flushAgyCommands, keepAgyCommands } from "./antigravity-plugin.ts";
@@ -1436,7 +1436,7 @@ export class PeerApp {
           this.heldChatFiles.set(fid, f);
           while (this.heldChatFiles.size > 5) this.heldChatFiles.delete(this.heldChatFiles.keys().next().value!);
         }
-        const out = waits ? await this.chatOut(q, "With one file. It is fetched after your yes.", fid) : await this.chatOut(q, await this.takeOutsideFile(fid, env, q.name, f));
+        const out = waits ? await this.chatOut(q, "With one file. It is saved after your yes.", fid) : await this.chatOut(q, await this.takeOutsideFile(fid, env, q.name, f));
         await updateState((s) => {
           sessionState(s, this.session).inbox[q.id] = { from: q.code, relay: "", from_session: null, thread: q.id, hop: 0, received_at: Date.now() };
         });
@@ -3112,6 +3112,9 @@ export class PeerApp {
     this.assertUserTurn("renaming the session");
     const clean = cleanSessionName(name);
     if (!clean) throw new UserError("Type the new name, for example: rename this session to payments");
+    // A chat app is a sender with a name like "claude chat": a session never takes the name of one.
+    const chatNamed = usedChat() ? (await chatApps()).find((a) => normalizeName(a.name) === normalizeName(clean)) : undefined;
+    if (chatNamed) throw new UserError(`${chatNamed.name} is the name of your chat app, so this session cannot have that name too. Nothing was changed. Choose another name.`);
     // My terminal and my other sessions call a named session by its name: no contact and no other named session has it.
     if ((await endpointById(this.session))?.named) {
       const owner = await this.nameOwner(clean);

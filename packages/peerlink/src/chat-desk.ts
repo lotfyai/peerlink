@@ -31,7 +31,7 @@ import {
   type ChatPlain,
   type HashedFile,
 } from "@peerlink/protocol";
-import { randomBuf } from "@peerlink/protocol/sodium";
+import { randomBuf, sealOpen } from "@peerlink/protocol/sodium";
 import { chatApp, chatApps, type Connected } from "./chat-store.ts";
 import { chatTagHere } from "./chat-share.ts";
 import { sizeText, type CheckedFile } from "./files.ts";
@@ -104,6 +104,61 @@ const same = (a: string, b: string): boolean => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
+/** A message of a chat app after checkChatMessage: what it says, and its app. */
+export interface CheckedChat {
+  plain: ChatPlain;
+  app: Connected;
+}
+
+/**
+ * The checks of an opened message of a chat app (see checkChatMessage), for one session. `now`: the clock that the 10
+ * minutes are measured with. `stale`: this computer's own list does not share the session with that app.
+ */
+export async function checkChatPlain(session: string, env: { id: string; from: string }, raw: string, opts: { now?: number; stale?: () => void } = {}): Promise<CheckedChat> {
+  const p = JSON.parse(raw) as Partial<ChatPlain>;
+  if (p.t !== "mcp" || p.id !== env.id || `mcp:${p.app}` !== env.from || typeof p.text !== "string" || !p.text.trim() || typeof p.proof !== "string" || typeof p.tag !== "string" || !CHAT_TAG_RE.test(p.tag) || typeof p.at !== "number")
+    throw new Error("bad message of a chat app");
+  if (p.file !== undefined && (typeof p.file !== "string" || !ULID_RE.test(p.file) || typeof p.link !== "string" || !CHAT_TAG_RE.test(p.link))) throw new Error("bad file of a chat app");
+  const a = await chatApp(env.from);
+  if (!a) throw new Error("a chat app that is not connected");
+  // This computer's own list decides: the relay's list only lets a message through.
+  const here = await chatTagHere(session, a);
+  if (!here) {
+    opts.stale?.();
+    throw new Error(`this session is not shared with ${a.name}`);
+  }
+  // The relay cannot give a message for one session to another one: the proof holds the session's name tag.
+  if (!same(p.tag, here.tag)) throw new Error("a message of a chat app for another session");
+  const want = createHmac("sha256", fromB64(a.key)).update(chatProofText({ id: p.id, text: p.text, tag: p.tag, at: p.at, file: p.file })).digest("hex");
+  if (!same(p.proof, want)) throw new Error("the message was not made by the chat app");
+  // And it cannot keep a message and give it later: the proof holds the time.
+  if (Math.abs((opts.now ?? Date.now()) - p.at) > CHAT_MESSAGE_MAX_AGE_MS) throw new Error("a message of a chat app that is older than 10 minutes");
+  return { plain: p as ChatPlain, app: a };
+}
+
+/**
+ * The ONE check of a message of a chat app, the same for a window's helper and for the background service that holds a
+ * closed session (DESIGN-phone-wake.md 2.4). In this order: it opens with the account's keys (`keys`: the box key pairs
+ * of the identity); the app is connected on this computer (chat.json, where its key is read: no key is copied anywhere);
+ * this computer's own list shares `session` with that app; the proof holds this session's name tag; the HMAC proof with
+ * the app's key holds; the message is at most 10 minutes old by `now`; and, when `grant` is given, it says yes for this
+ * app and the message's time (the service: the grant of its record, a strong row chosen before the message). Throws
+ * with the reason.
+ */
+export async function checkChatMessage(
+  session: string,
+  env: { id: string; from: string; ciphertext: string },
+  opts: { keys: Array<{ pk: Uint8Array; sk: Uint8Array }>; now?: number; grant?: (app: Connected, at: number) => boolean | Promise<boolean> },
+): Promise<CheckedChat> {
+  const sealed = fromB64(env.ciphertext);
+  let pt: Uint8Array | null = null;
+  for (const k of opts.keys) if ((pt = sealOpen(sealed, k.pk, k.sk))) break;
+  if (!pt) throw new Error("cannot open the message of a chat app");
+  const c = await checkChatPlain(session, env, Buffer.from(pt).toString("utf8"), { now: opts.now });
+  if (opts.grant && !(await opts.grant(c.app, c.plain.at))) throw new Error(`no strong row of ${c.app.name} holds for this message`);
+  return c;
+}
+
 export class ChatDesk {
   private msgs = new Map<string, Msg>();
   /** A repeated text: the id of the repeat -> the first message. */
@@ -120,25 +175,10 @@ export class ChatDesk {
    * A message of a chat app, opened. Throws when it must be dropped. Returns what enters the session now, or null: a
    * repeat of a text that is here already, a 21st open message, or a message that waits for its file.
    */
-  async take(env: { id: string; from: string }, raw: string): Promise<ChatQuestion | null> {
-    const p = JSON.parse(raw) as Partial<ChatPlain>;
-    if (p.t !== "mcp" || p.id !== env.id || `mcp:${p.app}` !== env.from || typeof p.text !== "string" || !p.text.trim() || typeof p.proof !== "string" || typeof p.tag !== "string" || !CHAT_TAG_RE.test(p.tag) || typeof p.at !== "number")
-      throw new Error("bad message of a chat app");
-    if (p.file !== undefined && (typeof p.file !== "string" || !ULID_RE.test(p.file) || typeof p.link !== "string" || !CHAT_TAG_RE.test(p.link))) throw new Error("bad file of a chat app");
-    const a = await chatApp(env.from);
-    if (!a) throw new Error("a chat app that is not connected");
-    // This computer's own list decides: the relay's list only lets a message through.
-    const here = await chatTagHere(this.h.session, a);
-    if (!here) {
-      this.stale();
-      throw new Error(`this session is not shared with ${a.name}`);
-    }
-    // The relay cannot give a message for one session to another one: the proof holds the session's name tag.
-    if (!same(p.tag, here.tag)) throw new Error("a message of a chat app for another session");
-    const want = createHmac("sha256", fromB64(a.key)).update(chatProofText({ id: p.id, text: p.text, tag: p.tag, at: p.at, file: p.file })).digest("hex");
-    if (!same(p.proof, want)) throw new Error("the message was not made by the chat app");
-    // And it cannot keep a message and give it later: the proof holds the time.
-    if (Math.abs(Date.now() - p.at) > CHAT_MESSAGE_MAX_AGE_MS) throw new Error("a message of a chat app that is older than 10 minutes");
+  async take(env: { id: string; from: string }, raw: string, checkedAt?: number): Promise<ChatQuestion | null> {
+    // `checkedAt`: the background service checked this message with checkChatMessage at that time, and the run's helper
+    // got it from the service on this computer (never from the relay): the 10 minutes count from then.
+    const { plain: p, app: a } = await checkChatPlain(this.h.session, env, raw, { now: checkedAt, stale: () => this.stale() });
     this.tidy();
     if (this.msgs.has(p.id) || this.alias.has(p.id)) return null;
     const now = Date.now();
@@ -169,7 +209,7 @@ export class ChatDesk {
   private staleAt = 0;
 
   /** What the session does with a message: it works on it, it waits for its owner's yes, it ended. */
-  state(id: string, s: "working" | "waiting" | "done"): void {
+  state(id: string, s: "working" | "waiting" | "held" | "done"): void {
     const m = this.msgs.get(id);
     // ("done" is the end: a late "working" does not open it again.)
     if (!m || m.state === "done" || m.state === "full") return;
@@ -268,8 +308,14 @@ export class ChatDesk {
       case "peek": {
         // The oldest answer of this session that the app did not read.
         const a = await this.sharedWith(f.app);
-        const next = a ? [...this.msgs].filter(([, m]) => m.app === a.id && m.answers.length && !m.read).sort((x, y) => x[1].at - y[1].at)[0] : undefined;
-        return ok(next ? { id: next[0], at: next[1].at } : {});
+        const mine = a ? [...this.msgs].filter(([, m]) => m.app === a.id && m.state !== "full") : [];
+        const next = mine.filter(([, m]) => m.answers.length && !m.read).sort((x, y) => x[1].at - y[1].at)[0];
+        if (next) return ok({ id: next[0], at: next[1].at });
+        // Nothing unread: the newest message of this app here, also one that was read before. (A new chat conversation
+        // has no message id, and asks "is it done?".)
+        // (The newest one is the last in the order in which they came: two can have the same millisecond.)
+        const last = mine.at(-1);
+        return ok(last ? { last: { id: last[0], at: last[1].created } } : {});
       }
       case "get": {
         const a = await this.sharedWith(f.app);

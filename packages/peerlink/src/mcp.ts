@@ -77,12 +77,7 @@ async function report(app: SessionApp): Promise<Record<string, unknown>> {
   const waits = Object.values((await loadChat()).apps).find((a) => !a.key && a.until > Date.now());
   const waiting = waits ? `One chat app can connect until ${clock(waits.until)}, with the address of your last start.` : null;
   if (!apps.length) return { say: answer("No chat app is connected", { notes: [waiting ?? "You connect a chat app one time. Then you share any session with it."], next: step("connect one", cmd("mcp start")) }) };
-  // When each one was used last: the server knows it. With no answer in 2 seconds the rows have no time.
-  const used = new Map<string, number>();
-  if (app.conn?.state === "online") {
-    const r = (await Promise.race([app.conn.request("mcp_list", { v: 3 }).catch(() => null), new Promise<null>((d) => setTimeout(() => d(null), 2000).unref())])) as { apps?: Array<{ app: string; last: number }> } | null;
-    for (const a of r?.apps ?? []) used.set(a.app, a.last);
-  }
+  const used = await lastUses(app);
   const here = isEndpointId(app.session) ? { session: app.session, helper: process.pid } : undefined;
   const rows = await Promise.all(
     apps.map(async (a) => {
@@ -95,6 +90,15 @@ async function report(app: SessionApp): Promise<Record<string, unknown>> {
 }
 
 const clock = (t: number): string => new Date(t).toTimeString().slice(0, 5);
+
+/** When the server saw each chat app last (0: never used). With no answer in 2 seconds: none. */
+async function lastUses(app: SessionApp): Promise<Map<string, number>> {
+  const used = new Map<string, number>();
+  if (app.conn?.state !== "online") return used;
+  const r = (await Promise.race([app.conn.request("mcp_list", { v: 3 }).catch(() => null), new Promise<null>((d) => setTimeout(() => d(null), 2000).unref())])) as { apps?: Array<{ app: string; last: number }> } | null;
+  for (const a of r?.apps ?? []) used.set(a.app, a.last);
+  return used;
+}
 
 /** Claude's own link for this (claude.com/docs/connectors/building/directory-vs-custom): its dialog opens with both fields filled in. The name is the account, never a session. */
 const claudeLink = (url: string, account: string): string => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encodeURIComponent(`peerlink${account ? ` ${account}` : ""}`)}&connectorUrl=${encodeURIComponent(url)}`;
@@ -291,7 +295,10 @@ export async function onConnected(app: SessionApp, data: Record<string, unknown>
   }
   // The same name two times: the person had an app from this host already (two accounts there, or a lost sign-in).
   const older = before.find((x) => name.startsWith(`${x.name}-`));
-  if (older) return `${name} is connected. You have ${older.name} already. To keep only the new one: ${cmd(`mcp stop ${older.name}`)}`;
+  if (older) {
+    const last = (await lastUses(app)).get(older.id);
+    return `${name} is connected. You have ${older.name} already${last === undefined ? "" : last ? ` (used ${ago(last)})` : " (never used)"}. To keep only the new one: ${cmd(`mcp stop ${older.name}`)}`;
+  }
   return `${name} is connected (at ${a.host}). It reaches no session yet. ${notYou} To share this session with it: ${cmd(`share with ${name}`)}`;
 }
 

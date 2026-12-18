@@ -7,13 +7,13 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { x25519 } from "@noble/curves/ed25519.js";
-import { CHAT_PART_BYTES, chatHash, chatKeyHash, chatNameTag, chatProof, equalName, fromB64, lockForPage, openChatAnswer, openChatName, randomBytes, sealCheckedFile, toB64, ulid, unlockCheckedFile, type ChatPlain } from "@peerlink/protocol";
+import { CHAT_PART_BYTES, chatHash, chatKeyHash, chatNameTag, chatProof, equalName, fromB64, lockForPage, openChatAnswer, openChatName, randomBytes, sealBox, sealCheckedFile, toB64, ulid, unlockCheckedFile, type ChatPlain } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { complete, namesFrom } from "../../../plugin-anywhere/hooks/complete.mjs";
 import { monitorTags } from "../../../plugin/hooks/lib.mjs";
 import { wrapForAgent } from "../src/adapters.ts";
-import { ChatDesk, MAX_OPEN, type ChatQuestion } from "../src/chat-desk.ts";
-import { chatAccess, chatGrant, chatGrantOf, chatKeyMark, chatKeys, chatNameOf, chatSharesOf, rowWords } from "../src/chat-share.ts";
+import { ChatDesk, MAX_OPEN, checkChatMessage, type ChatQuestion } from "../src/chat-desk.ts";
+import { chatAccess, chatGrant, chatGrantOf, chatKeyMark, chatKeys, chatNameClash, chatNameOf, chatSharesOf, rowWords } from "../src/chat-share.ts";
 import { chatApps, freeChatName, type Connected } from "../src/chat-store.ts";
 import type { Endpoint } from "../src/endpoints.ts";
 import { actionsYaml } from "../src/hooks.ts";
@@ -83,6 +83,29 @@ afterAll(async () => {
 beforeEach(() => files([ep(SHOP, "shop", { chats: [APP] }), ep(PAY, "payments", { chats: [APP, GPT] })]));
 
 describe("what the helper checks in a message of a chat app", () => {
+  it("checkChatMessage: one check for a window and for the background service (keys, app, list, tag, proof, time, grant)", async () => {
+    const sealedOf = async (m: { env: { id: string; from: string }; raw: string }) => ({ ...m.env, ciphertext: toB64(await sealBox(new TextEncoder().encode(m.raw), pk)) });
+    const keys = [{ pk, sk }];
+    const m = message({ text: "run the tests in a closed session" });
+    const c = await checkChatMessage(SHOP, await sealedOf(m), { keys });
+    expect([c.plain.text, c.app.name, c.app.id]).toEqual(["run the tests in a closed session", "claude chat", APP]);
+    // The service's own clock: the 10 minutes count from when it checked the message.
+    const old = message({ at: Date.now() - 11 * 60_000 });
+    await expect(checkChatMessage(SHOP, await sealedOf(old), { keys })).rejects.toThrow("older than 10 minutes");
+    expect((await checkChatMessage(SHOP, await sealedOf(old), { keys, now: Date.now() - 10 * 60_000 })).plain.id).toBe(old.id);
+    // Other keys, another session, an app with no strong row: refused, each with its reason.
+    await expect(checkChatMessage(SHOP, await sealedOf(m), { keys: [{ pk: x25519.getPublicKey(randomBytes(32)), sk: randomBytes(32) }] })).rejects.toThrow("cannot open");
+    await expect(checkChatMessage(PAY, await sealedOf(m), { keys })).rejects.toThrow("for another session");
+    await expect(checkChatMessage(SHOP, await sealedOf(m), { keys, grant: () => false })).rejects.toThrow("no strong row of claude chat");
+    const seen: number[] = [];
+    await checkChatMessage(SHOP, await sealedOf(m), { keys, grant: (a, at) => (seen.push(at), a.id === APP) });
+    expect(seen).toEqual([JSON.parse(m.raw).at]);
+    // A window's desk takes a message that the service checked, with the time of that check.
+    const { d } = desk();
+    const late = message({ at: Date.now() - 11 * 60_000, text: "waited at the service" });
+    expect(await d.take(late.env, late.raw, Date.now() - 2 * 60_000 - 9 * 60_000)).not.toBeNull();
+  });
+
   it("a message for this session comes in, as a message of that chat app", async () => {
     const { d } = desk();
     const m = message();
@@ -208,7 +231,8 @@ describe("what the helper keeps, and what it answers to the relay", () => {
     const [a, b] = [message({ name: "payments", text: "one" }), message({ name: "payments", text: "two" })];
     await d.take(a.env, a.raw);
     await d.take(b.env, b.raw);
-    expect(await ask({ do: "peek", app: APP })).toEqual({ t: "chat_ok", n: expect.any(String) });
+    // Nothing unread: the newest message of this app (a new chat conversation asks "is it done?" with no id).
+    expect(await ask({ do: "peek", app: APP })).toEqual({ t: "chat_ok", n: expect.any(String), last: { id: b.id, at: expect.any(Number) } });
     await d.answer(`mcp:${APP}`, b.id, "second question, first answer");
     await new Promise((r) => setTimeout(r, 5));
     await d.answer(`mcp:${APP}`, a.id, "first question, second answer");
@@ -219,9 +243,12 @@ describe("what the helper keeps, and what it answers to the relay", () => {
     const first = d.say((await chatApps()).find((x) => x.id === APP)!, "the build is done");
     await ask({ do: "get", app: APP, id: a.id, wait: 0 });
     expect(await ask({ do: "peek", app: APP })).toMatchObject({ id: first });
+    await ask({ do: "get", app: APP, id: first, wait: 0 });
+    // All read: the newest one again, read before.
+    expect(await ask({ do: "peek", app: APP })).toMatchObject({ last: { id: first } });
     // chatgpt chat (shared with this session too) asks for a message of claude chat: not found.
     expect(await ask({ do: "get", app: GPT, id: a.id, wait: 0 })).toMatchObject({ found: false });
-    expect(await ask({ do: "peek", app: GPT })).not.toHaveProperty("id");
+    expect(await ask({ do: "peek", app: GPT })).toEqual({ t: "chat_ok", n: expect.any(String) });
     // The session is unshared: the computer gives nothing of it any more, whatever the relay asks.
     await files([ep(PAY, "payments", { chats: [GPT] })]);
     expect(await ask({ do: "get", app: APP, id: a.id, wait: 0 })).toMatchObject({ found: false });
@@ -313,17 +340,37 @@ describe("pure parts", () => {
     expect(chatNameTag(key, "shop")).not.toBe(chatNameTag(other, "shop"));
   });
 
-  it("never one name two times: the later session gets a number, for that chat app only", async () => {
-    const all = [ep("e000000000000000001", "shop", { chats: [APP] }), ep("e000000000000000002", "Shop", { chats: [APP, GPT] }), ep("e000000000000000003", "shop-2", { chats: [APP] }), ep("e000000000000000004", "shop", { chats: [APP], parked: 1 })];
-    expect(all.slice(0, 3).map((e) => chatNameOf(e, APP, all))).toEqual(["shop", "Shop-2", "shop-2-2"]);
-    // chatgpt chat reaches one of them only: it has its own name there.
-    expect(chatNameOf(all[1]!, GPT, all)).toBe("Shop");
+  it("two sessions with one name: no number, each is told apart by its folder, for that chat app only", async () => {
+    const all = [
+      ep("e000000000000000001", "api", { chats: [APP], dir: "/Users/omar/client-a/api" }),
+      ep("e000000000000000002", "API", { chats: [APP, GPT], dir: "/Users/omar/client-b/api" }),
+      ep("e000000000000000003", "shop", { chats: [APP], dir: "/Users/omar/projects/shop" }),
+      ep("e000000000000000004", "api", { chats: [APP], parked: 1, dir: "/Users/omar/old/api" }),
+    ];
+    // Each keeps its own name: no number that could later move to another session.
+    expect(all.slice(0, 3).map((e) => chatNameOf(e, APP, all))).toEqual([
+      { name: "api", folder: "client-a/api", two: true },
+      { name: "API", folder: "client-b/api", two: true },
+      { name: "shop", folder: "projects/shop", two: false },
+    ]);
+    // chatgpt chat reaches one of them only: for it the name is the only one, and its tag needs no folder.
+    expect(chatNameOf(all[1]!, GPT, all)).toEqual({ name: "API", folder: "client-b/api", two: false });
     await files(all);
     const said = await chatSharesOf("e000000000000000002");
-    expect(said.map((s) => [s.app, s.tag])).toEqual([[APP, chatNameTag(key, "Shop-2")], [GPT, chatNameTag(other, "Shop")]]);
-    expect([openChatName(key, said[0]!.label), openChatName(other, said[0]!.label)]).toEqual(["Shop-2", null]);
+    expect(said.map((s) => [s.app, s.tag])).toEqual([
+      [APP, chatNameTag(key, "API", "client-b/api")],
+      [GPT, chatNameTag(other, "API")],
+    ]);
+    // The name alone fits neither of the two for claude chat.
+    expect(said[0]!.tag).not.toBe(chatNameTag(key, "api"));
+    expect([openChatName(key, said[0]!.label), openChatName(other, said[0]!.label)]).toEqual([{ name: "API", folder: "client-b/api", two: true }, null]);
+    expect((await chatSharesOf("e000000000000000003"))[0]!.tag).toBe(chatNameTag(key, "shop"));
     // A parked conversation is said as shared with nobody.
     expect(await chatSharesOf("e000000000000000004")).toEqual([]);
+    // The same name AND the same last two folder parts: the two cannot be told apart, so a share is refused before it is made.
+    await files([...all, ep("e000000000000000005", "api", { dir: "/Volumes/backup/client-a/api" })]);
+    expect((await chatNameClash({ id: APP }, "e000000000000000005"))?.id).toBe("e000000000000000001");
+    expect(await chatNameClash({ id: GPT }, "e000000000000000005")).toBeNull();
   });
 
   it("a row is for one key", async () => {

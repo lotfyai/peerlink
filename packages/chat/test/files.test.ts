@@ -205,7 +205,7 @@ describe("ChatGPT gives the file itself", () => {
     expect(gpt.inputSchema.properties.file.required).toEqual(["download_url", "file_id"]);
     const other = await tool({});
     expect(other._meta).toBeUndefined();
-    expect(Object.keys(other.inputSchema.properties)).toEqual(["session", "message"]);
+    expect(Object.keys(other.inputSchema.properties)).toEqual(["session", "folder", "message"]);
   });
 
   it("ChatGPT, a named session", async () => {

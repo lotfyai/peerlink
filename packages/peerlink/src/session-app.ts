@@ -390,9 +390,10 @@ export class SessionApp extends PeerApp {
     // The next message that waits gets its screen: now, or when the turn of this one ends.
     if (this.asks.size) this.linesWait = true;
     if (!yes) {
+      // (A chat app: its answer first, so that a call that waits for this message gets it, and not "finished".)
+      if (CHAT_CODE.test(m.code)) await this.reply(m.id, "The person at the computer said no to this message. Nothing was done.").catch(() => {});
       this.sendReceipt(m.id, who, "dropped", { ask: "no" });
       this.endFiles(m, "the person said no");
-      if (CHAT_CODE.test(m.code)) void this.reply(m.id, "The person at the computer said no to this message. Nothing was done.").catch(() => {});
       if (this.status !== "busy" && this.status !== "waiting_permission") this.showWaiting();
       return { say: answer(done(`You said no to ${m.name}`), { notes: [`${m.name} is told. Nothing was done.`] }) };
     }
@@ -2829,12 +2830,13 @@ export class SessionApp extends PeerApp {
   private tellChat(id: string, state: ReceiptState): void {
     let s = ({ started: "working", waiting_approval: "waiting", done: "done", dropped: "done", not_shared: "done" } as Partial<Record<ReceiptState, string>>)[state];
     if (!s) return;
+    // An answer that waits for the person's yes (the turn also had another sender's text): the chat app hears that truth.
     if (s === "done" && this.answerWaits(id)) {
       this.chatWaits.add(id);
-      s = "waiting";
+      s = "held";
     }
     // (Kept in this helper's memory: the chat app hears it when it asks. Nothing of it goes to the server.)
-    this.chat.state(id, s as "working" | "waiting" | "done");
+    this.chat.state(id, s as "working" | "waiting" | "held" | "done");
   }
 
   /** A turn ended: an answer that waited is refused or too old now. */

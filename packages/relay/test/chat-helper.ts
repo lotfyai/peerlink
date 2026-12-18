@@ -132,6 +132,11 @@ export class Helper {
     return this.say();
   }
 
+  /** As the background service: this connection holds closed sessions for chat apps (frame "chat_hold", the whole list). */
+  hold(sessions: Array<{ session: string; apps: string[]; word: string }>): void {
+    this.send({ t: "chat_hold", sessions });
+  }
+
   status(s: "busy" | "idle" | "waiting_permission"): void {
     this.conn.ws.send(JSON.stringify({ t: "status", status: s, since: Date.now() }));
   }
@@ -175,7 +180,10 @@ export class Helper {
     const ok = (data: Record<string, unknown>) => this.send({ t: "chat_ok", n: f.n, ...data });
     if (f.do === "peek") {
       const next = [...this.msgs].filter(([, m]) => m.app === f.app && m.answers.length && !m.read).sort((x, y) => x[1].at - y[1].at)[0];
-      return ok(next ? { id: next[0], at: next[1].at } : {});
+      if (next) return ok({ id: next[0], at: next[1].at });
+      // Nothing unread: the newest message of this app, also one that was read (the real desk does the same).
+      const last = [...this.msgs].filter(([, m]) => m.app === f.app).sort((x, y) => y[1].at - x[1].at)[0];
+      return ok(last ? { last: { id: last[0], at: last[1].at } } : {});
     }
     if (f.do === "get") {
       const id = this.alias.get(f.id) ?? f.id;

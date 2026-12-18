@@ -13,7 +13,7 @@
 // original bytes inside the sealed form, and the receiver checks it. No file is ever shown as a page of this address.
 // The relay gets only the hash of a link.
 import { CHECKED_FILE_EXTRA, FILE_KINDS, FILE_KINDS_TEXT, fromB64, openForPage, outsideFileName, sealCheckedFile } from "@peerlink/protocol";
-import { cleanName, hashOf, type Env, type LinkInfo } from "./door.ts";
+import { cleanFolder, hashOf, type Env, type LinkInfo } from "./door.ts";
 import { endPage, savePage, sendPage } from "./page.ts";
 import { limitText } from "./mcp.ts";
 
@@ -108,7 +108,7 @@ export async function fileRoute(req: Request, env: Env, link: string, rest: stri
       if (rest) return Response.redirect(`${env.ISSUER}/f/${link}`, 302);
       if (info.state === "used") return endPage("This link was used already", "The file is with the coding session. For another file, ask in the chat for a new link.", 410);
       // The session's name was locked with a key from the plain link: the relay, which has only the hash, can make none. A name that does not open: no name.
-      const session = cleanName(openForPage(link, info.name) ?? "") || null;
+      const session = cleanFolder(openForPage(link, info.name) ?? "", 110) || null;
       return info.dir === "in" ? sendPage({ id: info.id, pk: info.boxPk, max: info.maxBytes, kinds: FILE_KINDS }, session) : savePage(session);
     }
     if (req.method === "PUT") return await put(req, env, link, info, rest);

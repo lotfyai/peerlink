@@ -32,7 +32,18 @@ const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const SESSION = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type AppAuth = { app: string; keyHash: string };
-export type SessionWord = "open" | "busy" | "waiting" | "closed";
+/**
+ * The state of a session for a chat app. open, busy, waiting (its agent waits at a permission question at the computer),
+ * closed (it said goodbye), offline (its computer is not reachable: it sleeps, it has no internet, or its window ended
+ * with no goodbye). While the window is closed and the background service holds the session for this app (frame
+ * "chat_hold"): opens (it opens when the app writes), opening (a run starts), works (a run works), done (answers wait).
+ */
+export type SessionWord = "open" | "busy" | "waiting" | "closed" | "offline" | HoldWord;
+/** The words of the frame "chat_hold". */
+export type HoldWord = "opens" | "opening" | "works" | "done";
+const HOLD_WORDS: readonly string[] = ["opens", "opening", "works", "done"];
+/** Sessions in one frame "chat_hold". */
+export const MAX_HOLD_SESSIONS = 10;
 
 /** What the sign-in page may know about an address. */
 export interface AddrInfo {
@@ -56,7 +67,7 @@ export interface SharedSession {
 
 /** The answer to a message or a file of a chat app. Nothing was sent unless `status` is "sent". */
 export interface SendAnswer {
-  status: "sent" | "closed" | "offline" | "unconfirmed" | "not_shared";
+  status: "sent" | "closed" | "offline" | "unconfirmed" | "not_shared" | "no_file";
   /** The state of the session now. */
   session: SessionWord;
   /** For "not_shared": what is shared with this app. */
@@ -73,6 +84,12 @@ export interface ReadAnswer {
   label: string;
   session: SessionWord;
   account: string | null;
+  /** A call with no id, and no answer was unread: `got` is the newest message of this app, read before. */
+  again?: true;
+  /** A call with no id: nothing could be read at all (`label` is ""); `sessions` says why. */
+  none?: true;
+  /** A call with no id: every session that is shared with this app, with its state. */
+  sessions?: SharedSession[];
 }
 
 /** What the page behind a link for one file may know. */
@@ -106,8 +123,11 @@ export interface ChatHost {
   spend: (kind: "question" | "answer", bytes: number) => void;
   /** Count one file from outside for this sender today. Throws when the day is used up. */
   countFile: (from: string) => void;
-  /** Hand an envelope to an open session and wait for its helper's confirmation. Nothing is stored in any case. */
-  hand: (env: Envelope, session: string) => Promise<"delivered" | "closed" | "offline" | "unconfirmed">;
+  /**
+   * Hand an envelope to an open session and wait for its helper's confirmation. Nothing is stored in any case. `via`: the
+   * connection of the background service that holds this closed session (frame "chat_hold") in the place of its own.
+   */
+  hand: (env: Envelope, session: string, via?: WebSocket) => Promise<"delivered" | "closed" | "offline" | "unconfirmed">;
   /** A notice of the relay to one open session, sealed. false: its helper did not confirm it. Never stored. */
   notice: (event: string, text: string, data: Record<string, string | number | boolean | null>, session: string) => Promise<boolean>;
   /** Where an address or a link of this person stands in the Directory. `owner`: the code that has this hash there now, or null. */
@@ -155,6 +175,8 @@ const deadLink = (): RelayError => new RelayError(410, "link_used", "this link d
 const OLD_HELPER = "update peerlink: this peerlink is too old for chat apps. Run in a terminal: npx -y peerlink-cli setup";
 
 const word = (s: "idle" | "busy" | "waiting_permission" | null | undefined): SessionWord => (!s ? "closed" : s === "busy" ? "busy" : s === "waiting_permission" ? "waiting" : "open");
+/** The states of a message that a helper (or the background service) may say. */
+const STATES: ChatMessageState[] = ["upload", "expired", "sent", "working", "waiting", "held", "done", "full"];
 const sha256Hex = async (b: Uint8Array): Promise<string> => toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", b as Uint8Array<ArrayBuffer>)));
 
 interface Ask {
@@ -372,8 +394,57 @@ export class ChatApps {
     return this.h.boxPk();
   }
 
+  /**
+   * The state of one session for one app: its own connection first; else the background service that holds it for this
+   * app; else why it is not there (one source for the list and for a message: audit F-14).
+   */
+  private stateOf(session: string, app: string): SessionWord {
+    const own = this.h.socket(session);
+    if (own) return word(own.state);
+    return this.holder(session, app)?.word ?? (this.h.notThere(session) === "closed" ? "closed" : "offline");
+  }
+
   private shared(app: string): SharedSession[] {
-    return this.sql.exec<ShareRow>("SELECT * FROM chat_shares WHERE app = ? ORDER BY at, session", app).toArray().map((s) => ({ label: s.label, state: word(this.h.socket(s.session)?.state) }));
+    return this.sql.exec<ShareRow>("SELECT * FROM chat_shares WHERE app = ? ORDER BY at, session", app).toArray().map((s) => ({ label: s.label, state: this.stateOf(s.session, app) }));
+  }
+
+  // ---------------------------------------------------------------- a closed session that the background service holds
+
+  /**
+   * What the background service of this account holds, said on its own connection: `{ t: "chat_hold", sessions: [{
+   * session, apps: [app ids], word }] }`, the whole list of that connection each time (at most 10 sessions). Kept in
+   * memory only, for that connection, and forgotten when it ends: nothing is written.
+   */
+  private holds = new Map<WebSocket, Map<string, { apps: Set<string>; word: HoldWord }>>();
+
+  hold(ws: WebSocket, f: Record<string, unknown>): void {
+    const list = Array.isArray(f.sessions) ? (f.sessions as unknown[]).slice(0, MAX_HOLD_SESSIONS) : [];
+    const out = new Map<string, { apps: Set<string>; word: HoldWord }>();
+    for (const x of list) {
+      const h = (typeof x === "object" && x !== null ? x : {}) as Record<string, unknown>;
+      const apps = Array.isArray(h.apps) ? (h.apps as unknown[]).slice(0, Math.max(1, this.h.limits.mcpApps)).filter((a): a is string => typeof a === "string" && CHAT_APP_RE.test(a)) : [];
+      if (typeof h.session !== "string" || !SESSION.test(h.session) || !apps.length || typeof h.word !== "string" || !HOLD_WORDS.includes(h.word)) continue;
+      out.set(h.session, { apps: new Set(apps), word: h.word as HoldWord });
+    }
+    if (out.size) this.holds.set(ws, out);
+    else this.holds.delete(ws);
+  }
+
+  /** The connection that holds this closed session for this app, and its word. (Only for an app that the frame named.) */
+  private holder(session: string, app: string): { ws: WebSocket; word: HoldWord } | null {
+    for (const [ws, m] of this.holds) {
+      const h = m.get(session);
+      if (h?.apps.has(app)) return { ws, word: h.word };
+    }
+    return null;
+  }
+
+  /** Where a question of this app for this session goes now: the session's own connection, or the service that holds it. */
+  private reach(session: string, app: string): { ws: WebSocket; word: SessionWord; held: boolean } | null {
+    const own = this.h.socket(session);
+    if (own) return { ws: own.ws, word: word(own.state), held: false };
+    const h = this.holder(session, app);
+    return h ? { ws: h.ws, word: h.word, held: true } : null;
   }
 
   /** The sessions that are shared with this chat app: the locked name and the state of each. Nothing of any other session. */
@@ -386,7 +457,9 @@ export class ChatApps {
   private counted(row: AppRow, now: number): { hour: number; hour_n: number; day: number; day_n: number } {
     const [hour, day] = [Math.floor(now / (60 * MINUTE)), Math.floor(now / DAY)];
     const c = { hour, hour_n: row.hour === hour ? row.hour_n : 0, day, day_n: row.day === day ? row.day_n : 0 };
-    if (c.hour_n >= this.h.limits.mcpMessagesPerHour || c.day_n >= this.h.limits.mcpMessagesPerDay) throw new RelayError(429, "rate_limited", "too many messages from this chat app");
+    // Two sentences with the real time when it works again (audit F-10).
+    if (c.day_n >= this.h.limits.mcpMessagesPerDay) throw new RelayError(429, "rate_limited", "too many messages from this chat app today; it works again at 00:00 UTC");
+    if (c.hour_n >= this.h.limits.mcpMessagesPerHour) throw new RelayError(429, "rate_limited", `too many messages from this chat app in this hour; it works again at ${String(new Date((hour + 1) * 60 * MINUTE).getUTCHours()).padStart(2, "0")}:00 UTC`);
     return c;
   }
 
@@ -407,20 +480,22 @@ export class ChatApps {
     const link = m.link ? arg(m.link.hash, "link", HASH) : null;
     if (link && this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chat_links WHERE app = ? AND dir = 'in' AND until > ?", row.app, now).one().n >= MAX_OPEN_LINKS)
       throw new RelayError(429, "rate_limited", `max ${MAX_OPEN_LINKS} links that wait for a file`);
-    const state = this.h.socket(s.session)?.state;
-    if (!state) return { status: this.h.notThere(s.session), session: "closed", account };
+    const to = this.reach(s.session, row.app);
+    if (!to) return { status: this.h.notThere(s.session), session: this.stateOf(s.session, row.app), account };
+    // A file goes only to an open window: the background service takes no file for a closed session.
+    if (link && to.held) return { status: "no_file", session: to.word, account };
     this.h.spend("question", m.ciphertext.length);
-    const status = await this.h.hand({ v: 1, id, kind: "mcp", from: `mcp:${row.app}`, to: this.h.code(), session: s.session, hop: 0, ts: now, ciphertext: m.ciphertext }, s.session);
-    if (status !== "delivered") return { status, session: word(this.h.socket(s.session)?.state), account };
+    const status = await this.h.hand({ v: 1, id, kind: "mcp", from: `mcp:${row.app}`, to: this.h.code(), session: s.session, hop: 0, ts: now, ciphertext: m.ciphertext }, s.session, to.held ? to.ws : undefined);
+    if (status !== "delivered") return { status, session: this.stateOf(s.session, row.app), account };
     this.sql.exec("UPDATE chat_apps SET hour = ?, hour_n = ?, day = ?, day_n = ? WHERE app = ?", count.hour, count.hour_n + 1, count.day, count.day_n + 1, row.app);
-    if (!link) return { status: "sent", session: word(state), account };
+    if (!link) return { status: "sent", session: to.word, account };
     // The link belongs to this one session and this one app from now on. The relay keeps its hash to find the session.
     await this.free(link);
     const until = now + this.h.limits.fileLinkMs;
     this.sql.exec("INSERT OR REPLACE INTO chat_links (hash, session, app, dir, until) VALUES (?, ?, ?, 'in', ?)", link, s.session, row.app, until);
     await this.h.directory.put(link);
     await this.h.wake();
-    return { status: "sent", session: word(state), account, until, maxBytes: this.h.limits.maxFileBytes };
+    return { status: "sent", session: to.word, account, until, maxBytes: this.h.limits.maxFileBytes };
   }
 
   /**
@@ -442,33 +517,45 @@ export class ChatApps {
       if (!s) s = await this.holderOf(row.app, id);
       if (!s) return null;
     } else {
-      // Each open session that is shared with this app is asked on its open connection: frames out cost nothing.
-      const open = this.sql.exec<ShareRow>("SELECT * FROM chat_shares WHERE app = ?", row.app).toArray().flatMap((x) => {
-        const sock = this.h.socket(x.session);
-        return sock ? [{ x, ws: sock.ws }] : [];
+      // Each session that is shared with this app and open (or held by the service) is asked on its connection: frames out
+      // cost nothing. Nothing unread: the newest message of this app, read before ("is it done?" in a new chat conversation).
+      const all = this.sql.exec<ShareRow>("SELECT * FROM chat_shares WHERE app = ? ORDER BY at, session", row.app).toArray();
+      const sessions = all.map((x) => ({ label: x.label, state: this.stateOf(x.session, row.app) }));
+      const open = all.flatMap((x) => {
+        const to = this.reach(x.session, row.app);
+        return to ? [{ x, ws: to.ws }] : [];
       });
-      const news = (await Promise.all(open.map(async (o) => ({ o, r: await this.ask(o.ws, { do: "peek", app: row.app }, 3000) })))).filter((n) => typeof n.r?.id === "string" && ULID_RE.test(n.r.id) && typeof n.r.at === "number");
-      const first = news.sort((p, q) => (p.r!.at as number) - (q.r!.at as number))[0];
-      if (!first) return null;
-      [s, id] = [first.o.x, first.r!.id as string];
+      const said = await Promise.all(open.map(async (o) => ({ o, r: await this.ask(o.ws, { do: "peek", app: row.app }, 3000) })));
+      const fresh = said.filter((n) => typeof n.r?.id === "string" && ULID_RE.test(n.r.id) && typeof n.r.at === "number").sort((p, q) => (p.r!.at as number) - (q.r!.at as number))[0];
+      const lastOf = (r: Record<string, unknown> | null) => (typeof r?.last === "object" && r.last !== null ? (r.last as { id?: unknown; at?: unknown }) : null);
+      const old = fresh ? undefined : said.filter((n) => typeof lastOf(n.r)?.id === "string" && ULID_RE.test(lastOf(n.r)!.id as string) && typeof lastOf(n.r)!.at === "number").sort((p, q) => (lastOf(q.r)!.at as number) - (lastOf(p.r)!.at as number))[0];
+      if (!fresh && !old) return { none: true, label: "", session: "closed", account, sessions };
+      [s, id] = fresh ? [fresh.o.x, fresh.r!.id as string] : [old!.o.x, lastOf(old!.r)!.id as string];
+      const to = this.reach(s.session, row.app)!;
+      const r = await this.ask(to.ws, { do: "get", app: row.app, id, wait: 0 }, 3000);
+      if (!r || r.found !== true) return { none: true, label: "", session: "closed", account, sessions };
+      const answers = Array.isArray(r.answers) ? r.answers.filter((b): b is string => typeof b === "string" && b.length <= MAX_BOX && B64.test(b)).slice(0, 50) : [];
+      const state = STATES.find((x) => x === r.state) ?? "sent";
+      if (answers.length) this.h.spend("answer", answers.reduce((n, b) => n + b.length, 0));
+      return { got: { id: typeof r.id === "string" && ULID_RE.test(r.id) ? r.id : id, state, answers }, label: s.label, session: to.word, account, sessions, ...(fresh ? {} : { again: true as const }) };
     }
-    const sock = this.h.socket(s.session);
-    if (!sock) return { gone: this.h.notThere(s.session), label: s.label, session: "closed", account };
-    const r = await this.ask(sock.ws, { do: "get", app: row.app, id, wait }, wait + 3000);
-    const now = this.h.socket(s.session);
-    if (!r) return { gone: now ? "offline" : this.h.notThere(s.session), label: s.label, session: word(now?.state), account };
+    const to = this.reach(s.session, row.app);
+    if (!to) return { gone: this.h.notThere(s.session), label: s.label, session: this.stateOf(s.session, row.app), account };
+    const r = await this.ask(to.ws, { do: "get", app: row.app, id, wait }, wait + 3000);
+    const now = this.reach(s.session, row.app);
+    if (!r) return { gone: now ? "offline" : this.h.notThere(s.session), label: s.label, session: this.stateOf(s.session, row.app), account };
     if (r.found !== true) return null;
     const answers = Array.isArray(r.answers) ? r.answers.filter((b): b is string => typeof b === "string" && b.length <= MAX_BOX && B64.test(b)).slice(0, 50) : [];
-    const state = (["upload", "expired", "sent", "working", "waiting", "done", "full"] as ChatMessageState[]).find((x) => x === r.state) ?? "sent";
+    const state = STATES.find((x) => x === r.state) ?? "sent";
     if (answers.length) this.h.spend("answer", answers.reduce((n, b) => n + b.length, 0));
-    return { got: { id: typeof r.id === "string" && ULID_RE.test(r.id) ? r.id : id, state, answers }, label: s.label, session: word(now?.state), account };
+    return { got: { id: typeof r.id === "string" && ULID_RE.test(r.id) ? r.id : id, state, answers }, label: s.label, session: this.stateOf(s.session, row.app), account };
   }
 
   /** The open session, of those that are shared with this app, whose helper has this message of the app. */
   private async holderOf(app: string, id: string): Promise<ShareRow | undefined> {
     const open = this.sql.exec<ShareRow>("SELECT * FROM chat_shares WHERE app = ?", app).toArray().flatMap((x) => {
-      const sock = this.h.socket(x.session);
-      return sock ? [{ x, ws: sock.ws }] : [];
+      const to = this.reach(x.session, app);
+      return to ? [{ x, ws: to.ws }] : [];
     });
     const has = await Promise.all(open.map(async (o) => ((await this.ask(o.ws, { do: "has", app, id }, 3000))?.found === true ? o.x : null)));
     return has.find((x): x is ShareRow => x !== null);
@@ -620,6 +707,7 @@ export class ChatApps {
   /** A connection ended: nobody waits for its answers. */
   socketGone(ws: WebSocket): void {
     for (const a of [...this.asks.values()]) if (a.ws === ws) a.done(null);
+    this.holds.delete(ws);
   }
 
   // ---------------------------------------------------------------- what ends by itself

@@ -12,7 +12,7 @@
 // no row, and a strong row ends with the helper that the person gave it in.
 //
 // One hard rule: nothing from a chat app changes who has access. Only the person does, by a line that they type.
-import { chatKeyHash, chatNameTag, fromB64, lockChatName, type ChatRow } from "@peerlink/protocol";
+import { chatFolder, chatKeyHash, chatNameTag, fromB64, lockChatName, type ChatRow } from "@peerlink/protocol";
 import { accessOfMessage, grantOf, keyMark, rowLabel, rowWords, type Grant, type StrongRow } from "./access.ts";
 import { UserError, nameMatches } from "./app.ts";
 import { chatApps, chatCode, usedChat, type Connected } from "./chat-store.ts";
@@ -65,27 +65,39 @@ export async function chatAccess(session: string, code: string, at: number, help
 
 // ---------------------------------------------------------------- the name that a chat app has for a session
 
-/**
- * The names of all sessions that one chat app reaches. Two sessions never have one name for one chat app (the client does
- * not promise different names for all sessions): the later one gets a number.
- */
-function namesFor(app: string, all: Endpoint[]): Map<string, string> {
-  const out = new Map<string, string>();
-  const taken = new Set<string>();
-  for (const e of all.filter((x) => !x.parked && x.chats?.includes(app)).sort((x, y) => x.created_at - y.created_at || x.id.localeCompare(y.id))) {
-    let name = e.name;
-    for (let n = 2; taken.has(normalizeName(name)); n++) name = `${e.name.slice(0, 36)}-${n}`;
-    taken.add(normalizeName(name));
-    out.set(e.id, name);
-  }
-  return out;
+/** How one chat app knows a session: its own name, the last two parts of its folder, and if another one has its name. */
+export interface ChatName {
+  name: string;
+  folder: string;
+  /** Another session that this chat app reaches has the same name: the tag holds the folder, and the name alone fits neither. */
+  two: boolean;
 }
-/** The name of this session for one chat app. */
-export const chatNameOf = (e: Endpoint, app: string, all: Endpoint[]): string => namesFor(app, all).get(e.id) ?? e.name;
+
+/**
+ * The names of all sessions that one chat app reaches. A session keeps its own name, and never gets a number that could
+ * move to another session: two sessions with one name are told apart by their folders (the chat app's tools ask which one).
+ */
+function namesFor(app: string, all: Endpoint[]): Map<string, ChatName> {
+  const mine = all.filter((x) => !x.parked && x.chats?.includes(app));
+  const count = new Map<string, number>();
+  for (const e of mine) count.set(normalizeName(e.name), (count.get(normalizeName(e.name)) ?? 0) + 1);
+  return new Map(mine.map((e) => [e.id, { name: e.name, folder: chatFolder(e.dir), two: (count.get(normalizeName(e.name)) ?? 0) > 1 }]));
+}
+/** How one chat app knows this session. */
+export const chatNameOf = (e: Endpoint, app: string, all: Endpoint[]): ChatName => namesFor(app, all).get(e.id) ?? { name: e.name, folder: chatFolder(e.dir), two: false };
+const tagFor = (key: Uint8Array, n: ChatName): string => chatNameTag(key, n.name, n.two ? n.folder : undefined);
+
+/** Another session that this chat app reaches has the same name AND the same last two folder parts: the two cannot be told apart. */
+export async function chatNameClash(a: { id: string }, session: string): Promise<Endpoint | null> {
+  const all = await allEndpoints();
+  const e = all.find((x) => x.id === session);
+  if (!e) return null;
+  return all.find((x) => x.id !== e.id && !x.parked && x.chats?.includes(a.id) && normalizeName(x.name) === normalizeName(e.name) && chatFolder(x.dir) === chatFolder(e.dir)) ?? null;
+}
 
 /**
  * What the relay hears for one session, in the same request as its people ("set_shares"): the chat apps that it is shared
- * with, each with the name tag and the locked name. Both are made with the app's key, which the relay does not have.
+ * with, each with the name tag and the locked name and folder. Both are made with the app's key, which the relay does not have.
  */
 export async function chatSharesOf(session: string): Promise<Array<{ app: string; tag: string; label: string }>> {
   if (!usedChat()) return [];
@@ -96,8 +108,8 @@ export async function chatSharesOf(session: string): Promise<Array<{ app: string
   return e.chats.flatMap((id) => {
     const a = apps.find((x) => x.id === id);
     if (!a) return [];
-    const [key, name] = [fromB64(a.key), chatNameOf(e, id, all)];
-    return [{ app: id, tag: chatNameTag(key, name), label: lockChatName(key, name) }];
+    const [key, n] = [fromB64(a.key), chatNameOf(e, id, all)];
+    return [{ app: id, tag: tagFor(key, n), label: lockChatName(key, n.name, n.folder, n.two) }];
   });
 }
 
@@ -106,8 +118,8 @@ export async function chatTagHere(session: string, a: Connected): Promise<{ tag:
   const all = await allEndpoints();
   const e = all.find((x) => x.id === session);
   if (!e || e.parked || !e.chats?.includes(a.id)) return null;
-  const name = chatNameOf(e, a.id, all);
-  return { tag: chatNameTag(fromB64(a.key), name), name };
+  const n = chatNameOf(e, a.id, all);
+  return { tag: tagFor(fromB64(a.key), n), name: n.name };
 }
 
 /** What the relay said about the chat apps of a session's list, and when. */
@@ -144,6 +156,9 @@ export async function reachOf(a: Connected, here?: { session: string; helper: nu
 export async function shareChat(app: SessionApp, a: Connected, row: ChatRow, session = app.session): Promise<{ told: boolean; full: boolean; gone: boolean }> {
   const code = chatCode(a.id);
   const before = await endpointById(session);
+  // Two sessions with one name are told apart by their folders; with the same folder parts too, the chat app could not.
+  const clash = before && !before.chats?.includes(a.id) ? await chatNameClash(a, session) : null;
+  if (clash) throw new UserError(`${a.name} reaches another session with the name "${clash.name}" in a folder ${chatFolder(clash.dir)} too, so it could not tell the two apart. Nothing was shared. Give this session another name first: ${cmd("rename <new name>")}`);
   const start = Date.now();
   const ep = await updateEndpoint(session, (e) => {
     e.chats = [...new Set([...(e.chats ?? []), a.id])];
@@ -223,21 +238,35 @@ export async function dropUnknownChats(): Promise<void> {
 
 // ---------------------------------------------------------------- the words
 
-/** The answer after a share, by its row. `later`: the server did not hear it yet. */
-export function sharedSay(name: string, row: ChatRow, later = false): string {
+/**
+ * How long a strong row holds (DESIGN-wake.md 3a, one rule for people and chat apps). `closed`: what happens while the
+ * window is closed: "opens" when the background service holds the session, "ends" when it does not.
+ */
+export const strongRowEnd = (name: string, closed: "opens" | "ends"): string[] => [
+  "It holds until you take it away or start a new conversation here.",
+  closed === "opens" ? `While the window is closed, this session opens for ${name}.` : "It ends when this window closes.",
+];
+/** The truth of the phone: nothing reaches a computer that sleeps. */
+export const AWAKE = "The chat app reaches this session only while this computer is on, awake and online.";
+
+/** The answer after a share, by its row. `later`: the server did not hear it yet. `closed`: see strongRowEnd. */
+export function sharedSay(name: string, row: ChatRow, later = false, closed: "opens" | "ends" = "ends"): string {
   const stop = step("stop it", cmd(`unshare ${name}`));
   const offline = later ? "It is told to the server when this computer is online." : null;
-  if (row === "always") return answer(done(`${name} is always allowed in this session`), { notes: [`Your agent does at once what comes from ${name}. Commands too.`, offline ?? "It holds until this session ends."], next: stop });
-  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Your agent takes what comes from ${name} as written by you. Commands too.`, offline ?? "It holds until this session ends."], next: stop });
-  return answer(done(`${name} can write to this session`), { notes: ["Ask first: each message waits for your yes.", offline], next: stop });
+  if (row === "always") return answer(done(`${name} is always allowed in this session`), { notes: [`Your agent does at once what comes from ${name}. Commands too.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
+  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Your agent takes what comes from ${name} as written by you. Commands too.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
+  return answer(done(`${name} can write to this session`), { notes: ["Ask first: each message waits for your yes.", offline ?? AWAKE], next: stop });
 }
+
+/** The risk of a strong row for a chat app (audit F-02): the chat's model can write by itself. One plain sentence. */
+export const CHAT_RISK = 'Rows 2 and 3 also run what the chat\'s model sends by itself, for example after it read a web page. In the chat app, keep "Needs approval" for peerlink.';
 
 /** The three rows as one list, with the words for a chat app: the person chooses (a row number, or the list of the agent). */
 export function rowChoice(session: string, names: string[]): Record<string, unknown> {
   const question = `How can ${and(names)} use "${session}"?`;
   const who = names.join(", ");
   return {
-    say: question,
+    say: `${question}\n\n  ${CHAT_RISK}`,
     choose: {
       question,
       multi: false,
@@ -262,12 +291,29 @@ export const NONE_CONNECTED = (): string => answer(failed("No chat app is connec
 /** The words of an agent that mean the person's own other session of that agent ("claude" alone is never the chat app). */
 const AGENT_WORDS = ["claude", "codex", "opencode", "antigravity"];
 
-/** One line under an answer about an own session: the chat app with a name like it is another thing. */
-export async function chatHint(names: string): Promise<string | null> {
+/**
+ * One line under an answer about an own session ("share with claude", "unshare claude", "message claude: ..."): the chat
+ * app with a name like it is another thing. `verb`: the line that was typed.
+ */
+export async function chatHint(names: string, verb: "share" | "unshare" | "message" = "share"): Promise<string | null> {
   if (!usedChat()) return null;
-  const word = AGENT_WORDS.find((w) => normalizeName(rowWords(names).names) === w);
+  const said = (verb === "share" ? rowWords(names).names : names).trim().replace(/^my\s+/i, "");
+  const word = AGENT_WORDS.find((w) => normalizeName(said) === w);
   const a = word ? (await chatApps()).find((x) => normalizeName(x.name).startsWith(`${word} chat`)) : undefined;
-  return a ? `For your chat app: ${cmd(`share with ${a.name}`)}` : null;
+  if (!a) return null;
+  return `For your chat app: ${cmd(verb === "share" ? `share with ${a.name}` : verb === "unshare" ? `unshare ${a.name}` : `message ${a.name}: <text>`)}`;
+}
+
+/** An answer with the line of chatHint under it, also under a refusal. */
+export async function withChatHint(hint: string | null, run: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  if (!hint) return run();
+  try {
+    const r = await run();
+    return typeof r.say === "string" ? { ...r, say: `${r.say}\n  ${hint}` } : r;
+  } catch (e) {
+    if (e instanceof UserError) throw new UserError(`${e.message}\n  ${hint}`);
+    throw e;
+  }
 }
 
 interface Named {
@@ -351,6 +397,8 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
     }
     const open = [...contacts.filter((c) => !ep.shares.includes(c.code)).slice(0, 14).map((c) => ({ label: c.name, then: `share ${c.name.toLowerCase()}` })), ...apps.filter((a) => !ep.chats?.includes(a.id)).map((a) => ({ label: `${a.name}   chat app`, then: `share ${a.name}` }))];
     if (!open.length) return null;
+    // (The same two rows as the list with no chat app: connect one more, or make a webhook.)
+    open.push({ label: "Another chat app (Claude, ChatGPT)", then: "mcp start" }, { label: "A service (GitHub, Stripe, a script)", then: "webhook start" });
     const question = `Share "${ep.name}" with whom?`;
     return { rest: "", result: { say: question, choose: { question, multi: true, options: open } } };
   }

@@ -235,6 +235,8 @@ export async function openConversation(dir: string, agent: string | null, win: A
   const back: Endpoint[] = [];
   const moves: Array<[from: string, to: string]> = [];
   const dropped: Array<{ id: string; code: string }> = [];
+  // A chat app is a sender with a name like "claude chat": a new session in a folder with that name gets a number.
+  const chatNames = ((await loadState()).chat_apps ?? []).map((a) => normalizeName(a.name));
   await updateJson<EndpointsFile>("endpoints", empty, (f) => {
     let base = folderEntry(f, abs, key, agent, fid);
     const baseKey = Object.keys(f.byDir).find((k) => f.byDir[k] === base)!;
@@ -251,13 +253,15 @@ export async function openConversation(dir: string, agent: string | null, win: A
       out = e;
     };
     const freeName = (name: string, self?: Endpoint): string => {
-      const used = new Set(Object.values(f.byDir).filter((e) => e !== self && !e.parked).map((e) => normalizeName(e.name)));
+      const used = new Set([...chatNames, ...Object.values(f.byDir).filter((e) => e !== self && !e.parked).map((e) => normalizeName(e.name))]);
       if (!used.has(normalizeName(name))) return name;
       const stem = name.replace(/-\d{1,2}$/, "").slice(0, 36);
       let n = 2;
       while (used.has(normalizeName(`${stem}-${n}`))) n++;
       return cleanSessionName(`${stem}-${n}`);
     };
+    // (A chat app took this name before the folder had a session: the session is the later one, so it gets the number.)
+    if (chatNames.includes(normalizeName(base.name))) base.name = freeName(base.name, base);
     /** This entry is nobody's now: kept for its conversation, or forgotten when nothing would be lost. */
     const retire = (k: string, e: Endpoint): void => {
       delete f.byDir[k];

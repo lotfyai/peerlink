@@ -8,7 +8,12 @@ export interface AppAuth {
   keyHash: string;
 }
 
-export type SessionState = "open" | "busy" | "waiting" | "closed";
+/**
+ * The relay's word for a session (relay chat-apps.ts SessionWord): waiting = its agent waits at a permission question;
+ * offline = its computer is not reachable; opens / opening / works / done = the window is closed and the background
+ * service holds the session for this chat app.
+ */
+export type SessionState = "open" | "busy" | "waiting" | "closed" | "offline" | "opens" | "opening" | "works" | "done";
 
 /** What the relay says about an address before the sign-in. */
 export interface AddrInfo {
@@ -31,7 +36,7 @@ export interface SharedSession {
 }
 
 export interface SendAnswer {
-  status: "sent" | "closed" | "offline" | "unconfirmed" | "not_shared";
+  status: "sent" | "closed" | "offline" | "unconfirmed" | "not_shared" | "no_file";
   session: SessionState;
   sessions?: SharedSession[];
   account: string | null;
@@ -47,6 +52,12 @@ export interface ReadAnswer {
   label: string;
   session: SessionState;
   account: string | null;
+  /** A call with no id, and nothing was unread: `got` is the newest message of this app, read before. */
+  again?: true;
+  /** A call with no id: nothing could be read (`label` is ""). */
+  none?: true;
+  /** A call with no id: every shared session with its state. */
+  sessions?: SharedSession[];
 }
 
 /** What the relay says about a link. */
@@ -116,9 +127,17 @@ export function addrOf(env: Env, url: string | null | undefined): string | null 
 export const hashOf = chatHash;
 const keyOf = (p: Props): Uint8Array => fromB64(p.key);
 export const authOf = (p: Props): AppAuth => ({ app: p.app, keyHash: chatKeyHash(keyOf(p)) });
-/** The tag of a session's name for this app: the relay compares it with the tag that the owner's helper gave. */
-export const tagOf = (p: Props, name: string): string => chatNameTag(keyOf(p), name);
-export const nameOf = (p: Props, label: string): string | null => openChatName(keyOf(p), label);
+/**
+ * The tag of a session's name for this app: the relay compares it with the tag that the owner's helper gave. `folder`:
+ * only for a session whose name another session of this app has too.
+ */
+export const tagOf = (p: Props, name: string, folder?: string): string => chatNameTag(keyOf(p), name, folder);
+/** A locked name: the session's name, its folder, and whether another shared session has the same name. */
+export function nameOf(p: Props, label: string): { name: string; folder: string; two: boolean } | null {
+  const n = openChatName(keyOf(p), label);
+  const name = cleanName(n?.name ?? "");
+  return n && name ? { name, folder: cleanFolder(n.folder), two: n.two } : null;
+}
 /** One answer: null when it is not for this key. */
 export const openAnswer = (p: Props, box: string): string | null => openChatAnswer(keyOf(p), box);
 
@@ -136,3 +155,5 @@ export const newLink = (): string => toB64url(randomBytes(16));
 
 /** A name as data: only what a session's name can have (letters, digits, spaces and . _ -), at most 40 characters. So it holds no quote and no line break. */
 export const cleanName = (s: unknown): string => (typeof s === "string" ? s : "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+/** A folder as data (packages/protocol chatFolder): the same signs as a name, and "/" between its two parts. */
+export const cleanFolder = (s: unknown, max = 60): string => (typeof s === "string" ? s : "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ./_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);

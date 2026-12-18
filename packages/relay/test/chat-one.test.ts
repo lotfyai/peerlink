@@ -234,7 +234,8 @@ describe("share a session, and the chat app chooses one", () => {
     // The session can also write first.
     shop.answer(null, "the build is done", true, claude.id);
     expect((await claude.tool("peerlink_get_answer")).structuredContent).toMatchObject({ state: "answered", session: "shop", answer: "the build is done" });
-    expect((await claude.tool("peerlink_get_answer")).structuredContent.state).toBe("nothing_new");
+    // Nothing unread: the newest answer again, marked as read before (a new chat conversation asks "is it done?").
+    expect((await claude.tool("peerlink_get_answer")).structuredContent).toMatchObject({ state: "answered", answer: "the build is done", tell_user: expect.stringContaining("read before") });
     // No row for the question or the answer, sealed or not; no key.
     const all = await dump(omar);
     expect(all).toMatch(/envelopes: \[\]/);
@@ -311,7 +312,8 @@ describe("share a session, and the chat app chooses one", () => {
     // With its own tag part and the other's message id: the helper gives a message only to the app that sent it.
     const own = (await ask(gpt, "shop", "mine")).structuredContent.message_id as string;
     expect((await gpt.tool("peerlink_get_answer", { message_id: `${a.structuredContent.message_id.split(".")[0]}.${own.split(".")[1]}` })).isError).toBe(true);
-    expect((await gpt.tool("peerlink_get_answer")).structuredContent.state).toBe("nothing_new");
+    // (Nothing unread: its own newest message, never the other app's.)
+    expect(JSON.stringify((await gpt.tool("peerlink_get_answer")).structuredContent)).not.toContain(a.structuredContent.message_id.split(".")[0]);
     await shop.unshare(gpt.id);
     await shop.op("mcp_close", { app: gpt.id });
     shop.onMessage = () => null;
@@ -422,7 +424,9 @@ describe("closed, busy, nobody there", () => {
     h.conn.close();
     await new Promise((d) => setTimeout(d, 200));
     const lost = await ask(app, "shop", "and now?");
-    expect(lost.structuredContent).toMatchObject({ state: "not_reachable", tell_user: '"shop" is not reachable at this moment. Nothing was sent. Try again in a minute.' });
+    expect(lost.structuredContent).toMatchObject({ state: "not_reachable", tell_user: '"shop" is not reachable now: the computer may sleep or be offline, or its window was closed. Nothing was sent.' });
+    // The list says the same word, from the same source (audit F-14).
+    expect(await list(app)).toContain("shop (not reachable)");
     expect(await dump(a)).toMatch(/envelopes: \[\]/);
     h = await a.open("e-shop", "shop");
     h.with.add(app.id);
@@ -479,7 +483,9 @@ describe("closed, busy, nobody there", () => {
     const out = [];
     for (const [s, t] of [["shop", "a"], ["two", "b"], ["shop", "c"], ["two", "d"], ["shop", "e"]] as const) out.push((await ask(app, s, t)).content[0].text);
     expect(out.slice(0, 3).every((t) => t.includes("ok"))).toBe(true);
-    expect(out.slice(3)).toEqual(["Too many messages for now, so nothing was sent. Wait some minutes.", "Too many messages for now, so nothing was sent. Wait some minutes."]);
+    // The text says when it works again: the next full hour, in UTC.
+    const next = `${String(new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000).getUTCHours()).padStart(2, "0")}:00`;
+    expect(out.slice(3)).toEqual([0, 1].map(() => `Too many messages in this hour. Nothing was sent. It works again at ${next} UTC.`));
     expect([h.msgs.size + second.msgs.size >= 3, (await rows(a, "chat_apps"))[0]!.hour_n]).toEqual([true, 3]);
     // Four small numbers in the app's row, and no content.
     expect(Object.keys((await rows(a, "chat_apps"))[0]!).sort()).toEqual(["addr", "app", "created", "day", "day_n", "first", "hour", "hour_n", "key_hash", "last", "new_until", "opener"]);
@@ -692,7 +698,7 @@ describe("attacks", () => {
     expect([...h.msgs.values()].map((m) => m.text)).toEqual(["hello"]);
     // The relay shows an old locked name again (a session that was unshared): it can show it, and a message for it reaches nobody.
     await sql(a, "INSERT INTO chat_shares (app, session, tag, label, at) VALUES (?, 'e-gone', ?, ?, ?)", app.id, tag("gone"), lockChatName(key, "gone"), Date.now());
-    expect(await list(app)).toContain("gone (closed)");
+    expect(await list(app)).toContain("gone (not reachable)");
     expect((await ask(app, "gone")).structuredContent).toMatchObject({ state: "not_reachable", tell_user: expect.stringContaining("Nothing was sent.") });
     for (const x of [h, other]) await x.close();
   });
@@ -792,6 +798,59 @@ describe("a person with no chat app", () => {
     const app = await signIn(a, addr);
     expect(app.id).toBe(a.made.get(addr));
     for (const h of [ha, hb]) await h.close();
+  });
+});
+
+describe("a closed session that the background service holds", () => {
+  it("chat_hold: the relay routes a strong app's message to the service's connection, in memory only", async () => {
+    const a = await Account.make();
+    let h = await a.open("e-shop", "shop");
+    const app = await connectApp(h);
+    await h.share(app.id);
+    const other = await signIn(a, await h.start(), CHATGPT);
+    await h.share(other.id);
+    await h.close();
+    const shares = (await rows(a, "chat_shares")).map((x) => [x.app, x.session, x.tag, x.label]);
+    // The service's own connection (the session's second address) holds "shop" for one app only.
+    const service = await a.open("w-shop", "shop");
+    service.with.add(app.id);
+    service.hold([{ session: "e-shop", apps: [app.id], word: "opens" }, { session: "bad id!", apps: [app.id], word: "opens" }, { session: "e-x", apps: [app.id], word: "admin" }]);
+    await new Promise((d) => setTimeout(d, 100));
+    expect(await list(app)).toContain("shop (closed, opens when you write)");
+    // The other app was not named: for it the session is closed, as before.
+    expect(await list(other)).toContain("shop (closed)");
+    expect((await ask(other, "shop", "hi")).structuredContent.state).toBe("closed");
+    // The message goes to the service, which answers like the session's helper.
+    service.onMessage = (t) => `done: ${t}`;
+    const r = await ask(app, "shop", "run the tests");
+    expect(r.structuredContent).toMatchObject({ state: "answered", session: "shop", answer: "done: run the tests" });
+    expect(service.msgs.size).toBe(1);
+    // "Is it done?" in a new chat conversation (no id): the newest answer, read before, from the service.
+    const again = await app.tool("peerlink_get_answer");
+    expect(again.structuredContent).toMatchObject({ state: "answered", session: "shop", answer: "done: run the tests" });
+    expect(again.structuredContent.tell_user).toContain("read before");
+    // A run that works, then answers that wait.
+    service.hold([{ session: "e-shop", apps: [app.id], word: "works" }]);
+    await new Promise((d) => setTimeout(d, 50));
+    expect(await list(app)).toContain("shop (works)");
+    // No file goes to a closed session.
+    const f = await app.tool("peerlink_send_file", { session: "shop", message: "save it" });
+    expect(f.structuredContent).toMatchObject({ state: "closed", tell_user: '"shop" is closed: a file can go to it while it is open. Nothing was sent.' });
+    // Nothing of it is stored: no envelope, no text, and the same chat rows as before the service came.
+    const after = await dump(a);
+    expect(after).toMatch(/envelopes: \[\]/);
+    for (const t of ["run the tests", "done:", "works", "opens"]) expect(after).not.toContain(t);
+    expect((await rows(a, "chat_shares")).map((x) => [x.app, x.session, x.tag, x.label])).toEqual(shares);
+    // The service's connection ends: the relay forgets the hold at once.
+    await service.close();
+    expect(await list(app)).toMatch(/shop \((closed|not reachable)\)/);
+    expect((await ask(app, "shop", "and now?")).structuredContent.state).toMatch(/^(closed|not_reachable)$/);
+    // The window opens again: its own connection comes first.
+    h = await a.open("e-shop", "shop");
+    h.with.add(app.id);
+    h.onMessage = () => "from the window";
+    expect((await ask(app, "shop", "who?")).structuredContent.answer).toBe("from the window");
+    await h.close();
   });
 });
 
