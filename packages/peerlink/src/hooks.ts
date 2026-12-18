@@ -79,7 +79,7 @@ function setupSteps(provider: Provider, url: string, secret: string | null, key:
  * only, made for this webhook's address and the hash of this one event (hook-send.ts).
  */
 export function actionsYaml(url: string, key: string): string {
-  return `permissions:            # in the job (add "contents: read" when it checks out code)
+  return `permissions:     # in the job; add "contents: read" to check out code
   id-token: write
 
 steps:
@@ -91,7 +91,7 @@ steps:
       PEERLINK_HOOK_URL: ${url}
       PEERLINK_HOOK_KEY: ${key}
       PEERLINK_HOOK_STATUS: \${{ job.status }}
-    # One fixed version of peerlink: a newer one never runs here by itself. To update it, change the number.
+    # One fixed version of peerlink. To update it, change the number.
     run: npx -y peerlink-cli@${VERSION} hook send --wait 60`;
 }
 
@@ -279,7 +279,7 @@ export async function createHook(
   if (same && same.enabled !== false && before?.lost) await conn.request("revoke_hook", { name });
   else if (same && same.enabled !== false)
     throw new UserError(
-      `You already have a webhook "${name}". Nothing changed. For a new URL, ask: rotate the webhook ${name} (the old URL works for 24 more hours). To start again, first ask: turn off the webhook ${name}. Or use another name.`,
+      `You have a webhook "${name}" already, so nothing was made. To see its URL and steps: peerlink webhook ${name}`,
     );
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, local);
@@ -334,7 +334,7 @@ export async function createHook(
         return { ...out, github: `Webhook created in ${repo} for ${(a.events ?? DEFAULT_GITHUB_EVENTS).join(", ")}.` };
       }
       // The URL exists: the user can still add it by hand (the steps and the secret follow).
-      out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: add it by hand with the steps in "setup".`;
+      out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: the user adds it by hand, with the steps of: peerlink webhook ${name}`;
     }
   }
   return { ...out, ...(secret ? { signing_secret: secret } : {}), ...(provider === "hmac-sha256" || provider === "github-actions" ? { key } : {}), setup: setupSteps(provider, url, secret, key) };
@@ -366,6 +366,17 @@ async function removeGithubWebhook(h: LocalHook): Promise<string | undefined> {
   } catch {
     return `Remove the webhook in ${h.github_repo} by hand (Settings > Webhooks).`;
   }
+}
+
+/**
+ * What an agent's tool call hears of a webhook: never its URL, its signing secret or the steps with them. Those show only to
+ * the person (webhook-command.ts): the same rule as the address of a chat app (mcp.ts personOnly).
+ */
+export function forTheAgent(h: Record<string, unknown>): Record<string, unknown> {
+  const { url, signing_secret: _secret, setup: _setup, ...rest } = h;
+  // (A URL that is not on this computer, or was lost: the sentence that says so stays.)
+  if (typeof url === "string" && !/^https?:/.test(url)) return { ...rest, url };
+  return { ...rest, ...(typeof h.name === "string" && typeof url === "string" ? { url_and_secret: `shown only to the user. To see them, the user types: peerlink webhook ${h.name}` } : {}) };
 }
 
 export async function listHooks(app: PeerApp): Promise<Array<Record<string, unknown>>> {
