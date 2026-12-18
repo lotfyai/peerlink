@@ -12,6 +12,7 @@ import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
 import { ResumedTransport, callsFromOtherWindow, reachable } from "./codex-resume.ts";
 import { codexOwnWindow, takeWake, wokenIn, wakeCodex } from "./codex-sleeper.ts";
+import { codexForms } from "./codex-form.ts";
 import { hooksTrusted } from "./codex-user.ts";
 import { WokenTransport } from "./antigravity-resume.ts";
 import { agyWake, awakeFile } from "./antigravity.ts";
@@ -164,6 +165,14 @@ async function serve(): Promise<void> {
     });
   }
   app.agentKind = agentKind;
+  // Codex draws a form for a list of rows (MCP elicitation): a question of the person's own line opens as one there.
+  void agentKind.then((kind) => {
+    if (kind !== "codex" || !app) return;
+    codexForms(app, {
+      canForm: () => Boolean(mcp.server.getClientCapabilities()?.elicitation?.form),
+      elicit: (params, signal) => mcp.server.elicitInput(params, { signal, timeout: 11 * 60_000 }),
+    });
+  });
   // Only a real Claude Code client has a version worth checking.
   app.clientVersion = () => {
     const v = mcp.server.getClientVersion();

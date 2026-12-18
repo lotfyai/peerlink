@@ -6,6 +6,7 @@ import { answer, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { randomBytes } from "node:crypto";
 import { withAnswers } from "./yesno.ts";
+import { rowLabel, rowWords } from "./access.ts";
 import { isPerson, loadContacts, loadState, updateState, type PickList } from "./store.ts";
 
 const OPEN_MS = 10 * 60_000;
@@ -31,14 +32,33 @@ export async function recipients(app: SessionApp): Promise<Option[]> {
 /**
  * Remember the rows of a list that a tool call of the agent made (10 minutes). The person did not see it from peerlink
  * (the agent shows it in its own words and order), so a typed number never takes one of its rows: it only closes the
- * list that the person saw before (one open question at a time). `_byAgent`: kept for the callers; every such list is
- * the agent's.
+ * list that the person saw before (one open question at a time). Every such list is the agent's.
+ * `byAgent` false: the person's own prompt asked for exactly this (wish.ts, "share with sara"). Such a list is marked
+ * `own`, with a question and words for each row: OpenCode's window (tui.js) offers it as a list for the arrow keys, and
+ * its row goes back as the person's own line ("peerlink share sara always allow"). A number still takes none of it.
  */
-export async function savePicks(session: string, rows: string[], _byAgent = true): Promise<void> {
+export async function savePicks(session: string, rows: string[], byAgent = true): Promise<void> {
+  const own = byAgent ? {} : ownRows(rows);
   await updateState((s) => {
     const fresh = Object.entries(s.picks ?? {}).filter(([, p]) => Date.now() - p.at < OPEN_MS);
-    s.picks = { ...Object.fromEntries(fresh), [session]: { at: Date.now(), id: listId(), then: rows, agent: true as const } };
+    s.picks = { ...Object.fromEntries(fresh), [session]: { at: Date.now(), id: listId(), then: rows, agent: true as const, ...own } };
   });
+}
+
+/** The question and the words of each row of a share list ("share sara always allow": "Always allow"). */
+export function ownRows(rows: string[]): { own: true; labels: string[]; question: string } {
+  const names = new Set<string>();
+  const labels = rows.map((t) => {
+    if (/^not (?:now|yet)$/i.test(t.trim())) return "Not now: share nothing.";
+    const m = /^share\s+(.+)$/i.exec(t.trim());
+    if (!m) return t;
+    const said = rowWords(m[1]!);
+    if (!said.row) return m[1]!;
+    names.add(said.names);
+    return rowLabel(said.row);
+  });
+  const who = [...names];
+  return { own: true, labels, question: who.length === 1 ? `How can ${who[0]} use this session?` : "Share this session with whom?" };
 }
 
 /** A short id for each list: a number is an answer only to the list that it was shown with. */
@@ -143,8 +163,8 @@ export async function askMissing(
   return null;
 }
 
-/** An answer that waits for one more line of the person: that line stays the last one. */
-export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\n *Type the number: peerlink 1|\n *To do it: peerlink [^\n]+$/;
+/** An answer that waits for one more line of the person: that line stays the last one. (Where a list opens, its hint: codex-form.ts.) */
+export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\n *Type the number: peerlink 1|\n *Choose a row with the arrow keys and Enter, or type\b|\n *To do it: peerlink [^\n]+$/;
 
 /** One line of a row's words, short enough for a hint. */
 const oneLine = (t: string): string => {

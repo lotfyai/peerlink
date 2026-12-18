@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -282,7 +283,13 @@ export class Peer {
   }
 }
 
-export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}, opts: { waitOnline?: boolean; cwd?: string; cli?: string } = {}): Promise<Peer> {
+export async function startPeer(
+  home: string,
+  session: string,
+  extraEnv: Record<string, string> = {},
+  /** `elicit`: the client draws forms (as Codex does): each elicitation/create comes here, and its result goes back. */
+  opts: { waitOnline?: boolean; cwd?: string; cli?: string; elicit?: (params: Record<string, unknown>) => Promise<Record<string, unknown>> } = {},
+): Promise<Peer> {
   // As Claude Code does: each conversation has its id, and the same one again means that it was opened again.
   const conv = extraEnv.CLAUDE_CODE_SESSION_ID ?? randomUUID();
   const transport = new StdioClientTransport({
@@ -293,7 +300,8 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
     stderr: "pipe",
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
   });
-  const client = new Client({ name: "fake-claude-code", version: "1.0.0" }, { capabilities: {} });
+  const client = new Client({ name: "fake-claude-code", version: "1.0.0" }, { capabilities: opts.elicit ? { elicitation: {} } : {} });
+  if (opts.elicit) client.setRequestHandler(ElicitRequestSchema, (r) => opts.elicit!(r.params as Record<string, unknown>) as never);
   const peer = new Peer(client, transport, session, home);
   peer.conv = conv;
   transport.stderr?.on("data", (d: Buffer) => {

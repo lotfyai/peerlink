@@ -125,6 +125,11 @@ export interface PickList {
    * sends `prompt` to the agent as the person's own prompt (a coding task, "add stripe").
    */
   first?: { label: string; prompt?: string };
+  /**
+   * The agent's list of a share that the person's own prompt asked for (pick.ts savePicks): OpenCode's window offers its
+   * rows for the arrow keys, and a row goes back as the person's own line. A number still takes none of it.
+   */
+  own?: true;
 }
 
 /** A file someone sent to one of this person's sessions. */
