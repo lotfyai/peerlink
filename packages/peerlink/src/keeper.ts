@@ -6,15 +6,17 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { KEEPER_LOOP_S, KEEPER_WAITS_S, KEEPER_YOUNG_S, START_AGAIN } from "./keeper-sh.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
-const cli = process.env.PEERLINK_KEEPER_HELPER ?? fileURLToPath(new URL("./cli.js", import.meta.url));
+// (PEERLINK_KEEPER_HELPER, PEERLINK_KEEPER_YOUNG and PEERLINK_KEEPER_TICK: switches of the tests, only in their build.)
+const cli = (TEST_BUILD ? process.env.PEERLINK_KEEPER_HELPER : undefined) ?? fileURLToPath(new URL("./cli.js", import.meta.url));
 const run = path.join(process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink"), "run");
 const k = path.join(run, `k-${process.pid}`);
 mkdirSync(`${k}.q`, { recursive: true, mode: 0o700 });
 
 let child: ChildProcess | null = null;
 let n = 0;
-const YOUNG_MS = 1000 * Number(process.env.PEERLINK_KEEPER_YOUNG ?? KEEPER_YOUNG_S);
+const YOUNG_MS = 1000 * Number((TEST_BUILD ? process.env.PEERLINK_KEEPER_YOUNG : undefined) ?? KEEPER_YOUNG_S);
 let over = false;
 let closed = false;
 /** Numbered lines that no helper could take yet (none lives at this moment). Their copies are in the files. */
@@ -89,7 +91,7 @@ process.stdin.on("end", () => {
 process.stdin.resume();
 
 // A helper that hangs: it touches its file every 20 seconds.
-const TICK_MS = 1000 * (Number(process.env.PEERLINK_KEEPER_TICK) || 45);
+const TICK_MS = 1000 * ((TEST_BUILD && Number(process.env.PEERLINK_KEEPER_TICK)) || 45);
 let stale = 0;
 let seen = Date.now();
 setInterval(() => {

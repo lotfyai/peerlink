@@ -256,12 +256,17 @@ describe.each(process.platform === "win32" ? (["node"] as const) : (["sh", "node
 
 describe.skipIf(process.platform === "win32")("the script itself", () => {
   it("is plain POSIX sh, and the built file is the text in the source", async () => {
-    const { KEEPER_SH } = await import("../src/keeper-sh.ts");
-    expect(await fs.readFile(KEEPER, "utf8")).toBe(KEEPER_SH);
+    const { KEEPER_SH, keeperSh } = await import("../src/keeper-sh.ts");
+    // (The tests' build: its two times can be set by the tests. A published build has fixed times and no switch.)
+    expect(await fs.readFile(KEEPER, "utf8")).toBe(keeperSh(true));
+    expect(KEEPER_SH).toBe(keeperSh(false));
+    expect(KEEPER_SH).not.toMatch(/PEERLINK_KEEPER_(?:TICK|YOUNG)/);
+    expect(KEEPER_SH).toMatch(/^tick=45$/m);
+    expect(KEEPER_SH).toMatch(/^young=5$/m);
     for (const sh of ["/bin/sh", "/bin/dash", "/bin/bash"].filter((x) => existsSync(x))) {
       const c = spawn(sh, ["-n", KEEPER], { stdio: "ignore" });
       expect(await new Promise((r) => c.on("exit", r)), sh).toBe(0);
     }
-    expect(KEEPER_SH).not.toMatch(/\[\[|local |function |<<<|\$\{[a-z]+:[0-9]|==/);
+    for (const text of [KEEPER_SH, keeperSh(true)]) expect(text).not.toMatch(/\[\[|local |function |<<<|\$\{[a-z]+:[0-9]|==/);
   });
 });

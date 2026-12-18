@@ -2,6 +2,7 @@
 // (/reload-plugins, /mcp reconnect, an update). Only the first one is a goodbye, because people who write to this session then
 // hear that it is closed. The agent kills the keeper some seconds after it closed the pipe (the MCP client library: 2 s, TERM,
 // 2 s, KILL), but not this helper: it has the time to find out.
+import { TEST_BUILD } from "./test-build.ts";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { askHelper, type Registry } from "./bridge.ts";
@@ -10,7 +11,7 @@ import { note } from "./keep.ts";
 import { agentPpid, kept, windowPid } from "./parent.ts";
 
 // (In tests the agent is the test runner, which never ends: no wait, if a test does not ask for one.)
-const WAIT_MS = process.env.VITEST ? Number(process.env.PEERLINK_KEPT_WAIT_MS ?? 1) : 30_000;
+const WAIT_MS = TEST_BUILD ? Number(process.env.PEERLINK_KEPT_WAIT_MS ?? 1) : 30_000;
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);

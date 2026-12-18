@@ -29,7 +29,13 @@ export const KEEPER_YOUNG_S = 5;
 /** The helper ends with this to be started again at once. */
 export const START_AGAIN = 75;
 
-export const KEEPER_SH = `#!/bin/sh
+/**
+ * The keeper's text. `test`: the build that the tests make (PEERLINK_TEST_BUILD=1, tsup.config.ts): only there the tests can
+ * set the two times with PEERLINK_KEEPER_TICK and PEERLINK_KEEPER_YOUNG. Every other build, so every published one, has
+ * fixed times (src/test-build.ts: no test switch works outside the tests' own build).
+ */
+export function keeperSh(test: boolean): string {
+  return `#!/bin/sh
 # peerlink's keeper (packages/peerlink/src/keeper-sh.ts). Usage: sh keeper.sh <node> <cli.js> [more words for "serve"]
 node=$1
 cli=$2
@@ -40,9 +46,9 @@ k=$h/run/k-$$
 mkdir -p "$k.q" 2>/dev/null
 tab=$(printf '\\t')
 # The helper touches its file every 20 s. Two looks in a row with no touch: it hangs.
-tick=\${PEERLINK_KEEPER_TICK:-45}
+tick=${test ? "${PEERLINK_KEEPER_TICK:-45}" : "45"}
 # A helper that lived shorter than this did not start well (seconds).
-young=\${PEERLINK_KEEPER_YOUNG:-${KEEPER_YOUNG_S}}
+young=${test ? `\${PEERLINK_KEEPER_YOUNG:-${KEEPER_YOUNG_S}}` : KEEPER_YOUNG_S}
 export PEERLINK_WINDOW_PID=$$ PEERLINK_AGENT_PID=$PPID PEERLINK_KEEP_FILE="$k.json" PEERLINK_KEEPER=sh
 # (Bytes, not characters: a line is cut at its tab also in a locale that this text does not fit.)
 LC_ALL=C
@@ -116,3 +122,7 @@ feed | supervise "$@" | relay &
 wait $!
 exit 0
 `;
+}
+
+/** The text of a published build. */
+export const KEEPER_SH = keeperSh(false);

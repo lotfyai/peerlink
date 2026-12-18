@@ -1,5 +1,6 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
 import { agentPpid, windowPid } from "./parent.ts";
+import { TEST_BUILD } from "./test-build.ts";
 import { PREFIXED_COMMAND, PRIVATE_LINE, ROOT, clearLines, lastTurnStopped, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
@@ -92,7 +93,7 @@ const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "User
 /** A hook waits this long for a new helper (plugin/hooks/lib.mjs, KEPT_WAIT_MS), less the time of a start. */
 const HOOK_WAIT_MS = 2500;
 /** Codex with a background process: how often a helper looks if a window is still there. */
-const WINDOW_LOOK_MS = process.env.VITEST ? 500 : 8000;
+const WINDOW_LOOK_MS = TEST_BUILD ? 500 : 8000;
 const STARTED_AFTER_MS = process.env.VITEST ? 100 : 8000;
 
 type Status = "idle" | "busy" | "waiting_permission";

@@ -658,6 +658,9 @@ describe("S9: the test switch for open access", () => {
     await promisify(execFile)(path.join(pkg, "node_modules/.bin", process.platform === "win32" ? "tsup.cmd" : "tsup"), ["--out-dir", out, "--no-clean"], { cwd: pkg, env, shell: process.platform === "win32", timeout: 120_000 });
     const cli = path.join(out, "cli.js");
     expect(existsSync(cli)).toBe(true);
+    // The keeper of that build has fixed times (no switch of the tests), and the tests' own dist/ is not changed by it.
+    expect(await fs.readFile(path.join(out, "keeper.sh"), "utf8")).not.toMatch(/PEERLINK_KEEPER_/);
+    expect(await fs.readFile(path.join(path.dirname(CLI), "keeper.sh"), "utf8")).toMatch(/PEERLINK_KEEPER_TICK/);
     const ha = await newHome("rv-rel-a");
     const hb = await newHome("rv-rel-b");
     homes.push(ha, hb);
