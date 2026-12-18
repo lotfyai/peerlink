@@ -51,6 +51,7 @@ const GROUPS = (session: string | null): Group[] => [
       ["rename api", session ? `a new name for this session, now ${session}` : "a new name for a session"],
       ["username", "your name, chosen one time"],
       ["email", "check a mail address for your username"],
+      ["org", "your colleagues, by a work mail address"],
       ["doctor", "find and fix a problem"],
     ],
   },

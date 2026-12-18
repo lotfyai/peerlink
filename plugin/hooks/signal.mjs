@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, bareCode, codeWaits, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -114,8 +114,12 @@ async function main() {
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const form = typedCommand(input.prompt);
       const said = form.text;
-      const typedPeerlink = AFTER_PEERLINK.test(said);
-      const fastArgs = typedPeerlink ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
+      // A line of only 8 digits, typed while this conversation waits for the code of a mail (the person typed "peerlink org
+      // <address>" here): it is that code, and the model reads neither the line nor the answer. With no open code, a line of
+      // digits goes to the model as before.
+      const bare = helper !== null && bareCode(input.prompt) && codeWaits(input.session_id) && userTyped(input.prompt);
+      const typedPeerlink = AFTER_PEERLINK.test(said) || bare;
+      const fastArgs = typedPeerlink && !bare ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
       // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
       // text's) never goes on to the model: the model would have to copy all of it.
       // A short prompt can be the yes to a question that a "!" command of the person printed.
@@ -124,7 +128,7 @@ async function main() {
       const pastedMessage = /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
       // Codex: only the peerlink form (the one the user learns) and a plain yes or no (the helper takes it
       // only for its own open question), and never without a screen (codex exec).
-      const codexOk = !isCodexHook() || (/^(?:[/$]?peerlink(?=\s|-to-)|(?:yes|no)$)/i.test(said) && !codexWithoutScreen(helper));
+      const codexOk = !isCodexHook() || ((bare || /^(?:[/$]?peerlink(?=\s|-to-)|(?:yes|no)$)/i.test(said)) && !codexWithoutScreen(helper));
       if (codexOk && helper && form.say && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         block(form.say, true);
         return;
@@ -133,7 +137,7 @@ async function main() {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {
-          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt) };
+          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt), ...(bare ? { bare_code: true } : {}) };
         } catch {
           /* the run folder cannot be written: answered below */
         }

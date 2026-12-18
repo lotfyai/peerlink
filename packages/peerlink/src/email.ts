@@ -6,6 +6,7 @@ import { emailOf, emailTypo, emailWork, mailCodeOf, maskEmail, type EmailAddress
 import type { Identity } from "./identity.ts";
 import { MAX_POW_BITS, RelayCallError, RelayHttp, solvePow } from "./relay-client.ts";
 import { updateState } from "./store.ts";
+import { NOT_TYPED, mine as orgMine, orgCodeError, orgCodeProblem, orgJoined } from "./org.ts";
 
 export interface EmailNow {
   email: boolean;
@@ -139,6 +140,10 @@ async function send(id: Identity, a: EmailAddress, bits: number, old?: string): 
   const ts = Date.now();
   const nonce = solvePow(emailWork(id.code, a.exact, ts), bits);
   const r = (await new RelayHttp(id.relay!, id).op("email_start", { address: a.exact, ts, nonce, ...(old ? { old } : {}) })) as { from?: unknown };
+  // One open code at a time: an org code that waited is replaced by this one.
+  await updateState((s) => {
+    if (s.org?.open) delete s.org;
+  });
   const from = emailOf(r.from)?.exact;
   return {
     ok: true,
@@ -147,13 +152,19 @@ async function send(id: Identity, a: EmailAddress, bits: number, old?: string): 
   };
 }
 
-/** The 8 digits from the mail ("4821 7730"). */
-export async function emailCode(id: Identity, typed: string): Promise<EmailAnswer> {
+/**
+ * The 8 digits from the mail ("4821 7730"). One code is open at a time: the server knows what the newest mail was for, and
+ * its answer says it (the mail of a username, or an org: org.ts has those texts). `bare`: the line was only the digits.
+ */
+export async function emailCode(id: Identity, typed: string, ctx: { bare?: boolean; question?: boolean } = {}): Promise<EmailAnswer> {
   const code = mailCodeOf(typed);
   if (!code) return { ...no("A code has 8 digits. Type: peerlink <the 8 digits>"), again: true };
+  const orgWaits = Boolean((await orgMine())?.open);
   try {
-    await new RelayHttp(id.relay!, id).op("email_code", { code });
+    const r = (await new RelayHttp(id.relay!, id).op("email_code", { code })) as { org?: unknown } | null;
+    if (r?.org !== undefined) return await orgJoined(r.org);
   } catch (e) {
+    if (orgCodeError(e) || (orgWaits && e instanceof RelayCallError && /^(?:code_wrong|code_old|code_dead|no_code)$/.test(e.code))) return orgCodeProblem(e, ctx);
     const r = problem(e);
     if (e instanceof RelayCallError && /^(?:code_old|code_dead|no_code|email_taken)$/.test(e.code)) await remember((x) => void delete x.open);
     return r;
@@ -192,10 +203,12 @@ export async function emailOff(id: Identity, typed: string | null, later = false
  * The words after "peerlink email", or 8 digits alone. `typed`: the person typed the line (not the agent): an address
  * or a code from the agent would be in its context already, so it is refused with the line to type.
  */
-export async function emailCommand(id: Identity, words: string, username: string | null | undefined, typed: boolean): Promise<EmailAnswer> {
+export async function emailCommand(id: Identity, words: string, username: string | null | undefined, typed: boolean, ctx: { bare?: boolean } = {}): Promise<EmailAnswer> {
   const w = words.trim();
   if (!w) return emailReport(id, username);
+  const digits = /^[\d\s٠-٩۰-۹-]+$/.test(w);
   // Never a question with yes or no instead: the agent would have to say the address.
+  if (!typed && digits && (await orgMine())?.open) return no(NOT_TYPED);
   if (!typed) return no(`For your privacy, the agent does not handle your address or its code, and nothing was changed. Type the line yourself: peerlink email ${/^off\b/i.test(w) ? "off" : "<your address>"}`);
   if (/^later$/i.test(w)) return no(USE);
   const off = /^off(?:\s*:)?(?:\s+(.*))?$/is.exec(w);
@@ -203,7 +216,7 @@ export async function emailCommand(id: Identity, words: string, username: string
     const rest = off[1]?.trim() ?? "";
     return emailOff(id, rest && !/^later$/i.test(rest) ? rest : null, /^later$/i.test(rest));
   }
-  if (/^[\d\s٠-٩۰-۹-]+$/.test(w)) return emailCode(id, w);
+  if (digits) return emailCode(id, w, ctx);
   const parts = w.split(/\s+/);
   const sure = parts.length > 1 && /^yes$/i.test(parts.at(-1)!);
   if (sure) parts.pop();

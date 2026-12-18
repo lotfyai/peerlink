@@ -67,10 +67,31 @@ case $rest in
     esac
     ;;
 esac
+# A prompt of only 8 digits, while this conversation waits for the code of a mail (the person typed "peerlink org <address>"
+# here, and the helper wrote run/code-<conversation>): the runner takes it as that code. One test of a file, and only for a
+# prompt of only digits; with no such file the line goes to the model as before.
+bare=
+case $rest in
+  '"'[0-9]*)
+    code=${rest#\"}
+    code=${code%%\"*}
+    case $code in
+      *[!0-9\ -]*) ;;
+      *)
+        digits=$(printf '%s' "$code" | tr -cd '0-9')
+        if [ "${#digits}" -eq 8 ]; then
+          id=${input#*'"session_id":'}
+          id=${id# }
+          id=${id#'"'}
+          id=${id%%'"'*}
+          case $id in '' | *[!A-Za-z0-9_-]*) ;; *) [ -f "$home/run/code-$id" ] && bare=1 ;; esac
+        fi ;;
+    esac ;;
+esac
 # The prompt starts with the word peerlink.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
 # A message, reply or task may carry line breaks (a paste); every other command is one line.
-case $rest in
+[ -n "$bare" ] || case $rest in
   $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '* | $p[0-9]:* | $p[0-9][0-9]:*) ;;
   *'\n'* | *'\r'*) exit 0 ;;
   $p* | ${p% }'"'*) ;;

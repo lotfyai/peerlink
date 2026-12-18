@@ -24,6 +24,7 @@ const COMMANDS = [
   ["rename ", "name this session"],
   ["username ", "show your username, or choose it (one time)"],
   ["email ", "check a mail address for your username"],
+  ["org ", "your org: see your colleagues, join with a work mail address"],
   ["mcp ", "let Claude, ChatGPT or another chat app ask this session"],
   ["webhook ", "let a service wake this session (GitHub, Stripe, a script)"],
   ["block ", "stop all messages from a contact"],
@@ -238,7 +239,7 @@ export function complete(before, names, { terminal = false } = {}) {
  * A mail address, or the 8 digits from a mail ("email sara@...", "4821 7730"): the model must never read this line. (The
  * same rule as PRIVATE_LINE in plugin/hooks/lib.mjs; this module has no imports.)
  */
-export const secret = (words) => /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu.test(String(words ?? "").trim());
+export const secret = (words) => /^(?:email\s+\S|org\s+(?!(?:all|leave|prove)(?:\s|$))(?:\S+$|\S*@)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu.test(String(words ?? "").trim());
 
 /**
  * Is this line (after the word peerlink) one that peerlink answers by itself? Not "read" and "task": the agent has a
@@ -252,7 +253,7 @@ export function answers(words) {
   // ("message <text>" with no name goes to the one this conversation wrote to last; "reply <text>" answers the newest message.)
   if (/^(?:message|tell|reply)\s+\S/i.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|tasks|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|tasks|rename|username|email|org|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

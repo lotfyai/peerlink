@@ -37,6 +37,7 @@ import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
+import { waitsForCode } from "./org.ts";
 import { codexState } from "./codex-state.ts";
 import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
@@ -872,6 +873,11 @@ export class SessionApp extends PeerApp {
     // (Claude Code's bar reads it itself, like an access request.)
     if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, line].slice(-10);
     else this.userNotice(line);
+  }
+
+  protected override onColleagueNotice(line: string): void {
+    // (As every notice for the person: the bar in Claude Code, the place for notices in the other agents. Never the model.)
+    this.userNotice(line);
   }
 
   protected override onSharedWithMe(c: Contact, session: string): void {
@@ -1860,6 +1866,10 @@ export class SessionApp extends PeerApp {
 
   /** The agent, once the MCP handshake told it. */
   private agentNow: AgentKind | null = null;
+  /** For what depends on how an agent treats a typed line (org-command.ts). */
+  get agentOfNow(): AgentKind | null {
+    return this.agentNow;
+  }
 
   protected override agentLabel(): string | null {
     const a = this.agentNow;
@@ -2187,7 +2197,7 @@ export class SessionApp extends PeerApp {
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
     // (The list of waiting messages is read anew each time, and a yes or no is for the message that waits now.)
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|inbox|username|unshare)$/i.test(a) && !PRIVATE_LINE.test(a) && !(this.asks.size > 0 && /^(?:yes|no|\d{1,2})\b/i.test(a));
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|inbox|username|unshare|org(?: all| prove)?)$/i.test(a) && !PRIVATE_LINE.test(a) && !(this.asks.size > 0 && /^(?:yes|no|\d{1,2})\b/i.test(a));
     if (again) return { handled: true, say: `${clearLines(this.lastHookRun!.say)}\n\n  This is the answer from a moment ago. To do it again, wait 30 seconds.` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows). (In a turn that runs,
     // the turn's own state comes back after the command: it goes on, and its guard with it.)
@@ -2558,7 +2568,13 @@ export class SessionApp extends PeerApp {
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
         if (typeof s.screen === "string") this.noteScreen(s.screen);
-        return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true }).then((r) => this.withState(r));
+        // A line of only 8 digits is the code of a mail only while THIS conversation waits for one (org.ts), and never where
+        // a typed line stays in the conversation. Else it goes to the model as every prompt.
+        if (s.bare_code === true && (this.agentNow === "opencode" || this.agentNow === "antigravity" || !waitsForCode(s.session_id))) return { handled: false };
+        this.hookLine = { session: typeof s.session_id === "string" ? s.session_id : null, bare: s.bare_code === true };
+        return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true || s.bare_code === true })
+          .then((r) => this.withState(r))
+          .finally(() => (this.hookLine = null));
       case "ShellCommand":
         if (this.away) return { ok: false, say: ASLEEP };
         return this.runFromShell(hookArgs(s));

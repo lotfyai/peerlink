@@ -21,6 +21,8 @@ export interface Contact {
   key_changed_at?: number;
   /** The keys changed (signed rotation or relay mismatch): every send is blocked until the user confirms the new safety number. */
   key_confirm?: { since: number; kind: "rotated" | "relay_mismatch" };
+  /** A colleague: this code is in my own org list (org.ts), with the org's mail domain. Set by the code in that list only, never by a name or by what a sender says. */
+  org?: string;
 }
 
 interface ContactsFile {
@@ -204,6 +206,8 @@ export interface StateFile {
   picks?: Record<string, PickList>;
   /** The verified email (email.ts), in its masked form only ("s···@gmail.com"). `open`: the one that waits for its code. */
   email?: { hint?: string; open?: string };
+  /** My org (org.ts): its mail domain and the masked form of the address that I checked. `open`: a code waits until then, and I am an individual until it is used. */
+  org?: { domain: string; hint: string; since: number; open?: number };
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number; /** The row that its owner chose for me there; none: the owner is asked first. */ access?: "always" | "me" }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */

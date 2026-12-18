@@ -65,8 +65,12 @@ function main(input) {
   // Sessions of peerlink 0.2.x have their own fast path; a shell that Codex started for the model: nobody typed this.
   if (process.env.PEERLINK_LAUNCHER || process.env.CODEX_TOOL_CALL_ID) return;
   if (codex && awake(input)) return;
+  // A prompt of only 8 digits, while this conversation waits for the code of a mail (run/code-<conversation>): the runner
+  // takes it as that code. With no such file the line goes to the model as before.
+  const { prompt, session_id: id } = JSON.parse(input);
+  const bare = typeof prompt === "string" && /^\s*\d(?:[\s-]*\d){7}\s*$/.test(prompt) && typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id) && existsSync(path.join(home, "run", `code-${id}`));
   // ("$peerlink-message" is a row of Codex's "$" list.)
-  if (!/^\s*(?:peerlink(?:\s|$)|[/$]peerlink(?:[\s:-]|$))/i.test(String(JSON.parse(input).prompt ?? ""))) return;
+  if (!bare && !/^\s*(?:peerlink(?:\s|$)|[/$]peerlink(?:[\s:-]|$))/i.test(String(prompt ?? ""))) return;
   try {
     if (loadedHere()) return;
   } catch {
