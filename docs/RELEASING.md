@@ -4,8 +4,8 @@ The npm package is `peerlink-cli`; its command is `peerlink`. Releases are publi
 
 ## Steps
 
-1. Change the version in every place that carries it: `packages/peerlink/package.json`, `packages/protocol/package.json`, `VERSION` in `packages/peerlink/src/setup.ts` and in `src/server.ts`, `plugin/.mcp.json` (`npx -y peerlink-cli@<version> serve`), `plugin/.claude-plugin/plugin.json`, the plugin's `ref` (`v<version>`) in `.claude-plugin/marketplace.json`, and the version in `docs/CODING-AGENTS.md`. Add the version to `CHANGELOG.md`. Also `VERSION` in `packages/relay/src/index.ts` (the relay's `/` page shows it, with the build's commit) and in `packages/chat/src/mcp.ts`, and both `package.json` files. (`git grep -n "<old version>"` finds them.)
-2. Commit on `main`, then tag that commit `v<version>` and push the tag. A test version has a dash (`0.3.0-rc.1`): the workflow publishes it under the npm tag `next` (`npx -y peerlink-cli@next setup`), so `latest` stays on the last release, and its GitHub release is marked "Pre-release". A plain version (`0.3.0`) goes to `latest`. Release tags are protected (no update, no deletion).
+1. Change the version in every place that carries it: `packages/peerlink/package.json`, `VERSION` in `packages/peerlink/src/setup.ts` and in `src/server.ts`, `plugin/.mcp.json` (`npx -y peerlink-cli@<version> serve`), `plugin/.claude-plugin/plugin.json`, the plugin's `ref` (`v<version>`) in `.claude-plugin/marketplace.json`, and the version in `docs/CODING-AGENTS.md`. Add the version to `CHANGELOG.md`. When the relay changed, also `VERSION` in `packages/relay/src/index.ts` (the relay's `/` page shows it) and `packages/relay/package.json`. (`git grep -n "<old version>"` finds them.)
+2. Commit on `main`, then tag that commit `v<version>` and push the tag. A test version has a dash (`0.3.0-rc.1`): the workflow publishes it under the npm tag `next` (`npx -y peerlink-cli@next setup`), so `latest` stays on the last release. Release tags are protected (no update, no deletion).
 3. The `release` workflow (`.github/workflows/release.yml`) runs every test, packs with pnpm, and stages the package on npm through trusted publishing with provenance (`npm stage publish`). Nothing is public yet.
 4. The owner approves the staged version on npmjs.com (Staged Packages) with two-factor authentication. Then the GitHub release shows the SHA-256 of the tarball.
 
@@ -15,9 +15,7 @@ The relay is not part of a release. `.github/workflows/deploy-relay.yml` deploys
 
 ## Deploy the relay
 
-THE ORDER (0.3.0 on, the audit's order): first the npm client (approved, `latest` or `next`), then the relay, then the chat
-Worker, then the site. The relay deploy is ONE WAY (see "The 0.3.0 deploy" below). A helper before 0.3.0 is refused by the new
-relay with "update peerlink"; a 0.3.0 helper works with the old relay for messages until the relay is deployed.
+Deploy the relay first, then publish the npm version. An older helper works with a newer relay. A newer helper on an older relay works too, but some things are missing there (for example webhook events when a project is open in two windows).
 
 Before:
 
@@ -25,7 +23,7 @@ Before:
 2. In `packages/relay`, run `npx wrangler deployments list`. Write down the id of the present version: you need it to go back.
 3. Run `npx wrangler secret list`. It must show `IP_HASH_KEY`. Without it, every sign-up answers 503. It should show `OPERATOR_CODE` too: without it nobody gets the alerts (docs/CAPACITY.md).
 4. If `LIMITS` was set in the Cloudflare dashboard, write the same value in `packages/relay/wrangler.jsonc`. A deploy writes the values of that file over the dashboard's values.
-5. The relay stores nothing and has no bucket any more (0.3.0). After the deploy and one day, the old bucket `peerlink-files` can be deleted (`npx wrangler r2 bucket delete peerlink-files`, the owner's yes first). Mail: the secret `EMAIL_KEY` ("Turn on mail" below).
+5. Run `npx wrangler r2 bucket list`. It must show `peerlink-files`.
 
 Deploy:
 
@@ -39,7 +37,6 @@ Check:
 10. An open session shows "connected" again in `peerlink status`. A deploy can close connections; the helpers connect again by themselves.
 11. Send one message each way between a session with the last release and one with the new version.
 12. Send one signed webhook event (`peerlink webhook <name>` prints a test command).
-13. `pnpm --filter @peerlink/relay check-storage` reads all storage of the deployed relay through Cloudflare's API and must end with exit 0 (no content). For the chat Worker (`--worker peerlink-chat`) it only counts the records of its KV namespace OAUTH_KV (the sign-ins of chat apps: registrations, grants and hashes of tokens, 90 days) and names them as finds, which is expected there: it does not read KV values. The day test reads them (relay test day-storage: no word of a question, an answer or a file in them).
 
 ### Turn on mail (the verified email, and orgs)
 
