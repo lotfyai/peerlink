@@ -404,6 +404,32 @@ describe("the limits stay at the server, before anything is passed on", () => {
     conn.close();
   });
 
+  it("S8: a webhook turned off while its session is closed: nothing waits in envelopes; the session hears it at its next login, one time", async () => {
+    const { c, conn } = await owner("ci");
+    const path = await createHook(conn);
+    const left = 60_000 - (Date.now() % 60_000);
+    if (left < 15_000) await sleep(left + 100);
+    await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookPerMinute: 3 }));
+    type Rate = { hookRate: Map<string, { real: number; refused: boolean; overSince: number | null }> };
+    for (let i = 0; i < 3; i++) expect((await through(conn, path, "{}", FROM_GITHUB, { r: "taken" }, GITHUB)).status).toBe(200);
+    conn.close();
+    await sleep(100);
+    // (The session is closed now; the service goes on sending, as GitHub does.)
+    expect((await post(path, "{}", FROM_GITHUB, GITHUB)).status).not.toBe(200);
+    await inside(c.code, (i) => void Object.assign((i as unknown as Rate).hookRate.get("gh")!, { real: 3, overSince: Date.now() - 11 * 60_000 }));
+    expect((await post(path, "{}", FROM_GITHUB, GITHUB)).status).toBe(410);
+    expect(await inside(c.code, (_i, sql) => [sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n, sql.exec<{ enabled: number }>("SELECT enabled FROM hooks").one().enabled])).toEqual([0, -1]);
+    const again = await connect(c, "ci");
+    const notice = await again.next((f) => f.t === "env" && (f.env as { kind: string }).kind === "system", 5000);
+    expect((JSON.parse(fromUtf8(openSealBox(fromB64((notice.env as { ciphertext: string }).ciphertext), c.boxPk, c.boxSk))) as SystemPlain).event).toBe("hook_disabled");
+    expect(await inside(c.code, (_i, sql) => [sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n, sql.exec<{ enabled: number }>("SELECT enabled FROM hooks").one().enabled])).toEqual([0, 0]);
+    again.close();
+    const third = await connect(c, "ci");
+    await sleep(300);
+    expect(third.frames.filter((f) => f.t === "env")).toEqual([]);
+    third.close();
+  });
+
   it("false events never turn a webhook off; real events at the limit for 10 minutes do, and the owner hears it", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn);

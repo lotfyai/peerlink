@@ -460,7 +460,7 @@ export class OrgDesk {
   }
 
   /**
-   * The alert goes to the operator's own mailbox (the honest list says that it names the domain). The Worker's log never
+   * The alert goes to an open helper of the operator, and nothing keeps it (it names the domain). The Worker's log never
    * gets a domain: when no operator got the alert, the log names the keyed id of the org only.
    */
   private async tellOperator(event: string, text: string, data: Record<string, string | number>, id: string): Promise<void> {

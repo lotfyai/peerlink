@@ -381,7 +381,7 @@ What it costs now to stop the joins of one company for a day: about 4 accounts o
 
 **Other parties:** Cloudflare's mail service sends the mail, so it sees the address, and it keeps its own records of sent mails for up to 30 days. peerlink cannot delete them.
 
-**The operator:** with the secret key of the server, the operator can test if a domain or an address that the operator guesses is in the table. A stolen database without the key shows no domain and no address. An alert about a paused org names its domain. That alert goes to the operator's own mailbox; the Worker's log never holds a domain, an address or a code: when no operator gets the alert, the log names the keyed id of the org only.
+**The operator:** with the secret key of the server, the operator can test if a domain or an address that the operator guesses is in the table. A stolen database without the key shows no domain and no address. An alert about a paused org names its domain. That alert goes to an open helper of the operator and is kept nowhere; the Worker's log never holds a domain, an address or a code: when no helper of the operator is open, the log names the keyed id of the org only.
 
 **Removal:** `/peer org leave` and `peerlink uninstall` (in a terminal) delete the rows at once. A lost computer or `uninstall --local` leaves the account in the list until another account of the same address removes it (`/peer org leave <that username>`). Cloudflare can set an object's database back by up to 30 days; after that the rows are gone for the operator too.
 

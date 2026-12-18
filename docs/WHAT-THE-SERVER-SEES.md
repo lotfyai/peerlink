@@ -79,9 +79,15 @@ your session: the relay counts that waiting time as object time of the month.
 | Counts for the limits of one person, with their end time | `counters` | at most one day |
 | A hash of each signed request of the last minutes, against a replay | `seen_sigs` | about 10 minutes |
 | Counts for one network address: a hash of the address that is keyed with the day | `ip_codes` | until the next day |
-| Sums of requests and rows for the whole server, for the monthly limit | `usage` | 14 days |
+| Sums of requests and rows for the whole server, for the monthly limit | `usage` | 62 days |
+| Usage alerts for the operator that came while no helper of the operator was online: numbers and short words only (which limit, which percent, which day), never a text, at most 20. (Any other alert, for example a paused org, is not kept: an open helper of the operator hears it, or nobody.) | `meta` (key `alerts`, in the operator's own object) | until the operator's next login |
 | Where a webhook address, the address of a chat app, a link for a file of a chat, or an invite belongs: its hash and a code | `hooks`, `mcp`, `invites` (directory) | as long as the thing itself |
-| A webhook: its name, a hash of its address, the session id, the kind of the service, on or off, two times | `hooks` (in your own object) | until `peerlink webhook stop <name>`, or uninstall |
+| A webhook: its name, a hash of its address, the session id, the kind of the service, on or off (off and not told yet: its session hears it at its next login; no notice waits anywhere), two times | `hooks` (in your own object) | until `peerlink webhook stop <name>`, or uninstall |
+
+No notice of the server waits anywhere: from 0.3.0 on, nothing writes to the table `envelopes`. A notice of the server
+(a webhook was turned off, a usage alert, "that session closed") goes to a helper that is open in that moment, or it is
+not kept; the two exceptions are the two rows above, as state with no text. Rows that a server before 0.3.0 left in
+`envelopes` go to the first session that logs in, or end after 7 days.
 
 ## Logs
 

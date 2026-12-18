@@ -220,8 +220,7 @@ describe("H4: a link in the wrong hands", () => {
     expect((await bc.req("cancel_invite", { hash: toHex(sha256(utf8(two))) })).data).toEqual({ cancelled: false });
     expect((await ac.req("cancel_invite", { hash: toHex(sha256(utf8(one))) })).data).toEqual({ cancelled: true });
     expect((await ac.req("cancel_invite", { hash: toHex(sha256(utf8(one))) })).data).toEqual({ cancelled: false });
-    // (An accept carries a check value, never words: nothing-stored 84e04f1; "x" is an older helper's form, refused with 409.)
-    const accept = (t: string) => signedPost(b, "/invite/accept", { token: t, relay: ORIGIN, payload: toHex(randomBytes(32)) });
+    const accept = (t: string) => signedPost(b, "/invite/accept", { token: t, relay: ORIGIN, payload: "c9d0036bed6744bcdf692fc980d8717d7e5f5a4f4e8266b4a84982602fb1cd09" });
     expect((await accept(one)).status).toBe(410);
     expect((await accept(two)).status).toBe(200);
     ac.close();
