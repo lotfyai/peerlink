@@ -63,7 +63,7 @@ export function countRequest(env: Env, ctx: ExecutionContext, ip: string, nets: 
  * The same for one code, one webhook URL or one chat address: how often it reached its object today, from all networks. Before
  * any object, so what is over the limit costs a Worker request only. true: the limit is reached.
  */
-export function countKey(env: Env, ctx: ExecutionContext, kind: "code" | "hook" | "chat", key: string, limit: number): boolean {
+export function countKey(env: Env, ctx: ExecutionContext, kind: "code" | "hook" | "chat" | "chat-look" | "chat-account", key: string, limit: number): boolean {
   const today = utcDay();
   if (day !== today) [day, counts] = [today, new Map()];
   const k = `${kind}|${key}`;

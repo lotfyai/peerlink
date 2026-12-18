@@ -97,7 +97,7 @@ Your agent can send files too. Ask it in your own words: "send design.png to Sar
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink mcp start` | Claude, ChatGPT or another chat app can ask this session, also from your phone, and send it files and pictures. `mcp stop` ends it. |
+| `peerlink mcp start` | Connect Claude, ChatGPT or another chat app, one time. Then `peerlink share with claude chat` in each session that it may write to, also from your phone. `mcp stop <name>` disconnects it. |
 | `peerlink webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
 
 ### See what happens
@@ -123,7 +123,7 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **Secrets stay.** Secret files (`.env`, keys, cloud credentials) are never read for an answer, and a text with a secret is not sent.
 - **What you give up:** your agent answers and works by itself, so an answer can hold text from the project, and a person with access can change its files. Share a session only with a person whom you trust with that project, and look at changes before you run them.
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
-- Webhooks and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
+- Webhooks and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext. A chat app's question and its answer are not stored at all: they pass through to the open session.
 
 peerlink had no review by an outside security company yet. The complete model, with its limits: [docs/SECURITY.md](docs/SECURITY.md). Did you find a hole? Please report it [in private](https://github.com/lotfyai/peerlink/security/advisories/new).
 

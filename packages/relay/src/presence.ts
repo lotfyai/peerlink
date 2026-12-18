@@ -135,17 +135,19 @@ export class Mailbox extends MailboxBase {
   }
 
   /** The owner's helper says it at login and after each share or unshare: the whole list for one session, also an empty one. */
-  private setShares(args: Record<string, unknown>, att: Attachment | null): { ok: true } {
+  private async setShares(args: Record<string, unknown>, att: Attachment | null): Promise<{ ok: true; chat?: { unknown: string[]; full: string[]; taken: string[] } }> {
     if (typeof args.session !== "string" || !isSessionName(args.session)) throw new RelayError(400, "bad_request", "session must be a session name");
     const codes = args.codes;
     if (!Array.isArray(codes) || codes.length > this.limits.maxContacts || !codes.every((c) => isCode(c))) throw new RelayError(400, "bad_request", `codes must be a list of at most ${this.limits.maxContacts} codes`);
     const list = JSON.stringify([...new Set(codes as string[])].sort());
+    // The chat apps of this session come in the same request (chat-apps.ts). A helper from before says none, and changes none.
+    const chat = args.apps === undefined ? undefined : await this.chatShares(args.session, args.apps);
     // The same list again (every login says it): nothing is written.
-    if (this.sql.exec<{ codes: string }>("SELECT codes FROM shares WHERE session = ?", args.session).toArray()[0]?.codes === list) return { ok: true };
+    if (this.sql.exec<{ codes: string }>("SELECT codes FROM shares WHERE session = ?", args.session).toArray()[0]?.codes === list) return { ok: true, ...(chat ? { chat } : {}) };
     if (att) this.spend("ops", 1, this.limits.opsPerDay);
     this.sql.exec("INSERT INTO shares (session, codes, at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET codes = excluded.codes, at = excluded.at", args.session, list, Date.now());
     this.sql.exec("DELETE FROM shares WHERE session IN (SELECT session FROM shares ORDER BY at DESC LIMIT -1 OFFSET ?)", MAX_SHARE_LISTS);
-    return { ok: true };
+    return { ok: true, ...(chat ? { chat } : {}) };
   }
 
   // ---------------------------------------------------------------- sessions come and go

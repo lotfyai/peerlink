@@ -12,7 +12,7 @@ export interface LocalRelay {
   dispose: () => Promise<void>;
 }
 
-export async function startRelay(opts: { limits?: Record<string, number>; operator?: string; /** Off by default: the client then works as with a server from before usernames. */ usernames?: boolean; /** Also the chat Worker (packages/chat), at the same address. */ chat?: boolean } = {}): Promise<LocalRelay> {
+export async function startRelay(opts: { limits?: Record<string, number>; operator?: string; /** Off by default: the client then works as with a server from before usernames. */ usernames?: boolean; /** Also the chat Worker (packages/chat), at the same address. */ chat?: boolean; /** How long a call of a chat app waits for an answer there (the real time is 45 seconds). */ chatWaitMs?: number } = {}): Promise<LocalRelay> {
   const start = unstable_dev(path.join(RELAY, opts.chat ? "test/with-chat.ts" : "src/index.ts"), {
     ...(opts.chat ? { kv: [{ binding: "OAUTH_KV", id: "test" }] } : {}),
     config: path.join(RELAY, "wrangler.jsonc"),
@@ -24,7 +24,7 @@ export async function startRelay(opts: { limits?: Record<string, number>; operat
     // PEERLINK_RELAY_LOG=warn shows them when a test needs debugging.
     logLevel: (process.env.PEERLINK_RELAY_LOG as "warn" | "none" | undefined) ?? "none",
     // Tests create many identities from 127.0.0.1: lift the per-network limit, keep a small proof of work.
-    vars: { IP_HASH_KEY: `local-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`, OPERATOR_CODE: opts.operator ?? "", LIMITS: JSON.stringify({ newCodesPerIpDay: 1000, powBits: 12, newUsernamesPerIpDay: opts.usernames ? 1000 : 0, usernameTriesPerIpDay: 1000, requestsPerNetworkDay: 1000, networkRequestsPerDay: 0, unknownRequestsPerDay: 100_000, ...(opts.limits ?? {}) }) },
+    vars: { IP_HASH_KEY: `local-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`, OPERATOR_CODE: opts.operator ?? "", ...(opts.chatWaitMs ? { CHAT_WAIT_MS: String(opts.chatWaitMs) } : {}), LIMITS: JSON.stringify({ newCodesPerIpDay: 1000, powBits: 12, newUsernamesPerIpDay: opts.usernames ? 1000 : 0, usernameTriesPerIpDay: 1000, requestsPerNetworkDay: 1000, networkRequestsPerDay: 0, unknownRequestsPerDay: 100_000, ...(opts.limits ?? {}) }) },
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
   });
   // unstable_dev can wait forever when the runtime fails to start: fail the test instead.

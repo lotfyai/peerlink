@@ -697,6 +697,21 @@ function plainFile(p, cwd) {
 }
 
 const OWN = /^mcp__(?:plugin_peerlink_peerlink|peerlink)__(.+)$/;
+/**
+ * The four tools of peerlink's server for chat apps (packages/protocol CHAT_TOOLS), under the name that any MCP server has
+ * in any agent: "mcp__claude_ai_peerlink_omar__peerlink_ask_session", "mcp__other_x__peerlink_get_answer",
+ * "x_peerlink_send_file". (The helper's own tool "mcp__peerlink__list_sessions" is another one: it has two underscores
+ * there, and OpenCode's "peerlink_list_sessions" is checked by its own name in opencode-plugin.ts.)
+ */
+const CHAT_TOOL = /(?:^|[^A-Za-z0-9])peerlink_(?:list_sessions|ask_session|send_file|get_answer)$/;
+export const isChatTool = (tool) => typeof tool === "string" && CHAT_TOOL.test(tool);
+/**
+ * Why they are refused in every turn that outside text started, in every row: the agent of a session can have a peerlink
+ * connector itself (Claude Code uses its user's claude.ai connectors). A message of somebody else could make the agent
+ * call it for ANOTHER session of the user, and it would arrive there as written by the user's own chat app.
+ */
+export const chatToolRefusal = (from) =>
+  `peerlink guard: this turn handles a message from ${from}, so peerlink's tools for a chat app (peerlink_list_sessions, peerlink_ask_session, peerlink_send_file, peerlink_get_answer) are blocked: they reach other sessions of the user. If the user wants this, they must ask for it in their own turn.`;
 /** peerlink tools that read nothing local and change nothing. */
 const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held", "wait_task", "status_bar"]);
 /** peerlink tools that send text to a peer. */
@@ -803,6 +818,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
   );
   let i = input ?? {};
   if (typeof tool !== "string" || !tool) return needsUser;
+  // peerlink's tools for a chat app, of any MCP server: never in a turn that outside text started (see isChatTool). A task too.
+  if (isChatTool(tool)) return reason(chatToolRefusal(from));
   const shell = tool === "Bash" || tool === "PowerShell";
   // A command given as a list of words (["bash", "-lc", "cat .env"]) is checked as one text.
   if (shell && Array.isArray(i.command)) i = { ...i, command: i.command.map(String).join(" ") };

@@ -23,47 +23,70 @@ function page(title: string, body: string, headers: Headers, status = 200, next?
 }
 
 export interface Who {
-  name: string;
+  /** Where the app's sign-in goes back to: the one thing that the sign-in checked. */
   host: string;
   loopback: boolean;
   known: boolean;
+  /** Its name as a sender in peerlink ("claude chat"): from the host. */
+  sender: string;
 }
+
+/** The app's name on a page: from its host, never from what the app says about itself. */
+const SHOWN: Record<string, string> = { "claude chat": "Claude", "chatgpt chat": "ChatGPT", "gemini chat": "Gemini", "grok chat": "Grok", "mistral chat": "Mistral" };
+export const shownName = (w: Who): string => (w.loopback ? "an app on this computer" : (SHOWN[w.sender] ?? w.host));
 
 const from = (w: Who): string =>
   w.loopback
     ? `<p><strong>This connects an app on this computer.</strong> Continue only if you just started it yourself.</p>`
     : `<p class="s">The app is at <strong>${esc(w.host)}</strong>.${w.known ? "" : " peerlink does not know this app. Continue only if you trust it."}</p>`;
 
+/** What the app gets by this sign-in: no session, or (for "peerlink mcp start <row>") the one session where the person typed it. */
+const gets = (first: { session: string; row: "ask" | "always" | "me" } | null, done = false): string =>
+  !first
+    ? done
+      ? "It reaches no coding session yet. You share each session with it yourself, in that session."
+      : "It reaches no coding session now. You share each session with it yourself, in that session."
+    : first.row === "me"
+      ? `It ${done ? "is" : "will be"} you in "${esc(first.session)}".`
+      : first.row === "always"
+        ? `It is always allowed in "${esc(first.session)}".`
+        : `It can write to "${esc(first.session)}", and you are asked first.`;
+
+const SEES = "Not end-to-end encrypted: the peerlink server sees its messages for a moment, and the company of the chat app keeps them as part of your chat.";
+
 /** Nothing happens before the person presses the button. (Pressed two times, it counts one time.) */
-export const askPage = (w: Who, label: string, handle: string, headers: Headers): Response =>
+export const askPage = (w: Who, account: string | null, first: { session: string; row: "ask" | "always" | "me" } | null, handle: string, headers: Headers): Response =>
   page(
-    `Connect ${w.name}`,
-    `<h1>Connect ${esc(w.name)} to your coding session${label ? ` "${esc(label)}"` : ""}?</h1>${from(w)}<p>It can write to this one session, read its answers, and ask it to make and change files in its folder. The peerlink server sees these messages for a moment, and the company of the chat app keeps them as part of your chat.</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><button name="do" value="connect">Connect</button></form>`,
+    `Connect ${shownName(w)}`,
+    `<h1>Connect ${esc(shownName(w))} to ${account ? `peerlink of ${esc(account)}` : "your peerlink"}?</h1>${from(w)}<p>${gets(first)}</p><p class="s">${SEES}</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><button name="do" value="connect">Connect</button></form>`,
     headers,
     200,
     undefined,
     'let sent=false;document.forms[0].onsubmit=e=>{if(sent)e.preventDefault();sent=true};addEventListener("pageshow",()=>{sent=false})',
   );
 
-export const connectedPage = (w: Who, label: string, next: string, headers: Headers): Response =>
-  page(`${w.name} is connected`, `<h1>✓ ${esc(w.name)} is connected${label ? ` to "${esc(label)}"` : ""}</h1><p>The coding session shows it too.</p><p><a href="${esc(next)}">Back to ${esc(w.name)}</a></p>`, headers, 200, next);
+export const connectedPage = (w: Who, first: { session: string; row: "ask" | "always" | "me" } | null, next: string, headers: Headers): Response =>
+  page(`${shownName(w)} is connected`, `<h1>✓ ${esc(shownName(w))} is connected</h1><p>${gets(first, true)}</p><p>The coding session shows it too, with the name <strong>${esc(w.sender)}</strong>.</p><p><a href="${esc(next)}">Back to ${esc(shownName(w))}</a></p>`, headers, 200, next);
 
 export const endPage = (title: string, text: string, status: number, headers = new Headers()): Response => page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`, headers, status);
 
 /** Somebody opens the address in a browser. */
 export const addressPage = (url: string): Response =>
   page(
-    "The MCP address of a coding session",
-    `<h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to one coding session.</p><p>In Claude: Settings, Connectors, Add custom connector.<br>In ChatGPT: Plugins, Add custom MCP server.</p><p>Paste this address there:</p><p><code>${esc(url)}</code></p>`,
+    "The address of peerlink for a chat app",
+    `<h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to peerlink, one time. After that you share coding sessions with it.</p><p>In Claude: Settings, Connectors, Add custom connector.<br>In ChatGPT: Plugins, Add custom MCP server.</p><p>Paste this address there:</p><p><code>${esc(url)}</code></p>`,
     new Headers(),
   );
+
+/** An address of the version before ("/s/..."): one address for each session. */
+export const oldAddressPage = (): Response => endPage("This address is from an older peerlink", "In a coding session, type: peerlink mcp start", 410);
 
 // ---------------------------------------------------------------- one file (files.ts)
 
 const FILE_STYLE =
   ".d{display:block;border:2px dashed #9aa4b2;border-radius:.75rem;padding:2rem 1rem;text-align:center;cursor:pointer;margin:1.25rem 0}.d.on,.d:focus-within{border-color:#1d7cf2}.d input{position:absolute;width:1px;height:1px;opacity:0}.d b{color:#1d7cf2}#s{min-height:3rem;font-weight:600}[hidden]{display:none}";
 
-/** The two forms of packages/protocol/src/outside-file.ts, with the browser's own cryptography. */
+/** The two checked forms of packages/protocol/src/outside-file.ts (3 and 4: with the SHA-256 of the file inside), with the browser's own cryptography. */
 const FORMS = `
 const te=new TextEncoder(),td=new TextDecoder(),S=crypto.subtle,G={name:"AES-GCM",iv:new Uint8Array(12)};
 const b64=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
@@ -76,12 +99,16 @@ async function seal(name,bytes,pk,id){
   const h=await S.importKey("raw",bits,"HKDF",false,["deriveKey"]);
   const key=await S.deriveKey({name:"HKDF",hash:"SHA-256",salt:join(eph,owner),info:te.encode("peerlink outside file v1\\n"+id)},h,{name:"AES-GCM",length:256},false,["encrypt"]);
   let n=te.encode(name);if(n.length>1000)n=te.encode([...name].slice(-200).join(""));
-  return join(new Uint8Array([1]),eph,new Uint8Array(await S.encrypt(G,key,join(new Uint8Array([n.length>>8,n.length&255]),n,bytes))));
+  const sum=new Uint8Array(await S.digest("SHA-256",bytes));
+  return join(new Uint8Array([3]),eph,new Uint8Array(await S.encrypt(G,key,join(new Uint8Array([n.length>>8,n.length&255]),n,sum,bytes))));
 }
 async function unlock(locked,key){
-  if(locked[0]!==2)throw new Error("form");
+  if(locked[0]!==4)throw new Error("form");
   const p=new Uint8Array(await S.decrypt(G,await S.importKey("raw",b64(key),"AES-GCM",false,["decrypt"]),locked.slice(1)));
-  const n=p[0]<<8|p[1];return{name:td.decode(p.slice(2,2+n)),bytes:p.slice(2+n)};
+  const n=p[0]<<8|p[1],sum=p.slice(2+n,2+n+32),bytes=p.slice(2+n+32);
+  const now=new Uint8Array(await S.digest("SHA-256",bytes));
+  if(sum.length!==32||now.some((x,i)=>x!==sum[i]))throw new Error("changed");
+  return{name:td.decode(p.slice(2,2+n)),bytes};
 }`;
 /** For the tests: the same text that the pages run. */
 export const PAGE_FORMS = FORMS;
@@ -104,7 +131,7 @@ async function go(f){
     const t=(await r.text()).trim();
     if(!r.ok){busy=false;return tell(t||"It did not work. Try again.")}
     d.hidden=true;$("p").hidden=true;
-    tell("✓ "+f.name+" is sent. "+(/closed/.test(t)?t.replace(/^Sent\\.\\s*/,"")+" ":"")+"Go back to the chat and write: done"+(body?"":" (This browser cannot encrypt: the peerlink server saw the file for a moment, and stored it encrypted.)"));
+    tell("✓ "+f.name+" is sent. Go back to the chat and write: done"+(body?"":" (This browser cannot encrypt: the peerlink server saw the file for a moment. It stored nothing.)"));
   }catch{busy=false;tell("The connection broke. Choose the file again.")}
 }
 $("f").onchange=e=>go(e.target.files[0]);
@@ -149,17 +176,17 @@ function filePage(title: string, body: string, script: string, data?: object): R
   );
 }
 
-export const sendPage = (c: { id: string; pk: string; max: number; kinds: string[] }): Response =>
+export const sendPage = (c: { id: string; pk: string; max: number; kinds: string[] }, session: string | null): Response =>
   filePage(
-    "Send a file to your coding session",
-    `<label class="d" id="d"><input type="file" id="f" accept="${c.kinds.map((k) => `.${k}`).join(",")}"><b>Choose a file</b><br>or drop it here</label><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Pictures, PDFs, text and code, at most ${Math.round(c.max / 1_000_000)} MB. Your browser encrypts the file for the computer of the session: the peerlink server cannot read it.</p><p class="s"><strong>Use this page only when your own chat gave you the link.</strong> The file goes to the session of the person who made it.</p><small>The link works one time, for 30 minutes.</small></div>`,
+    session ? `Send a file to "${session}"` : "Send a file to your coding session",
+    `<label class="d" id="d"><input type="file" id="f" accept="${c.kinds.map((k) => `.${k}`).join(",")}"><b>Choose a file</b><br>or drop it here</label><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Pictures, PDFs, text and code, at most ${Math.round(c.max / 1_000_000)} MB. Your browser encrypts the file for the computer of the session: the peerlink server cannot read it, and stores nothing of it.</p><p class="s"><strong>Use this page only when your own chat gave you the link.</strong> The file goes to this one session of the person who made the link.</p><small>The link works one time, for 30 minutes.</small></div>`,
     SEND,
     c,
   );
 
-export const savePage = (): Response =>
+export const savePage = (session: string | null): Response =>
   filePage(
-    "A file from your coding session",
-    `<p><button id="b">Save the file</button></p><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Your browser opens it with the key in this link: the peerlink server cannot read the file, and deletes it after you saved it. The company of your chat app can read the link in your chat.</p><p class="s"><strong>Open it only when your own chat gave you the link.</strong></p></div>`,
+    session ? `A file from "${session}"` : "A file from your coding session",
+    `<p><button id="b">Save the file</button></p><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Your browser opens it with the key in this link: the peerlink server cannot read the file, and does not store it: it comes from the open coding session when you press the button. The company of your chat app can read the link in your chat.</p><p class="s"><strong>Open it only when your own chat gave you the link.</strong></p></div>`,
     SAVE,
   );

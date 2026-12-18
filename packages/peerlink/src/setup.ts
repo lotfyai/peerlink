@@ -3,6 +3,7 @@
 // chosen coding agents, and the `peerlink` command. It never writes to Claude Code's settings (only removes
 // what peerlink 0.1.0 put there). In a terminal each step shows a spinner and a live label (ui.ts); in
 // scripts the result is one line.
+import { endChatAddresses } from "./chat-store.ts";
 import { agyConfigDir } from "./antigravity.ts";
 import { agyPluginInstalled, installAgyPlugin, removeAgyPlugin } from "./antigravity-plugin.ts";
 import { spawn } from "node:child_process";
@@ -795,6 +796,8 @@ export async function uninstall(opts: { localOnly?: boolean; /** The server also
           lines: [`${failed} ${SERVER_FIX}`],
         };
       serverDeleted = true;
+      // The relay does not know the addresses of this person's chat apps any more: the chat server deletes their sign-in records.
+      await endChatAddresses().catch(() => {});
     }
   }
   // 2. The keys. The keychain item is deleted by its name (install.json, or the code in identity.json), so

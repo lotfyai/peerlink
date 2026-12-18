@@ -41,7 +41,7 @@ import { HAS_SESSION_HEAD, and } from "./say.ts";
 import { endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { mcpLine } from "./mcp-store.ts";
+import { chatLine, chatNewsLine } from "./chat-share.ts";
 
 import type { AgentWindow } from "./window.ts";
 
@@ -646,7 +646,7 @@ export class SessionApp extends PeerApp {
     const news = await this.newsLines();
     // (The terminal can send to a session that it named, but it is no session.)
     const linked: string[] = [];
-    const mcp = await mcpLine(this.session);
+    const mcp = await chatLine(this.session);
     for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) linked.push(l.name);
     return {
       shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => isPerson(c, code))?.blocked).map((code) => contacts.find((c) => isPerson(c, code))?.name ?? code),
@@ -695,6 +695,10 @@ export class SessionApp extends PeerApp {
     // (Claude Code's bar reads it itself, like an access request.)
     if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, line].slice(-10);
     else this.userNotice(line);
+  }
+
+  protected override onChatNotice(line: string): void {
+    this.userNotice(line);
   }
 
   protected override onSharedWithMe(c: Contact, session: string): void {
@@ -1471,7 +1475,7 @@ export class SessionApp extends PeerApp {
       ...(who.length ? [line(`This new session is shared with nobody. To share it: peerlink share with ${name}`, `new session. To share it: peerlink share with ${name}`)] : []),
       ...(n.carried ? [line("You shared it just before this start.", "you shared it just before this start")] : []),
       ...(n.was ? [line(`Another open session has the name "${n.was}", so this one is "${this.sessionLabel}" now.`, `this session is "${this.sessionLabel}" now`)] : []),
-      ...(n.mcp ? [line("The chat link (MCP) of your last session here does not reach this one. To open it here: peerlink mcp start", "the chat link is off here. To open it: peerlink mcp start")] : []),
+      ...(n.chats?.length ? await chatNewsLine(n.chats, short) : []),
       ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" belongs to your last session here. To start it here: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),
     ];
   }
@@ -1489,6 +1493,8 @@ export class SessionApp extends PeerApp {
     if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
     await super.start();
     await this.readConversation();
+    // A strong row of a chat app ended with the helper that it was given in (chat-share.ts): this helper starts with "Ask first".
+    await this.endChatRows().catch(() => {});
     // (Before this helper is in the list of helpers: the old one of this window ends when it sees a new one there.)
     const older = await this.olderNote?.(this.session).catch(() => null);
     if (older) {
@@ -2381,7 +2387,8 @@ export class SessionApp extends PeerApp {
       this.chatWaits.add(id);
       s = "waiting";
     }
-    this.receiptChain = this.receiptChain.then(async () => void (await this.conn?.request("mcp_state", { id, state: s }))).catch((e) => this.log(`state for a chat app not sent: ${(e as Error).message}`));
+    // (Kept in this helper's memory: the chat app hears it when it asks. Nothing of it goes to the server.)
+    this.chat.state(id, s as "working" | "waiting" | "done");
   }
 
   /** A turn ended: an answer that waited is refused or too old now. */

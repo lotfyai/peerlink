@@ -1,6 +1,7 @@
-// The relay behind this Worker (packages/relay/src/chat-entry.ts), and the keys between the two.
-import { fromB64, fromUtf8, mcpProofText, randomBytes, sealBox, toB64, toB64url, toHex, utf8 } from "@peerlink/protocol";
-import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
+// The relay behind this Worker (packages/relay/src/chat-entry.ts), and the keys between the two. This Worker gives the
+// relay only the HASH of an address and of a link for a file, never the plain value, and a session's name only as a tag
+// and as a locked name (packages/protocol/src/chat.ts).
+import { CHAT_ADDR_RE, chatHash, chatKeyHash, chatNameTag, fromB64, openChatAnswer, openChatName, randomBytes, sealBox, toB64, toB64url, utf8, type ChatGot } from "@peerlink/protocol";
 
 export interface AppAuth {
   app: string;
@@ -9,40 +10,43 @@ export interface AppAuth {
 
 export type SessionState = "open" | "busy" | "waiting" | "closed";
 
-export interface ReadResult {
-  id: string;
-  state: "upload" | "sent" | "working" | "waiting" | "done" | "expired";
-  answers: string[];
-  session: SessionState;
-  /** A file of this message waits for its session until then; after that it is deleted. */
-  file_until?: number;
-}
-
-export interface Relay {
-  look(id: string): Promise<DoorInfo | null>;
-  ownerPk(id: string): Promise<string>;
-  letIn(id: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void>;
-  boxPk(id: string, a: AppAuth): Promise<string>;
-  send(id: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }>;
-  read(id: string, a: AppAuth, msg: string | null): Promise<ReadResult | null>;
-  state(id: string, a: AppAuth): Promise<SessionState>;
-  // Links for one file (packages/relay/src/file-links.ts).
-  fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed?: boolean }>;
-  fileInfo(link: string): Promise<LinkInfo | null>;
-  filePut(link: string, sealed: Uint8Array): Promise<{ closed: boolean }>;
-  fileTake(link: string): Promise<Uint8Array>;
-  fileTaken(link: string): Promise<void>;
-}
-
 /** What the relay says about an address before the sign-in. */
-export interface DoorInfo {
-  /** One new app can connect now. */
+export interface AddrInfo {
+  /** One app can sign in now. */
   takes: boolean;
+  /** An app signed in with this address: nothing opens it again. */
+  used: boolean;
+  /** The session that made the address is not open. */
   closed: boolean;
-  /** The helper is too old for this way to connect. */
-  old: boolean;
-  /** The name of the session, locked (sessionLabel). */
+  /** The person's username, or null. */
+  account: string | null;
+  /** For "mcp start <row>": that session's name and the row, locked with a key from the plain address. */
+  first: string;
+}
+
+export interface SharedSession {
+  /** The name, locked with the app's key. */
   label: string;
+  state: SessionState;
+}
+
+export interface SendAnswer {
+  status: "sent" | "closed" | "offline" | "unconfirmed" | "not_shared";
+  session: SessionState;
+  sessions?: SharedSession[];
+  account: string | null;
+  /** For a message with a file: until when its link works, and how big the file can be. */
+  until?: number;
+  maxBytes?: number;
+}
+
+export interface ReadAnswer {
+  got?: ChatGot;
+  /** The session is not open now: what it had for this message is not there any more. */
+  gone?: "closed" | "offline";
+  label: string;
+  session: SessionState;
+  account: string | null;
 }
 
 /** What the relay says about a link. */
@@ -50,10 +54,30 @@ export interface LinkInfo {
   /** "in": a file for the session. "out": a file of the session for the person of the chat. */
   dir: "in" | "out";
   id: string;
-  state: "open" | "busy" | "used";
+  state: "open" | "used";
   until: number;
   maxBytes: number;
   boxPk: string;
+  /** The session's name, locked with a key from the plain link. */
+  name: string;
+}
+
+/** Every first value is a hash (of an address, or of a link). */
+export interface Relay {
+  exists(hash: string): Promise<boolean>;
+  look(hash: string): Promise<AddrInfo | null>;
+  ownerPk(hash: string): Promise<string>;
+  letIn(hash: string, a: { keyHash: string; host: string; known: boolean; box: string }): Promise<{ app: string }>;
+  boxPk(hash: string, a: AppAuth): Promise<string>;
+  sessions(hash: string, a: AppAuth): Promise<{ account: string | null; sessions: SharedSession[] }>;
+  send(hash: string, a: AppAuth, m: { id: string; tag: string; ciphertext: string }): Promise<SendAnswer>;
+  read(hash: string, a: AppAuth, msg: { id: string; tag: string } | null, waitMs: number): Promise<ReadAnswer | null>;
+  // Links for one file.
+  fileOpen(hash: string, a: AppAuth, m: { id: string; tag: string; link: string; ciphertext: string }): Promise<SendAnswer>;
+  fileInfo(link: string): Promise<LinkInfo | null>;
+  filePut(link: string, sealed: Uint8Array): Promise<{ ok: true }>;
+  fileTake(link: string): Promise<Uint8Array>;
+  fileTaken(link: string): Promise<void>;
 }
 
 export interface Env {
@@ -61,71 +85,54 @@ export interface Env {
   RELAY: Relay;
   RL?: RateLimit;
   ISSUER: string;
+  /** Tests only: how long a call waits for an answer, in milliseconds (the real time is 45 seconds). */
+  WAIT_MS?: string;
 }
 
-/** What belongs to one connected app. It exists only inside the app's token, encrypted with it. */
+/**
+ * What belongs to one connected chat app. It exists only inside the app's token, encrypted with it. No session and no name:
+ * the person shares sessions later, and the chat app names one in each call.
+ */
 export interface Props {
-  door: string;
+  /** The id of the app's address (the relay never gets it: only its hash). */
+  addr: string;
   app: string;
-  /** 32 bytes, base64: opens the answers for this app. The relay has its hash. */
+  /** 32 bytes, base64: makes the tags of names, opens names and answers. The relay has its hash. */
   key: string;
-  /** The owner's name for the session. */
-  label: string;
+  /** The owner's public key (base64): a message is sealed to it. New keys of the owner end every connection, so it never changes under a token. */
+  pk: string;
 }
 
-/** The address id of a session's MCP: 22 characters. */
-export const DOOR = /^[A-Za-z0-9_-]{22}$/;
-export const doorUrl = (env: Env, id: string): string => `${env.ISSUER}/s/${id}`;
+export const ADDR = CHAT_ADDR_RE;
+export const addrUrl = (env: Env, id: string): string => `${env.ISSUER}/m/${id}`;
 
 /** The address id inside one of our addresses, or null. */
-export function doorOf(env: Env, url: string | null): string | null {
-  const start = `${env.ISSUER}/s/`;
+export function addrOf(env: Env, url: string | null | undefined): string | null {
+  const start = `${env.ISSUER}/m/`;
   const id = url?.startsWith(start) ? url.slice(start.length).split("?")[0]! : "";
-  return DOOR.test(id) ? id : null;
+  return ADDR.test(id) ? id : null;
 }
 
-const hash = async (data: Uint8Array): Promise<string> => toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>)));
+export const hashOf = chatHash;
+const keyOf = (p: Props): Uint8Array => fromB64(p.key);
+export const authOf = (p: Props): AppAuth => ({ app: p.app, keyHash: chatKeyHash(keyOf(p)) });
+/** The tag of a session's name for this app: the relay compares it with the tag that the owner's helper gave. */
+export const tagOf = (p: Props, name: string): string => chatNameTag(keyOf(p), name);
+export const nameOf = (p: Props, label: string): string | null => openChatName(keyOf(p), label);
+/** One answer: null when it is not for this key. */
+export const openAnswer = (p: Props, box: string): string | null => openChatAnswer(keyOf(p), box);
 
-export const authOf = async (p: Props): Promise<AppAuth> => ({ app: p.app, keyHash: await hash(fromB64(p.key)) });
-
-async function hmac(p: Props, text: string): Promise<string> {
-  const k = await crypto.subtle.importKey("raw", fromB64(p.key) as Uint8Array<ArrayBuffer>, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return toHex(new Uint8Array(await crypto.subtle.sign("HMAC", k, utf8(text) as Uint8Array<ArrayBuffer>)));
-}
-
-/** The same text from the same app, as a value that tells the relay nothing about the text. */
-export const fingerprint = (p: Props, text: string): Promise<string> => hmac(p, `same\n${text}`);
-
-/** This app wrote this message (McpPlain.proof): the owner's helper checks it. */
-export const proofOf = (p: Props, id: string, text: string, file?: string): Promise<string> => hmac(p, mcpProofText(id, text, file));
-
-/** A new app's id and key. The owner's helper gets the key sealed; the app has it only inside its token. */
-export async function newApp(ownerPk: string): Promise<{ app: string; key: string; keyHash: string; box: string }> {
+/** A new app's key. The owner's helper gets it sealed, with the host that the sign-in checked; the app has it only inside its token. */
+export async function newApp(ownerPk: string, from: { host: string; local: boolean }): Promise<{ key: string; keyHash: string; box: string }> {
   const key = randomBytes(32);
-  return { app: toB64url(randomBytes(16)), key: toB64(key), keyHash: await hash(key), box: await sealFor(ownerPk, JSON.stringify({ key: toB64(key) })) };
-}
-
-/** The session's name: locked by the helper with a key from the address, so the relay stores no name. */
-export async function sessionLabel(door: string, box: string): Promise<string> {
-  try {
-    const k = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(`peerlink session name\n${door}`) as Uint8Array<ArrayBuffer>));
-    const b = fromB64(box);
-    return fromUtf8(xsalsa20poly1305(k, b.subarray(0, 24)).decrypt(b.subarray(24))).slice(0, 40);
-  } catch {
-    return "";
-  }
+  return { key: toB64(key), keyHash: chatKeyHash(key), box: await sealFor(ownerPk, JSON.stringify({ key: toB64(key), host: from.host, local: from.local })) };
 }
 
 export async function sealFor(boxPk: string, text: string): Promise<string> {
   return toB64(await sealBox(utf8(text), fromB64(boxPk)));
 }
 
-/** One answer: nonce (24 bytes) and libsodium's secretbox. Null: not for this key. */
-export function openAnswer(p: Props, box: string): string | null {
-  try {
-    const b = fromB64(box);
-    return fromUtf8(xsalsa20poly1305(fromB64(p.key), b.subarray(0, 24)).decrypt(b.subarray(24)));
-  } catch {
-    return null;
-  }
-}
+export const newLink = (): string => toB64url(randomBytes(16));
+
+/** A name as data: only what a session's name can have (letters, digits, spaces and . _ -), at most 40 characters. So it holds no quote and no line break. */
+export const cleanName = (s: unknown): string => (typeof s === "string" ? s : "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40);

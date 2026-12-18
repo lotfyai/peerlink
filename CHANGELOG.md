@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Connect a chat app one time, then share any session with it.** Before, each session had its own address, and you added one more connector in Claude or ChatGPT for each session. Now `peerlink mcp start` connects a chat app one time. In each session that it may write to, type `peerlink share with claude chat` and choose a row (Ask first, Always allow, It's me), like for a person. One connector in the chat app reaches every session that you shared. `peerlink mcp` shows your chat apps and their sessions, `peerlink unshare claude chat` ends it for one session, `peerlink mcp stop claude chat` disconnects it everywhere.
+- **The chat app names the session.** It sees a list of the sessions that you shared with it, and nothing of your other sessions. Each message names one session, exactly. No name or a wrong name: nothing is sent. Every answer says which session it came from.
+- **An address works for one sign-in.** After your chat app connected, a copy of the address opens nothing. A connected chat app reaches no session until you share one with it.
+- **Nothing of a chat app is stored on the server.** A question goes to the open session or it is refused: a closed session gets nothing, and the chat says so at once. The answer waits in the session on your computer. A file arrives byte for byte, with a SHA-256 check, and is not kept on the way.
+- **You must connect again one time.** The old addresses (one for each session) do not work any more. Remove the old peerlink connectors in your chat app, type `peerlink mcp start`, and share each session again. If your chat app keeps an old list of tools, press "refresh" there: the four tools have new names (`peerlink_list_sessions`, `peerlink_ask_session`, `peerlink_send_file`, `peerlink_get_answer`).
+
 ## 0.3.0-rc.17
 
 - **You choose the person one time.** After `peerlink message sara/payments: ...`, a plain `peerlink message <text>` goes to the same person and session. It holds for this conversation; a new one starts with nobody chosen.

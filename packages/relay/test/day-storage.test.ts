@@ -6,19 +6,24 @@
 // The first test holds that list exact: nothing new may appear, and an entry that is gone must leave the list. The second
 // test is the goal, "no find at all"; it is marked as failing until the list is empty.
 //
-// Not played yet in this day: a chat app (its tables are read, and are empty here) and a checked mail address. They come in
-// with their steps.
+// A chat app is played too (step 7): it connects one time, a session is shared with it, it asks a question, gets the answer
+// and sends a file. Of all that the server keeps the list of docs/WHAT-THE-SERVER-SEES.md and nothing else: no question, no
+// answer, no file. One value of it is sealed text that the owner decided to keep: a session's name, locked with the app's
+// key (KEPT_LOCKED below names its two columns, and no other column may hold such a value).
+//
+// Not played yet in this day: a checked mail address. It comes in with its step.
 import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
+import { HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
+import { Account, CHATGPT, ask, connectApp } from "./chat-helper.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, register, sig, type Client, type Conn } from "./helpers.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
 const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
 /** Words that only the people of this day know: none of them may be readable anywhere at the server. */
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY"];
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-CHAT-QUESTION", "DAY-CHAT-ANSWER", "DAY-CHAT-FILE", "DAY-CHAT-SESSION", "DAY-CHAT-CLOSED"];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -33,6 +38,8 @@ const HASH = /^[0-9a-f]{64}$/;
 const SHORT = /^[A-Za-z0-9 _.:~#@/+=,-]{0,80}$/;
 /** A public key (32 bytes in base64). */
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
+/** A few words that a person's computer locked (24 bytes that are random, 16 of the check, at most 100 of the words), in base64. */
+const LOCKED = /^(?=(?:.{4})+$)[A-Za-z0-9+/]{54,188}={0,2}$/;
 const kind = (v: unknown): string => {
   if (v === null || typeof v === "number" || typeof v === "bigint") return "number";
   const s = typeof v === "string" ? v : `<${(v as ArrayBuffer).byteLength} bytes>`;
@@ -40,6 +47,8 @@ const kind = (v: unknown): string => {
   if (CODE.test(s)) return "code";
   if (HASH.test(s)) return "hash";
   if (KEY.test(s)) return "key";
+  // (Before "short": a locked name of a few letters is not longer than a short id, and it is still a locked name.)
+  if (LOCKED.test(s)) return "locked";
   if (SHORT.test(s)) return "short";
   // Counts and settings as JSON: only numbers, booleans, codes, hashes, keys and short words inside.
   try {
@@ -76,10 +85,13 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "mailbox.invites": { hash: "hash", expires: N },
   "mailbox.invites_used": { hash: "hash", code: "code", expires: N },
   "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, header: S, ts_header: S, allow_text: N, extra_fields: "short|plain-json", enabled: N, created: N, last_event: N },
-  "mailbox.mcp_doors": { hash: "hash", session: S, created: N },
-  "mailbox.mcp_apps": { app: S, door: "hash", key_hash: "hash", created: N, last: N },
-  "mailbox.mcp_new": { door: "hash", until: N, label: S },
-  "mailbox.mcp_can": { k: S },
+  // A chat app (chat-apps.ts): its random id, the hash of its address, the hash of its key, times, four counts. While its
+  // address is fresh (10 minutes): the session that typed the start, and for "mcp start <row>" that session's name and the row, locked.
+  "mailbox.chat_apps": { app: S, addr: "hash", key_hash: "hash|short", new_until: N, opener: S, first: "short|locked", created: N, last: N, hour: N, hour_n: N, day: N, day_n: N },
+  // Which session a chat app reaches: the session's random id, a tag of its name, and its name locked with the app's key.
+  "mailbox.chat_shares": { app: S, session: S, tag: "hash", label: "locked", at: N },
+  // A link for one file, for its time: its hash, the session's id, the app's id.
+  "mailbox.chat_links": { hash: "hash", session: S, app: S, dir: S, until: N },
   "mailbox.mail_code": { id: N, exact: "hash", base: "hash", hash: "hash", tries: N, until: N, sent: N },
   // The directory: where an address belongs, names, and the counts of the limits.
   "directory.moved": { epoch: S, until: N },
@@ -95,6 +107,17 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "directory.mails_to": { base: "hash", at: N },
   "directory.email_key": { id: N, check_hash: "hash" },
 };
+
+/**
+ * The only columns that may hold text that a person's computer locked (see the list of the page): a session's name for
+ * the chat app that reaches it, and for 10 minutes the words of "mcp start <row>". The relay has no key for either.
+ */
+const KEPT_LOCKED = ["mailbox.chat_shares.label", "mailbox.chat_apps.first"];
+/**
+ * What the sign-in of a chat app needs in the KV store of the chat Worker (the records of the OAuth library): the
+ * registration of the chat app, the grant, and the tokens (as hashes; what belongs to a token is encrypted with it).
+ */
+const KV_MAY_STAY = ["client", "grant", "token"];
 
 /** Every table of one object, as finds. */
 async function readObject(ns: DurableObjectNamespace, id: DurableObjectId, label: string): Promise<{ finds: Find[]; text: string; rows: Record<string, number> }> {
@@ -155,7 +178,7 @@ async function everything(): Promise<{ finds: Find[]; text: string; rows: Record
   for (const k of kv.keys) {
     const v = (await env.OAUTH_KV.get(k.name)) ?? "";
     text += `${k.name}\n${v}\n`;
-    if (/^other/.test(kind(v))) finds.push({ where: `kv.${k.name.split(":")[0]}`, why: "other" });
+    if (!KV_MAY_STAY.includes(k.name.split(":")[0]!)) finds.push({ where: `kv.${k.name.split(":")[0]}`, why: "a kind of record that the sign-in does not need" });
   }
   const seen = new Set<string>();
   return { finds: finds.filter((f) => !seen.has(f.where) && seen.add(f.where)).sort((a, b) => a.where.localeCompare(b.where)), text, rows, objects };
@@ -222,8 +245,39 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await call(hook, { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": crypto.randomUUID(), "x-hub-signature-256": `sha256=${await hmac(SECRET, body)}`, "user-agent": "GitHub-Hookshot/abc" } });
   ac.close();
   oc.close();
+  await chatDay();
   await new Promise((r) => setTimeout(r, 300));
   return { ali, sara, omar };
+}
+
+/** What the chat part of the day left in a person's computer, for the checks below. */
+const chat: { answered?: string; closed?: string; file?: number; kv?: string[] } = {};
+/**
+ * Lina connects Claude and ChatGPT one time each, shares one session with both, and Claude asks it a question, gets the
+ * answer and sends a file. A second session is shared and closed: a question for it is refused. A fresh address still waits.
+ */
+async function chatDay(): Promise<void> {
+  const lina = await Account.make();
+  const [one, two] = [await lina.open("e-day-1", "DAY-CHAT-SESSION one"), await lina.open("e-day-2", "DAY-CHAT-SESSION two")];
+  const claude = await connectApp(one);
+  const gpt = await connectApp(two, CHATGPT);
+  await one.share(claude.id);
+  await one.share(gpt.id);
+  await two.share(claude.id);
+  one.onMessage = () => "DAY-CHAT-ANSWER";
+  chat.answered = (await ask(claude, "DAY-CHAT-SESSION one", "DAY-CHAT-QUESTION")).structuredContent.answer;
+  await ask(gpt, "DAY-CHAT-SESSION one", "DAY-CHAT-QUESTION again");
+  const { link } = (await claude.tool("peerlink_send_file", { session: "DAY-CHAT-SESSION one", message: "DAY-CHAT-FILE words" })).structuredContent;
+  await claude.fetch(`${link}/DAY-CHAT-FILE.txt`, { method: "PUT", body: utf8("DAY-CHAT-FILE bytes") });
+  chat.file = one.files.length;
+  // A session that is closed: nothing is sent, and nothing waits.
+  await two.close();
+  chat.closed = (await ask(claude, "DAY-CHAT-SESSION two", "DAY-CHAT-CLOSED")).structuredContent.state;
+  // "peerlink mcp start it's me" a moment ago: a fresh address that still waits, with its locked words.
+  const addr = toB64(randomBytes(16)).replace(/[+/=]/g, "a").slice(0, 22);
+  await ok(one.conn, "mcp_open", { app: toB64(randomBytes(16)).replace(/[+/=]/g, "b").slice(0, 22), hash: toHex(sha256(utf8(addr))), session: "e-day-1", first: lockChatFirst(addr, { session: "DAY-CHAT-SESSION one", row: "me" }), v: 3 });
+  chat.kv = (await env.OAUTH_KV.list()).keys.map((k) => k.name.split(":")[0]!);
+  await one.close();
 }
 
 // ------------------------------------------------------------------------------- what is still stored, and until when
@@ -262,6 +316,33 @@ describe("what the server holds after a day", () => {
       kept += await runInDurableObject((env.MAILBOX as unknown as DurableObjectNamespace).get(id), (_i: unknown, state: DurableObjectState) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code IS NOT NULL").one().n);
     expect(kept).toBe(0);
     expect(sent).toMatchObject({ open: "delivered", closed: "closed" });
+  });
+
+  it("a chat app: the question, the answer and the file passed through, and the server keeps only its list for them", async () => {
+    expect(chat).toMatchObject({ answered: "DAY-CHAT-ANSWER", closed: "closed", file: 1 });
+    // What the list of the page names for a chat app has rows; the tables of the version before do not exist.
+    expect([all.rows["mailbox.chat_apps"], all.rows["mailbox.chat_shares"]]).toEqual([3, 3]);
+    for (const gone of ["mailbox.mcp_doors", "mailbox.mcp_apps", "mailbox.mcp_new", "mailbox.mcp_can", "mailbox.mcp_msgs", "mailbox.mcp_answers", "mailbox.mcp_links"]) expect(all.rows[gone], gone).toBeUndefined();
+    // No row for a question or an answer of a chat app, sealed or not, and no object of its file.
+    let kept = 0;
+    let locked: string[] = [];
+    for (const id of await listDurableObjectIds(env.MAILBOX as unknown as DurableObjectNamespace)) {
+      const r = await runInDurableObject((env.MAILBOX as unknown as DurableObjectNamespace).get(id), (_i: unknown, state: DurableObjectState) => {
+        const sql = state.storage.sql;
+        const out: string[] = [];
+        // Every column of every table that holds a locked value: only the two of KEPT_LOCKED may.
+        for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").toArray())
+          for (const row of sql.exec(`SELECT * FROM "${name}"`).toArray() as Array<Record<string, unknown>>) for (const [col, v] of Object.entries(row)) if (typeof v === "string" && kind(v) === "locked") out.push(`mailbox.${name}.${col}`);
+        return { kept: sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code LIKE 'mcp:%' OR body LIKE '%\"kind\":\"mcp\"%'").one().n, out };
+      });
+      kept += r.kept;
+      locked = [...locked, ...r.out];
+    }
+    expect(kept).toBe(0);
+    // (What is still stored today, and goes with its own step, is in STILL_STORED: sealed values there look the same.)
+    expect([...new Set(locked)].filter((c) => !Object.keys(STILL_STORED).some((k) => c === k || c.startsWith(`${k}.`))).sort()).toEqual([...KEPT_LOCKED].sort());
+    // The KV store of the chat Worker: the sign-in records, and nothing else.
+    expect([...new Set(chat.kv)].sort()).toEqual(KV_MAY_STAY);
   });
 
   // The goal of "nothing stored on the server". It fails today; when the list above is empty, take the ".fails" away.

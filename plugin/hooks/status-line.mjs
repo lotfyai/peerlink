@@ -118,7 +118,12 @@ export async function main() {
   ep = ofThisWindow(byDir, ep, info.session_id);
   const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
   const state = readJson(path.join(home(), "state.json"));
-  const shared = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
+  // The chat apps that this session is shared with stand beside its people (their names, with no keys, are in state.json).
+  // A strong row is said by its own words; no row: the owner is asked first.
+  const chatApps = (Array.isArray(state?.chat_apps) ? state.chat_apps : []).filter((a) => a && typeof a.id === "string" && typeof a.name === "string");
+  const chats = (Array.isArray(ep?.chats) ? ep.chats : []).flatMap((id) => chatApps.filter((a) => a.id === id).map((a) => ({ name: clean(a.name), row: ["always", "me"].includes(ep?.rows?.[`mcp:${id}`]?.row) ? ep.rows[`mcp:${id}`].row : null })));
+  const strong = chats.filter((c) => c.row).map((c) => (c.row === "me" ? `${c.name} is you` : `${c.name} always allowed`));
+  const shared = [...(ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code)), ...chats.filter((c) => !c.row).map((c) => c.name)];
   // The helper writes run/state-<session>.json (online, working, lost, failed); a helper that is gone: closed.
   let status = null;
   const st = ep?.id ? readJson(path.join(home(), "run", `state-${ep.id}.json`)) : null;
@@ -132,22 +137,17 @@ export async function main() {
     }
     status = alive ? st.state : "closed";
   }
-  // What needs the person (it takes the place of the recent item), and an open door for a chat app in two words.
+  // What needs the person (it takes the place of the recent item).
   let needs = null;
-  let chat = "";
   // Someone asks for access: beside the sharing status, until it is answered.
   const asks = (Array.isArray(state?.requests_in) ? state.requests_in : []).filter((r) => r?.state === "pending" && r.quiet !== true && contacts.some((c) => c.code === r.from && !c.blocked));
   if (asks.length) {
     const who = clean(contacts.find((c) => c.code === asks.at(-1).from)?.name ?? asks.at(-1).name);
     needs = { who, full: `${who} asks for access: peerlink requests`, short: "asks for access: peerlink requests" };
   }
-  // An open door for a chat app is two words, so it is never forgotten. One that came in the last 10 minutes needs a look.
-  const door = ep?.id ? readJson(path.join(home(), "mcp.json"))?.doors?.[ep.id] : null;
-  if (door) {
-    const fresh = Object.values(door.apps ?? {}).filter((a) => Date.now() - Number(a?.at) < 10 * 60_000).at(-1);
-    if (fresh && !needs) needs = { full: `${clean(fresh.name)} is connected now. Not you? peerlink mcp stop` };
-    else chat = "chat open";
-  }
+  // A chat app that connected in the last 10 minutes needs a look: somebody else can have been faster with the address.
+  const fresh = chatApps.filter((a) => Date.now() - Number(a.at) < 10 * 60_000).at(-1);
+  if (fresh && !needs) needs = { full: `${clean(fresh.name)} is connected. Not you? peerlink mcp stop ${clean(fresh.name)}` };
   // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
   // message from this computer and its state (one hour), and this session's newest task.
   const now = Date.now();
@@ -202,9 +202,9 @@ export async function main() {
     const others = shared.filter((x) => x !== item?.who);
     const listed = full && others.length < shared.length;
     const order = listed ? [...others.slice(0, names - 1), item.who, ...others.slice(names - 1)] : shared;
-    const m = insideMark(status, order, { names, color });
+    const m = insideMark(status, order, { names, color, strong });
     const text = item && (listed ? item.short : item.full);
-    const words = [m.quiet ? dim(m.words) : m.words, ...(here && full ? [text && (color && item.color ? paint(palette[item.color], text) : text), chat].filter(Boolean) : [])].join(" · ");
+    const words = [m.quiet ? dim(m.words) : m.words, ...(here && full ? [text && (color && item.color ? paint(palette[item.color], text) : text)].filter(Boolean) : [])].join(" · ");
     return `${before}peer>${color ? paint(status ? palette[status] : AZURE, m.sign) : m.sign} ${words}<link`;
   };
   const tries = [line(2, true), line(2, false), line(1, false), line(0, false)];

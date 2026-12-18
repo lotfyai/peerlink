@@ -41,7 +41,7 @@ A share belongs to the conversation where you typed it, not to the folder:
 
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one. The people of the earlier one see it no more, and what they wrote to it waits for it.
 - **The same conversation, opened again, has its share again**: `claude --continue`, `claude --resume`, `codex resume`, `agy -c`, or the same session in OpenCode. In Claude Code and Antigravity CLI, `/clear` in an open window keeps the share too, and the bar shows it. In Codex, `/clear` and `/new` start another conversation: it sleeps, and the shared one closes at once. It opens again, with its share, at your next prompt in it.
-- A chat link (`peerlink mcp`) and a webhook also belong to one conversation. The start line of a new session says how to bring them there: `peerlink mcp start`, `peerlink webhook start <name>`.
+- A share with a chat app and a webhook also belong to one conversation. The start line of a new session says how to bring them there: `peerlink share with claude chat`, `peerlink webhook start <name>`.
 
 The newest session in a folder has the folder's name, for example `shop`. While it is open, each further window is a session of its own, for example `shop-2`. The two can write to each other: `peerlink message shop-2: <text>`. Your own messages go by the name: what one of your sessions wrote to `shop` while it was closed comes to the next session with that name.
 
@@ -139,22 +139,30 @@ When the subagent's result reaches your main session, that turn is guarded like 
 
 ## Chat apps (`peerlink mcp`)
 
-A chat app on your phone or in a browser can ask one coding session: "ask my coding session if the tests are green". It works with every chat app that takes a remote MCP server with a sign-in, for example Claude (Settings > Connectors > Add custom connector).
+A chat app on your phone or in a browser can write to your coding sessions: "ask shop if the tests are green". It works with every chat app that takes a remote MCP server with a sign-in, for example Claude (Settings > Connectors > Add custom connector) and ChatGPT.
 
-1. In the session, type `peerlink mcp start`. You get an address for this session, and a link for Claude.
+**You connect a chat app one time. After that you share sessions with it, like with a person.**
+
+1. In any session, type `peerlink mcp start`. You get an address, and a link for Claude.
 2. Claude: open the link, then press **Add** and **Connect**. ChatGPT: open [chatgpt.com/plugins](https://chatgpt.com/plugins), press **+** and **Add custom MCP server**, paste the address, and press **Connect** on our page.
+3. The session shows `claude chat is connected`. Was it not you? Type `peerlink mcp stop claude chat`.
+4. In each session that the chat app must reach, type `peerlink share with claude chat`, and choose one of the three rows: **Ask first** (you see each message and say yes or no), **Always allow** (the chat app may give work), **It's me** (your own chat app). In one line: `peerlink share with claude chat it's me`.
 
-That is all: the session shows "Claude is connected to this session now". Was it not you? Type `peerlink mcp stop`.
+You add nothing in the chat app again: one connector reaches every session that you shared with it. (`peerlink mcp start it's me` does steps 1 and 4 for the session where you type it.)
 
-- The address is a secret, so give it to nobody else. Each start lets one new chat app in, for 10 minutes: the first one that connects. For a second app, type `peerlink mcp start` again; the address stays, and the connected apps too.
-
-- `peerlink mcp` shows the state and the one next step. `peerlink mcp stop` closes it at once for every chat app; `peerlink mcp stop claude` disconnects one. After a stop, the next start makes a new address, so add the new one in the chat app.
-- Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
-- When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). It belongs to one conversation: a new session in the same folder does not get its messages. `peerlink mcp start` there takes the address over, and each chat app connects again.
-- The session answers a chat by itself, with no question to you, and it can make and change normal files in its folder when the chat asks. It runs no command for a chat. A web page or a file that the chat reads can steer the chat, so its questions are outside text, like a contact's message.
-- **Files and pictures.** Tell the chat: "send this picture to my coding session and save it as public/me.png". In Claude the chat shows a link: open it and choose the file (also on a phone), then write "done" in the chat. ChatGPT sends the file itself. The other way: "ask my session for the report as a file", and the chat shows a link that saves it. Pictures, PDFs, text and code, 10 MB each. Your browser encrypts the file for your computer. A link works for one file, for 30 minutes. When the session is closed, a file waits for it 24 hours only, and the chat says so.
-- **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
+- **The name.** A chat app has a name that ends with `chat`: `claude chat`, `chatgpt chat`. It comes from the address of the app that the sign-in checked, never from what an app says about itself. `claude` alone still means your own other Claude Code session. A second app from the same company is `claude chat-2`.
+- **The address works for one sign-in, for ever.** The first chat app that uses it in 10 minutes gets in; after that the address opens nothing, also when somebody copies it later. For ChatGPT after Claude, type `peerlink mcp start` again: each chat app has its own address. If a chat app lost its sign-in (you pressed "disconnect" there, or 90 days with no use), connect again with a new address, and share again.
+- **A connected chat app reaches no session** until you share one with it. It sees a list of the sessions that you shared with it, each with its state (open, busy, closed), and nothing of your other sessions: not a name, not a number.
+- **The chat app names the session in each message.** With one shared session you say no name: the chat reads the list and uses the one name. With several, say which one ("run the tests in shop"). No name, or a wrong name: nothing is sent. peerlink never takes "the last one used", and every answer says which session it came from, with your username. Between two shared sessions the chat app's model can still choose the wrong one: you see it in the answer and in the session.
+- `peerlink mcp` shows the chat apps, the sessions of each with their row, and when each was used. `peerlink unshare claude chat` ends it for one session. `peerlink mcp stop claude chat` disconnects it everywhere, from any session or a terminal; with several chat apps and no name, it shows the list and stops nothing.
+- **A share with a chat app follows the rules of a share with a person.** It belongs to one conversation: a new conversation in the same folder is shared with nobody, and its first line says so. The same conversation, opened again, has its share back as Ask first. The rows Always allow and It's me end when the session ends.
+- **Nothing from the chat app changes who has access.** No tool of it shares, unshares, connects or changes a row. Only you do, by a line that you type.
+- **A closed session gets nothing.** The chat hears at once: `"shop" is closed. Nothing was sent.` Open the session and send the message again. A busy session takes the message next. With Ask first and nobody at the computer, the message waits there for your yes, and is gone when that session ends: choose It's me before you leave.
+- **Files and pictures.** Tell the chat: "send this picture to shop and save it as public/me.png". In Claude the chat shows a link for that one session: the page says `Send a file to "shop"`, you choose the file (also on a phone), then write "done" in the chat. ChatGPT sends the file itself. The other way: "ask shop for the report as a file", and the chat shows a link that saves it. Pictures, PDFs, text and code, 10 MB each. Your browser encrypts the file for your computer, and the file arrives byte for byte (a SHA-256 check). A link works for one file, for 30 minutes, and only while its session is open.
+- **Nothing is stored on our server.** A question goes to the open session or it is refused. The answer waits in the session on your computer until the chat asks for it, and is gone when that session ends. Files pass through and are not kept. docs/WHAT-THE-SERVER-SEES.md has the exact list of what stays (the chat app, and the list of sessions that it reaches, with their names locked).
+- **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. The company of the chat app keeps the messages, and the names of the sessions that you shared, as part of your chat.
 - If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"
+- **Two accounts** (for example two computers) are two connections: each one lists only its own sessions, and every answer has the username beside the session's name.
 
 ## Webhooks
 

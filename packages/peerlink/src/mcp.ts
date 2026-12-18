@@ -1,294 +1,355 @@
-// "peerlink mcp": the MCP of this session. A chat app (Claude, ChatGPT and others) that its owner lets in can ask this one
-// session questions. Each session has its own address; "stop" ends it for every app, and the next start makes a new one.
+// "peerlink mcp": connect a chat app (Claude, ChatGPT and others) ONE time. After that the person adds nothing in the chat
+// app again: they share a session with it in that session, like with a person ("peerlink share with claude chat",
+// chat-share.ts), and the chat app names the session in each message.
 //
-// The one door with no end-to-end encryption: a chat app cannot encrypt. The chat server sees a text for the time of one
-// request, then it is sealed for this computer. What comes in is another system's text: its turn is guarded like a turn
-// with a contact's message. This file keeps the addresses and the apps' keys (mcp.json) and has the words for the person.
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { ULID_RE, fromB64, lockFile, mcpProofText, toB64, toB64url, utf8, type McpPlain } from "@peerlink/protocol";
-import { randomBuf, secretSeal } from "@peerlink/protocol/sodium";
+//   peerlink mcp start          a fresh address, for one chat app, one sign-in, in the next 10 minutes
+//   peerlink mcp start it's me  the same, and the first app that signs in gets the session where this was typed, with that row
+//   peerlink mcp                the chat apps that are connected, and the sessions of each
+//   peerlink mcp stop <name>    disconnect one, everywhere
+//
+// An address takes one sign-in, for ever: a copy of it opens nothing after that. A connected chat app reaches no session
+// until the person shares one with it. The one door with no end-to-end encryption: a chat app cannot encrypt. The chat
+// server sees a text for the time of one request, then it is sealed for this computer; nothing is stored there.
+import { chatHash, fromB64, lockChatFirst, toB64url, type ChatRow } from "@peerlink/protocol";
+import { randomBuf } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
-import { answer, done, on, step } from "./say.ts";
+import { changeChat, chatApps, forgetAllChat, freeChatName, loadChat, takeOldFile, usedChat, type Connected } from "./chat-store.ts";
+import { cmd, dropUnknownChats, forgetChatApp, reachOf, rowLabel, rowWords, shareChat } from "./chat-share.ts";
 import { copyToClipboard } from "./clipboard.ts";
-import { allEndpoints, earlierHere, isEndpointId } from "./endpoints.ts";
-import { putCipher } from "./file-transfer.ts";
-import { sizeText, type CheckedFile } from "./files.ts";
-import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, usedMcp } from "./mcp-store.ts";
+import { allEndpoints, isEndpointId } from "./endpoints.ts";
 import { RelayCallError } from "./relay-client.ts";
+import { ago, and, answer, count, done, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
+import { loadContacts, loadState } from "./store.ts";
 
 /** The chat server of peerlink's own relay. Another relay says its own. */
 const CHAT_SERVERS: Record<string, string> = { "https://relay.peerlink-cli.com": "https://chat.peerlink-cli.com" };
-const MAX_ANSWER_BYTES = 140_000;
-/** One new app for each "mcp start", in this time. */
+/** One app for each "mcp start", in this time. */
 const NEW_APP_MS = 10 * 60_000;
+/** A start soon after a connect says who came in (somebody else can have been faster with the address). */
+const JUST_NOW_MS = 30 * 60_000;
 
 export const NO_ENCRYPTION = "Not end-to-end encrypted: our server and the chat company can read it.";
+const OFF = "This peerlink server has no chat apps.";
 
-/** A name from another company's page: letters, digits, spaces and . _ - only. */
-const cleanName = (s: unknown): string => String(s ?? "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40) || "An app";
-
-// ---------------------------------------------------------------- peerlink mcp ...
-
-const OFF = "this peerlink server has no MCP for chat apps";
 const request = async (app: SessionApp, op: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
   if (!app.conn) throw new UserError("peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup");
   return (await app.conn.request(op, args)) as Record<string, unknown>;
 };
+const offline = (e: unknown): boolean => e instanceof RelayCallError && (e.code === "disconnected" || e.code === "timeout" || e.code === "offline");
+
+// ---------------------------------------------------------------- peerlink mcp ...
 
 /**
- * `rest`: the words after "mcp". `typed`: the person typed them. Opening and a number need the person;
- * closing and looking do not.
+ * `rest`: the words after "mcp". `typed`: the person typed them. Connecting needs the person; disconnecting and looking do not
+ * (taking access away is always possible).
  */
 export async function mcpCommand(app: SessionApp, rest: string, typed: boolean): Promise<Record<string, unknown>> {
   const words = rest.trim().replace(/\s+/g, " ");
-  const [first = "", ...more] = words.toLowerCase().split(" ");
-  const name = more.join(" ");
-  if (!words || /^(?:list|status)$/.test(words.toLowerCase())) return isEndpointId(app.session) ? report(app, typed) : everySession();
+  const [first = "", ...more] = words.split(" ");
+  if (!words || /^(?:list|status)$/i.test(words)) return report(app);
   app.assertUserTurn("mcp");
-  if (/^(?:stop|off|close|end)$/.test(first)) return isEndpointId(app.session) ? stop(app, name) : stopAll(app);
-  if (!isEndpointId(app.session)) return { say: "Nothing was opened: each session has its own address. Type this in the session that the chat app can ask: peerlink mcp start" };
-  if (/^(?:start|on|open)$/.test(first) && !name) {
-    const make = () => start(app);
-    // Each start lets somebody in: also the second one needs the person's own words.
-    return typed ? make() : app.whenAsked({ what: `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then ask this session questions, with no other question to you.`, shows: ["chat app", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
+  if (/^(?:stop|off|close|end|disconnect)$/i.test(first)) return stop(app, more.join(" "));
+  const said = rowWords(words);
+  const row = said.row && /^(?:start|on|open|connect)?$/i.test(said.names) ? said.row : null;
+  // The words of the version before that changed the row of a session's chat apps: the row is chosen at the share now.
+  if (row && !said.names) {
+    const one = (await chatApps())[0]?.name ?? "<name>";
+    return { say: `The row is chosen at the share now: ${cmd(`share with ${one} ${rowLabel(row).toLowerCase()}`)}` };
   }
-  return { say: "Type: peerlink mcp, peerlink mcp start or peerlink mcp stop" };
+  if (/^(?:start|on|open|connect)$/i.test(first) && (more.length === 0 || row)) {
+    if (!isEndpointId(app.session)) return { say: `Type this in a coding session: ${cmd(`mcp start${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`)}` };
+    const make = () => start(app, row);
+    // Each start lets somebody in: it needs the person's own words. With a row it also shares this session.
+    if (typed) return make();
+    const what = row
+      ? `Connect a chat app, and share "${app.sessionLabel}" with it (${rowLabel(row)})? The first chat app that uses the new address in 10 minutes gets in${row === "ask" ? ", and you are asked first for each message." : row === "me" ? ". Your agent then takes what comes from it as written by you. Commands too." : ". Your agent then does at once what comes from it. Commands too."}`
+      : "Connect a chat app? The first chat app that uses the new address in 10 minutes gets in. It reaches no session until you share one with it.";
+    return app.whenAsked({ what, shows: ["chat app", ...(row ? [app.sessionLabel] : [])], wish: { act: "mcp", who: [] } }, make);
+  }
+  return { say: `Type: ${cmd("mcp")}, ${cmd("mcp start")} or ${cmd("mcp stop <name>")}` };
 }
 
-async function everySession(): Promise<Record<string, unknown>> {
-  const all = await allEndpoints();
-  const open = (await openMcps()).map((x) => [all.find((e) => e.id === x.session)?.name ?? "a closed session", x.apps.length ? and(x.apps) : "no app connected"] as const);
-  return { say: open.length ? answer("Chat apps can ask these sessions", { groups: [{ title: "Open", rows: open }], next: step("close all of them", "peerlink mcp stop") }) : answer("No chat app can ask a session of yours", { next: step("open one, type in a session", "peerlink mcp start") }) };
-}
-
-async function report(app: SessionApp, typed: boolean): Promise<Record<string, unknown>> {
+/** "peerlink mcp": who is connected, which sessions each one reaches, and when it was used. */
+async function report(app: SessionApp): Promise<Record<string, unknown>> {
   if (app.outsideTurn) return { say: "Your chat apps are not shown here. A message from outside started this turn." };
-  const d = await mcpDoorOf(app.session);
-  if (!d) return { say: answer("No chat app can ask this session", { notes: ["Claude, ChatGPT and others can, when you open it."], next: step("open it", "peerlink mcp start") }) };
-  const who = names(d);
-  const open = (d.until ?? 0) > Date.now();
-  return {
-    say: answer(on(who.length ? `${and(who)} can ask this session` : open ? "Open for one chat app" : "Open, and no chat app is connected"), {
-      facts: [
-        ["Address", d.url],
-        ["New apps", open ? `one more can connect until ${clock(d.until!)}` : "closed, peerlink mcp start lets one more in"],
-      ],
-      notes: ["It answers a chat by itself, and can work on normal files. It runs no command."],
-      next: step("close it", "peerlink mcp stop"),
+  const apps = usedChat() ? await chatApps() : [];
+  const waits = Object.values((await loadChat()).apps).find((a) => !a.key && a.until > Date.now());
+  const waiting = waits ? `One chat app can connect until ${clock(waits.until)}, with the address of your last start.` : null;
+  if (!apps.length) return { say: answer("No chat app is connected", { notes: [waiting ?? "You connect a chat app one time. Then you share any session with it."], next: step("connect one", cmd("mcp start")) }) };
+  // When each one was used last: the server knows it. With no answer in 2 seconds the rows have no time.
+  const used = new Map<string, number>();
+  if (app.conn?.state === "online") {
+    const r = (await Promise.race([app.conn.request("mcp_list", { v: 3 }).catch(() => null), new Promise<null>((d) => setTimeout(() => d(null), 2000).unref())])) as { apps?: Array<{ app: string; last: number }> } | null;
+    for (const a of r?.apps ?? []) used.set(a.app, a.last);
+  }
+  const here = isEndpointId(app.session) ? { session: app.session, helper: process.pid } : undefined;
+  const rows = await Promise.all(
+    apps.map(async (a) => {
+      const reach = await reachOf(a, here);
+      const last = used.get(a.id);
+      return [a.name, `${reach.length ? reach.map((r) => `${r.name} (${rowLabel(r.row).toLowerCase()})`).join(", ") : "no session"}${last === undefined ? "" : `   ${last ? `used ${ago(last)}` : "never used"}`}`] as const;
     }),
-  };
+  );
+  return { say: answer(`${count(apps.length, "chat app")} ${apps.length === 1 ? "is" : "are"} connected`, { groups: [{ title: "Chat apps", rows }], notes: [waiting], next: step("connect one more", cmd("mcp start")) }) };
 }
 
 const clock = (t: number): string => new Date(t).toTimeString().slice(0, 5);
 
-/** Claude's own link for this (claude.com/docs/connectors/building/directory-vs-custom): its dialog opens with both fields filled in. */
-const claudeLink = (url: string, label: string): string => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encodeURIComponent(`peerlink ${label}`)}&connectorUrl=${encodeURIComponent(url)}`;
+/** Claude's own link for this (claude.com/docs/connectors/building/directory-vs-custom): its dialog opens with both fields filled in. The name is the account, never a session. */
+const claudeLink = (url: string, account: string): string => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encodeURIComponent(`peerlink${account ? ` ${account}` : ""}`)}&connectorUrl=${encodeURIComponent(url)}`;
 
-/** The session's name for the sign-in page. The relay stores it, and cannot read it: the key comes from the address. */
-const lockedLabel = (id: string, label: string): string => toB64(secretSeal(utf8(label), createHash("sha256").update(`peerlink session name\n${id}`).digest()));
-const idOf = (url: string | undefined): string | undefined => /\/s\/([A-Za-z0-9_-]{22})$/.exec(url ?? "")?.[1];
+const chatBase = (app: SessionApp, said: unknown): string | undefined => process.env.PEERLINK_CHAT_URL || CHAT_SERVERS[app.identity.relay ?? ""] || (typeof said === "string" ? said : undefined);
+const validBase = (chat: string | undefined): chat is string => !!chat && /^(?:https:\/\/[a-z0-9.-]+(?::\d+)?|http:\/\/(?:127\.0\.0\.1|localhost):\d+)$/i.test(chat);
 
-/** Open the address of this session for one new chat app, for 10 minutes. The apps that are connected stay. */
-async function start(app: SessionApp): Promise<Record<string, unknown>> {
-  if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who opens the MCP. Open it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.");
-  const old = await mcpDoorOf(app.session);
-  // The address of the last conversation in this folder moves here, with no app in it: each app connects again.
-  const doors = new Map((await openMcps()).map((x) => [x.session, x.apps]));
-  const from = old ? undefined : (await earlierHere(app.session)).find((e) => doors.has(e.id));
-  const last = from ? idOf((await mcpDoorOf(from.id))?.url) : undefined;
-  const id = idOf(old?.url) ?? last ?? toB64url(randomBuf(16));
-  if (from && last) {
-    await request(app, "mcp_close", { session: from.id });
-    await changeMcp((f) => void delete f.doors[from.id]);
-  }
-  const save = (url: string, until: number) => changeMcp((f) => void (f.doors[app.session] = { url, at: f.doors[app.session]?.at ?? Date.now(), apps: f.doors[app.session]?.apps ?? {}, until }));
-  const undo = () => changeMcp((f) => void (old ? (f.doors[app.session] = old) : delete f.doors[app.session]));
+/** A fresh address for one chat app, for 10 minutes. `row`: the first app that signs in also gets this session, with that row. */
+async function start(app: SessionApp, row: ChatRow | null): Promise<Record<string, unknown>> {
+  if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who connects a chat app. Type it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.");
+  const apps = usedChat() ? await chatApps() : [];
+  const [addr, id] = [toB64url(randomBuf(16)), toB64url(randomBuf(16))];
+  const until = Date.now() + NEW_APP_MS;
+  // Here first: syncChat of another window closes an address at the server that this computer does not know. One fresh address waits at a time.
+  await changeChat((f) => {
+    for (const [k, a] of Object.entries(f.apps)) if (!a.key) delete f.apps[k];
+    f.apps[id] = { url: "", name: "", host: "", key: "", at: Date.now(), until, opener: app.session, ...(row ? { first: { session: app.session, row } } : {}) };
+  });
+  const undo = () => changeChat((f) => void delete f.apps[id]);
   let chat: string | undefined;
-  let until = Date.now() + NEW_APP_MS;
-  // Here first: syncMcp of another window closes an address at the server that this computer does not know.
-  await save(old?.url ?? "", until);
   try {
-    const r = await request(app, "mcp_open", { hash: createHash("sha256").update(id).digest("hex"), session: app.session, label: lockedLabel(id, app.sessionLabel), v: 2 });
-    chat = process.env.PEERLINK_CHAT_URL || CHAT_SERVERS[app.identity.relay ?? ""] || (typeof r.chat === "string" ? r.chat : undefined);
-    if (typeof r.until === "number") until = Math.min(until, r.until);
+    const r = await request(app, "mcp_open", { app: id, hash: chatHash(addr), session: app.session, v: 3, ...(row ? { first: lockChatFirst(addr, { session: app.sessionLabel, row }) } : {}) });
+    // A server from before (one address for each session) took this as its own kind of start: close that again. It has no chat apps of this kind.
+    if (r.v !== 3) {
+      await undo();
+      await request(app, "mcp_close", { session: app.session }).catch(() => {});
+      throw new UserError(`${OFF} Nothing was opened.`);
+    }
+    chat = chatBase(app, r.chat);
   } catch (e) {
     await undo();
-    if (e instanceof RelayCallError && (e.code === "mcp_off" || /does not know|unknown op/.test(e.message))) throw new UserError(`Nothing was opened: ${OFF} yet.`);
-    if (e instanceof RelayCallError && e.code === "rate_limited") throw new UserError("You have an open MCP in 20 sessions, the most for one person. Nothing was opened. To close one, type in its session: peerlink mcp stop");
+    if (e instanceof RelayCallError && (e.code === "mcp_off" || /does not know|unknown op|is not valid/.test(e.message))) throw new UserError(`${OFF} Nothing was opened.`);
+    if (e instanceof RelayCallError && e.code === "rate_limited" && /chat apps/.test(e.message)) throw new UserError(`${apps.length} chat apps are connected, the most for one account. Nothing was opened. To disconnect one: ${cmd("mcp stop <name>")}`);
     throw e;
   }
-  if (!chat || !/^(?:https:\/\/[a-z0-9.-]+(?::\d+)?|http:\/\/(?:127\.0\.0\.1|localhost):\d+)$/i.test(chat)) {
+  if (!validBase(chat)) {
     await undo();
-    await request(app, "mcp_close", { session: app.session }).catch(() => {});
-    throw new UserError(`Nothing was opened: ${OFF}.`);
+    await request(app, "mcp_close", { app: id }).catch(() => {});
+    throw new UserError(`${OFF} Nothing was opened.`);
   }
-  const url = `${chat}/s/${id}`;
-  await save(url, until);
+  const url = `${chat}/m/${addr}`;
+  await changeChat((f) => {
+    if (f.apps[id]) f.apps[id]!.url = url;
+  });
   const copied = await copyToClipboard(url);
-  const me = (await allEndpoints()).find((e) => e.id === app.session);
-  const window = me?.window === true && !me.convs?.length;
-  const before = last ? doors.get(from!.id)! : [];
+  // (The name in Claude's dialog is the account, never a session: one connector reaches every session that is shared with it.)
+  const account = (await loadState()).username ?? "";
+  // Somebody else can have been faster with the address of the last start: who connected a short time ago?
+  const recent = apps.filter((a) => Date.now() - (a.connected ?? 0) < JUST_NOW_MS).sort((x, y) => (y.connected ?? 0) - (x.connected ?? 0))[0];
+  const will = row === "me" ? `Your chat app will be you in "${app.sessionLabel}" when it connects` : row === "always" ? `Your chat app will be always allowed in "${app.sessionLabel}" when it connects` : row === "ask" ? `Your chat app can write to "${app.sessionLabel}" when it connects, and you are asked first` : null;
   return {
     say: [
-      `Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`,
+      ...(recent ? [`${recent.name} connected ${Math.max(1, Math.round((Date.now() - (recent.connected ?? 0)) / 60_000))} minutes ago. Not you? ${cmd(`mcp stop ${recent.name}`)}`, ""] : []),
+      ...(will ? [will, ""] : []),
+      `Add peerlink in your chat app${copied ? `   ${done("address copied")}` : ""}`,
       "",
       `  ${url}`,
       "",
       "  In Claude, open this, then press Add and Connect:",
-      `  ${claudeLink(url, app.sessionLabel)}`,
+      `  ${claudeLink(url, account)}`,
       "  In ChatGPT: chatgpt.com/plugins > + > Add custom MCP server",
       "",
-      ...(last ? [`  This is the address of your last session here${before.length ? `: ${and(before)} must connect again` : ""}.`] : old ? ["  The address is the same as before, and the connected chat apps stay."] : []),
-      "  Keep it private: the first app that connects in 10 minutes gets in.",
+      "  The address lets one chat app in, one time, in the next 10 minutes.",
+      row ? `  The first chat app that uses it gets "${app.sessionLabel}" (${rowLabel(row)}).` : "  The chat app reaches no session until you share one with it.",
       `  ${NO_ENCRYPTION}`,
-      ...(window ? ["  It ends when you close this window."] : []),
-      `  ${step("close it", "peerlink mcp stop")}`,
     ].join("\n"),
   };
 }
 
-async function stop(app: SessionApp, name: string): Promise<Record<string, unknown>> {
-  const d = await mcpDoorOf(app.session);
-  if (name) {
-    const hit = Object.entries(d?.apps ?? {}).filter(([, a]) => a.name.toLowerCase() === name);
-    if (!hit.length) throw new UserError(`No chat app with the name "${name}" is connected to this session. Nothing was changed.${d && names(d).length ? ` Connected: ${and(names(d))}.` : ""}`);
-    for (const [id] of hit) await request(app, "mcp_app_off", { app: id });
-    await changeMcp((f) => hit.forEach(([id]) => delete f.doors[app.session]?.apps[id]));
-    return { say: answer(done(`${hit[0]![1].name} cannot ask this session any more`), { next: step("close the address too", "peerlink mcp stop") }) };
+/** Tell the chat server to delete the sign-in records of an address that was stopped. false: it did not answer (the address waits for the next try). */
+async function endAddress(url: string): Promise<boolean> {
+  if (!/^https?:\/\/[^/]+\/m\/[A-Za-z0-9_-]{22}$/.test(url)) return true;
+  try {
+    const r = await fetch(`${url}/end`, { method: "POST", signal: AbortSignal.timeout(8000) });
+    await r.body?.cancel().catch(() => {});
+    return r.ok;
+  } catch {
+    return false;
   }
-  // Asked at the server also when nothing is open here: after this answer no address leads to this session.
-  const r = await request(app, "mcp_close", { session: app.session }).catch((e: unknown) => {
-    if (!d && e instanceof RelayCallError && e.code !== "disconnected" && e.code !== "timeout") return { was_open: false };
-    throw e;
-  });
-  await changeMcp((f) => void delete f.doors[app.session]);
-  if (!d && r.was_open !== true) return { say: "No chat app can ask this session" };
-  const who = d ? names(d) : [];
-  return { say: answer(done("No chat app can ask this session now"), { notes: [who.length ? `${and(who)} lost access, and messages that waited are deleted.` : null, "The next start makes a new address."] }) };
 }
 
-async function stopAll(app: SessionApp): Promise<Record<string, unknown>> {
-  const open = await openMcps();
-  if (!open.length) return { say: "No session has an open MCP, so nothing was changed." };
-  for (const x of open) {
-    await request(app, "mcp_close", { session: x.session });
-    await changeMcp((f) => void delete f.doors[x.session]);
+/** The addresses whose sign-in records are still at the chat server: try again. */
+async function endWaiting(): Promise<void> {
+  const waiting = (await loadChat()).ended ?? [];
+  if (!waiting.length) return;
+  const gone: string[] = [];
+  for (const url of waiting) if (await endAddress(url)) gone.push(url);
+  if (gone.length) await changeChat((f) => void (f.ended = (f.ended ?? []).filter((u) => !gone.includes(u))));
+}
+
+/** Disconnect one chat app, everywhere: at the server, in every session's list, and its sign-in records at the chat server. */
+async function disconnect(app: SessionApp, a: Connected): Promise<{ reached: string[]; told: boolean }> {
+  // The computer refuses the app from this moment, whatever the server says.
+  await changeChat((f) => {
+    if (f.apps[a.id]) f.apps[a.id]!.stopped = Date.now();
+  });
+  const reached = await forgetChatApp(app, a.id);
+  let told = false;
+  try {
+    await request(app, "mcp_close", { app: a.id });
+    told = true;
+  } catch (e) {
+    if (!offline(e) && !(e instanceof UserError)) throw e;
   }
-  return { say: done("No chat app can ask a session of yours now") };
+  if (told) {
+    // The server does not know the address any more: now the chat server deletes the grant and the tokens.
+    const ended = await endAddress(a.url);
+    await changeChat((f) => {
+      delete f.apps[a.id];
+      if (!ended) f.ended = [...(f.ended ?? []), a.url].slice(-50);
+    });
+  }
+  return { reached, told };
+}
+
+async function stop(app: SessionApp, name: string): Promise<Record<string, unknown>> {
+  const apps = usedChat() ? await chatApps() : [];
+  // A fresh address that still waits ends too.
+  const fresh = Object.entries((await loadChat()).apps).filter(([, a]) => !a.key);
+  if (!apps.length) {
+    await dropUnknownChats();
+    for (const [id] of fresh) {
+      await request(app, "mcp_close", { app: id }).catch(() => {});
+      await changeChat((f) => void delete f.apps[id]);
+    }
+    return { say: fresh.length ? done("The address of your last start does not work any more") : answer("No chat app is connected", { notes: ["Nothing was changed."], next: step("connect one", cmd("mcp start")) }) };
+  }
+  let a: Connected | undefined;
+  if (name) {
+    const n = name.trim().toLowerCase().replace(/\s+/g, " ");
+    a = apps.find((x) => x.name.toLowerCase() === n) ?? (apps.length === 1 && /^(?:chat|mcp)$/.test(n) ? apps[0] : undefined);
+    if (!a) return { say: answer(`No chat app with the name ${name.trim()} is connected`, { notes: [`Nothing was changed. Connected: ${and(apps.map((x) => x.name))}.`] }) };
+  } else if (apps.length === 1) a = apps[0];
+  // Several: the list, and nothing stops (the way back from a stop is long: a new address, the chat app again, each share again).
+  if (!a) return { say: answer(`${count(apps.length, "chat app")} are connected`, { groups: [{ title: "Type the line of the one to disconnect", rows: apps.map((x) => [cmd(`mcp stop ${x.name}`)] as const) }], notes: ["Nothing was changed."] }) };
+  const r = await disconnect(app, a);
+  return {
+    say: answer(done(`${a.name} is disconnected`), {
+      notes: [`${r.reached.length ? `It reached ${and(r.reached)}.` : "It reached no session."} Its address does not work any more.`, r.told ? null : "The server hears it when this computer is online. This computer refuses the chat app from now on."],
+      next: step("connect a chat app again", cmd("mcp start")),
+    }),
+  };
 }
 
 // ---------------------------------------------------------------- from the relay
 
+/** Every name that a chat app must not take: the other chat apps, the contacts, the person's own sessions. */
+async function takenNames(but: string): Promise<string[]> {
+  return [...Object.entries((await loadChat()).apps).flatMap(([id, a]) => (id !== but && a.name ? [a.name] : [])), ...(await loadContacts()).map((c) => c.name), ...(await allEndpoints()).map((e) => e.name)];
+}
+
 /**
- * A chat app came in (the relay's notice "mcp_connected"). The line for the person, or null when this computer does not
- * agree: no start in the last 10 minutes, or an app came already. Then the app is put out again: the server alone can let
- * nobody in. `open`: decrypts with this person's keys.
+ * A chat app signed in (the relay's notice "mcp_connected"). The line for the person, or null when this computer does not
+ * agree: no start in the last 10 minutes for this id, or an app came already. Then the app is put out again: the server
+ * alone can let nobody in. `open`: decrypts with this person's keys. The app's key and the host that the sign-in checked
+ * come sealed by the chat server for this computer: the relay can change neither.
  */
-export async function onConnected(app: { session: string; conn: SessionApp["conn"] }, data: Record<string, unknown> | undefined, open: (sealed: Uint8Array) => Promise<Uint8Array | null>): Promise<string | null> {
+export async function onConnected(app: SessionApp, data: Record<string, unknown> | undefined, open: (sealed: Uint8Array) => Promise<Uint8Array | null>): Promise<string | null> {
   const id = typeof data?.app === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(data.app) ? data.app : null;
   if (!id || typeof data?.box !== "string") return null;
-  const host = typeof data.host === "string" && /^[A-Za-z0-9 .:-]{1,100}$/.test(data.host) ? data.host : "";
-  const name = `${cleanName(data.app_name)}${data.known === true || !host ? "" : ` (${host.slice(0, 60)}, not known to peerlink)`}`;
   let key = "";
+  let host = "";
+  let local = false;
   try {
-    const v = JSON.parse(Buffer.from((await open(fromB64(data.box))) ?? []).toString("utf8")) as { key?: unknown };
+    const v = JSON.parse(Buffer.from((await open(fromB64(data.box))) ?? []).toString("utf8")) as { key?: unknown; host?: unknown; local?: unknown };
     if (typeof v.key === "string" && fromB64(v.key).length === 32) key = v.key;
+    host = typeof v.host === "string" && /^[A-Za-z0-9.-]{1,100}$/.test(v.host) ? v.host.toLowerCase() : "";
+    local = v.local === true;
   } catch {
     /* not for this computer */
   }
+  const before = await chatApps();
+  const name = freeChatName(host, local, await takenNames(id));
   let ok = false;
-  await changeMcp((f) => {
-    const d = f.doors[app.session];
+  let first: { session: string; row: ChatRow } | undefined;
+  await changeChat((f) => {
+    const a = f.apps[id];
     // (The notice can come a little late: the clock of the server decides the exact end.)
-    ok = !!key && !!d && !d.apps[id] && (d.until ?? 0) > Date.now() - 2 * 60_000;
+    ok = !!key && (local || !!host) && !!a && !a.key && !a.stopped && a.until > Date.now() - 2 * 60_000;
     if (!ok) return;
-    d!.until = 0;
-    d!.apps[id] = { key, name, at: Date.now() };
+    first = a!.first;
+    f.apps[id] = { url: a!.url, name, host: local ? "an app on this computer" : host, key, at: a!.at, until: 0, connected: Date.now() };
   });
-  if (ok) return `${name} is connected to this session now. Not you? peerlink mcp stop`;
-  await app.conn?.request("mcp_app_off", { app: id }).catch(() => {});
-  return null;
+  if (!ok) {
+    await app.conn?.request("mcp_close", { app: id }).catch(() => {});
+    return null;
+  }
+  const a = (await chatApps()).find((x) => x.id === id)!;
+  const notYou = `Not you? ${cmd(`mcp stop ${name}`)}`;
+  // "peerlink mcp start <row>": the person's typed choice in that session, for the first app that signs in.
+  if (first && isEndpointId(first.session)) {
+    const r = await shareChat(app, a, first.row, first.session).catch(() => null);
+    if (r && !r.full && !r.gone) return `${name} is connected (at ${a.host}), and ${first.row === "me" ? "it is you in this session" : first.row === "always" ? "it is always allowed in this session" : "it can write to this session (you are asked first)"}. ${notYou}`;
+  }
+  // The same name two times: the person had an app from this host already (two accounts there, or a lost sign-in).
+  const older = before.find((x) => name.startsWith(`${x.name}-`));
+  if (older) return `${name} is connected. You have ${older.name} already. To keep only the new one: ${cmd(`mcp stop ${older.name}`)}`;
+  return `${name} is connected (at ${a.host}). It reaches no session yet. ${notYou} To share this session with it: ${cmd(`share with ${name}`)}`;
 }
 
-/** A question of a chat app, opened. Only an app of this session, with its own proof, gets in. */
-export async function checkQuestion(session: string, env: { id: string; from: string }, raw: string): Promise<{ text: string; name: string; file?: string }> {
-  const p = JSON.parse(raw) as Partial<McpPlain>;
-  if (p.t !== "mcp" || p.id !== env.id || `mcp:${p.app}` !== env.from || typeof p.text !== "string" || !p.text.trim() || typeof p.proof !== "string" || (p.file !== undefined && (typeof p.file !== "string" || !ULID_RE.test(p.file)))) throw new Error("bad message of a chat app");
-  const a = await chatApp(session, env.from);
-  if (!a) throw new Error("a chat app that is not connected to this session");
-  const want = createHmac("sha256", fromB64(a.key)).update(mcpProofText(p.id, p.text, p.file)).digest();
-  const got = Buffer.from(p.proof, "hex");
-  if (got.length !== want.length || !timingSafeEqual(got, want)) throw new Error("the message was not made by the chat app");
-  return { text: p.text, name: a.name, ...(p.file ? { file: p.file } : {}) };
-}
-
-/** Send an answer. Only this app's own token opens it. */
-export async function sendAnswer(app: SessionApp | { session: string; conn: SessionApp["conn"] }, code: string, msgId: string, text: string): Promise<Record<string, unknown>> {
-  const a = await chatApp(app.session, code);
-  if (!a || !app.conn) throw new UserError("This chat app is not connected to this session any more, so nothing was sent.");
-  const bytes = utf8(text);
-  if (bytes.length > MAX_ANSWER_BYTES) throw new UserError(`This answer is too long for a chat (${Math.round(bytes.length / 1000)} KB, the most is ${MAX_ANSWER_BYTES / 1000} KB). Nothing was sent. Send a shorter one.`);
+/**
+ * Connected: both sides must agree. An app at the server that this computer does not have is disconnected there (its notice
+ * did not arrive, or the key file was lost); an app here that the server does not know is forgotten (new keys, 90 days with
+ * no use); a stop that the server did not hear is told now. This computer's list never opens more than the person typed.
+ * Returns lines for the person.
+ */
+export async function syncChat(app: SessionApp): Promise<string[]> {
+  const lines: string[] = [];
+  // The file of the version before: every old address ended at the server already (its tables are gone).
+  if (await takeOldFile()) lines.push(`Your chat apps must connect one time again: ${cmd("mcp start")}`);
+  if (!usedChat() || app.conn?.state !== "online") return lines;
+  let server: Array<{ app: string; connected: boolean; created: number }>;
   try {
-    await app.conn.request("mcp_answer", { id: msgId, box: toB64(secretSeal(bytes, fromB64(a.key))) });
+    const r = (await app.conn.request("mcp_list", { v: 3 })) as { apps?: Array<{ app: string; connected: boolean; created: number }> };
+    // (A server from before answers with its own list: nothing to compare with.)
+    if (!Array.isArray(r.apps)) return lines;
+    server = r.apps;
   } catch (e) {
-    if (e instanceof RelayCallError && e.code === "not_found") throw new UserError("This message is not open any more (messages of a chat stay for 7 days). Nothing was sent.");
+    // (A server with no chat apps, or an older one: nothing to compare.)
+    if (e instanceof RelayCallError && (e.code === "mcp_off" || /does not know|unknown op/.test(e.message))) return lines;
     throw e;
   }
-  return { status: "sent", to: a.name, say: done(`Answered ${a.name}`) };
-}
-
-/**
- * A file for the person of a chat: it is locked here with a fresh key, and the key stands only in the link. Returns the
- * line for the answer. (The answer goes through the chat: its company can read the link.)
- */
-export async function fileForChat(app: { session: string; conn: SessionApp["conn"] }, code: string, f: CheckedFile, origin: string): Promise<string> {
-  const base = /^(https?:\/\/[^/]+)\/s\//.exec((await mcpDoorOf(app.session))?.url ?? "")?.[1];
-  if (!base || !app.conn) throw new UserError("This chat app is not connected to this session any more, so nothing was sent.");
-  const [key, link] = [randomBuf(32), toB64url(randomBuf(16))];
-  const conn = app.conn;
-  try {
-    await putCipher(await lockFile({ name: f.name, bytes: f.bytes }, key), {
-      request: (op, args) => conn.request(op, args, 60_000),
-      origin,
-      to: code,
-      toSession: app.session,
-      onBytes: () => {},
-      done: { link: createHash("sha256").update(link).digest("hex") },
-    });
-  } catch (e) {
-    // (An older server takes only codes of people there.)
-    if (e instanceof RelayCallError && e.code === "bad_request") throw new UserError("This peerlink server cannot give files to a chat app yet. Nothing was sent.");
-    throw new UserError(`${f.name} was not sent: ${(e as Error).message.replace(/^\w+: /, "")}. Nothing was sent.`);
+  const known = new Map(server.map((a) => [a.app, a]));
+  const local = (await loadChat()).apps;
+  const old = (t: number) => Date.now() - t > 60_000;
+  // (Another window can be between its two steps right now: only what is older than a minute.)
+  for (const [id, a] of Object.entries(local)) {
+    if (a.stopped) {
+      await app.conn.request("mcp_close", { app: id }).catch(() => {});
+      const ended = await endAddress(a.url);
+      await changeChat((f) => {
+        delete f.apps[id];
+        if (!ended) f.ended = [...(f.ended ?? []), a.url].slice(-50);
+      });
+    } else if (a.key && !known.get(id)?.connected && old(a.connected ?? a.at)) {
+      await forgetChatApp(app, id);
+      await changeChat((f) => void delete f.apps[id]);
+      await endAddress(a.url);
+      lines.push(`${a.name} is not connected any more. To connect a chat app again: ${cmd("mcp start")}`);
+    } else if (!a.key && !known.has(id) && old(a.at)) await changeChat((f) => void delete f.apps[id]);
   }
-  return `File ${f.name} (${sizeText(f.bytes.length)}). The user opens this link to save it (it works until the file is saved, at most 24 hours): ${base}/f/${link}#${toB64url(key)}`;
+  for (const s of server) {
+    const a = local[s.app];
+    // An app that only the server let in (this computer has no key for it) gets no answer here: it goes there too.
+    if ((!a || (s.connected && !a.key)) && old(s.created)) await app.conn.request("mcp_close", { app: s.app }).catch(() => {});
+  }
+  await dropUnknownChats().catch(() => {});
+  await endWaiting().catch(() => {});
+  return lines;
 }
 
-/**
- * Connected: both sides must agree. An address at the server that this computer does not have is closed (a window that
- * ended, a restored identity); an address here that the server closed (new keys) is forgotten.
- */
-export async function syncMcp(app: { conn: SessionApp["conn"] }): Promise<string[]> {
-  if (!usedMcp() || app.conn?.state !== "online") return [];
-  const server = ((await app.conn.request("mcp_list", { v: 2 })) as { doors: Array<{ session: string; apps: Array<{ app: string; created: number }> }> }).doors;
-  const known = new Map(server.map((d) => [d.session, new Set(d.apps.map((a) => a.app))]));
-  const ended: string[] = [];
-  const now = await changeMcp((f) => {
-    for (const [session, d] of Object.entries(f.doors)) {
-      // (Another window can be between its two steps right now.)
-      const apps = known.get(session);
-      if (!apps) {
-        if (Date.now() - d.at > 60_000) {
-          delete f.doors[session];
-          ended.push(session);
-        }
-        continue;
-      }
-      for (const [id, a] of Object.entries(d.apps)) if (!apps.has(id) && Date.now() - a.at > 60_000) delete d.apps[id];
-    }
-  });
-  for (const session of known.keys()) if (!now.doors[session]) await app.conn.request("mcp_close", { session });
-  // An app that this computer never let in (its notice did not arrive) gets no answer here: it goes there too.
-  for (const d of server) for (const a of d.apps) if (now.doors[d.session] && !now.doors[d.session]!.apps[a.app] && Date.now() - a.created > 60_000) await app.conn.request("mcp_app_off", { app: a.app });
-  return ended;
+/** New keys: the server disconnected every chat app, because each app's key was sealed for the old key. How many there were. */
+export async function forgetChatAtNewKeys(app: SessionApp | null): Promise<number> {
+  const n = usedChat() ? (await chatApps()).length : 0;
+  for (const a of n ? await chatApps() : []) await forgetChatApp(app, a.id);
+  for (const url of await forgetAllChat()) void endAddress(url);
+  return n;
 }

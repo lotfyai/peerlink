@@ -1,19 +1,24 @@
-// peerlink's door for chat apps: one remote MCP server address for each coding session ("peerlink mcp start").
+// peerlink's door for chat apps: a remote MCP server. A person connects a chat app ONE time, with one address, and then
+// shares coding sessions with it ("peerlink share with claude chat"). The chat app names the session in each call.
 //
-//   POST /s/<address id>          MCP, only with a token of the sign-in (mcp.ts, tools.ts)
+//   POST /m/<address id>          MCP, only with a token of the sign-in (mcp.ts, tools.ts)
+//   POST /m/<address id>/end      deletes the sign-in records of an address that its owner stopped (signin.ts)
 //   /.well-known/..., /oauth/...  the sign-in protocol (signin.ts, workers-oauth-provider)
-//   /f/<link>                     one file for the session, or from it (files.ts)
 //   /authorize                    the page with the button "Connect"
+//   /f/<link>                     one file for a session, or from it (files.ts)
+//   /s/<...>                      an address of the version before: one page that says so
 //
 // Texts are here in memory for the time of one request: a question is sealed to the owner's key at once, and an answer
-// opens only with the key inside the app's token. Nothing readable is stored or logged.
-import { DOOR, doorUrl, type Env, type Props } from "./door.ts";
+// opens only with the key inside the app's token. Nothing readable is stored or logged. The relay gets only the hash of
+// an address and of a link.
+import { ADDR, addrUrl, type Env, type Props } from "./door.ts";
 import { LINK, fileRoute } from "./files.ts";
 import { handleMcp } from "./mcp.ts";
-import { addressPage, endPage } from "./page.ts";
-import { authorize, challenge, endGrant, isKnown, protocolRoutes, resourceMetadata, server } from "./signin.ts";
+import { addressPage, endPage, oldAddressPage } from "./page.ts";
+import { authorize, challenge, endAddress, endGrant, isKnown, protocolRoutes, resourceMetadata, server } from "./signin.ts";
 
-const tooMany = (): Response => new Response(JSON.stringify({ error: "rate_limited" }), { status: 429, headers: { "content-type": "application/json", "retry-after": "60" } });
+const json = (body: unknown, status: number, headers: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+const tooMany = (): Response => json({ error: "rate_limited" }, 429, { "retry-after": "60" });
 
 async function limited(env: Env, key: string): Promise<boolean> {
   return env.RL ? !(await env.RL.limit({ key })).success : false;
@@ -35,30 +40,44 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const p = url.pathname;
   const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
 
-  const door = /^\/s\/([^/]+)\/?$/.exec(p)?.[1];
-  if (door !== undefined) {
-    if (!DOOR.test(door) || p.endsWith("/")) return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } });
-    if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) return addressPage(doorUrl(env, door));
-    if (foreignOrigin(req, env)) return new Response(JSON.stringify({ error: "forbidden_origin" }), { status: 403, headers: { "content-type": "application/json" } });
-    // (By address, not by network: all people of one chat company come from the same few networks.)
-    if (await limited(env, `door:${door}`)) return tooMany();
-    const token = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
-    if (!token) return challenge(env, door, false);
-    const t = await server(env, door).validateToken<Props>(doorUrl(env, door), token, env);
-    if (!t || t.props.door !== door) return challenge(env, door, true);
-    return handleMcp(req, env, t.props, () => ctx.waitUntil(endGrant(env, t.props).catch(() => {})));
+  const end = /^\/m\/([^/]+)\/end$/.exec(p)?.[1];
+  if (end !== undefined) {
+    if (req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
+    // (No token: it has the limit of the page.)
+    return (await limited(env, `page:${ip}`)) ? tooMany() : endAddress(env, end);
   }
 
-  const meta = /^\/\.well-known\/oauth-protected-resource\/s\/([^/]+)$/.exec(p)?.[1];
-  if (meta !== undefined) return DOOR.test(meta) && req.method === "GET" ? resourceMetadata(env, meta) : new Response(null, { status: 404 });
+  const addr = /^\/m\/([^/]+)\/?$/.exec(p)?.[1];
+  if (addr !== undefined) {
+    if (!ADDR.test(addr) || p.endsWith("/")) return json({ error: "not_found" }, 404);
+    if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) return addressPage(addrUrl(env, addr));
+    if (foreignOrigin(req, env)) return json({ error: "forbidden_origin" }, 403);
+    // (By address, not by network: all people of one chat company come from the same few networks.)
+    if (await limited(env, `addr:${addr}`)) return tooMany();
+    // No token: 401, and the relay is not called. A made-up token costs one read of the store.
+    const token = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+    if (!token) return challenge(env, addr, false);
+    const t = await server(env, addr).validateToken<Props>(addrUrl(env, addr), token, env);
+    // A token is good for its own address only.
+    if (!t || t.props.addr !== addr) return challenge(env, addr, true);
+    return handleMcp(req, env, t.props, () => ctx.waitUntil(endGrant(env, t.props).catch(() => {})), Number(env.WAIT_MS) || undefined);
+  }
+
+  // One address for each session was the version before. Its tokens open nothing.
+  if (/^\/s\/[^/]+\/?$/.test(p)) return req.method === "GET" || req.method === "HEAD" ? oldAddressPage() : json({ error: "gone", message: "This address is from an older peerlink. In a coding session, type: peerlink mcp start" }, 410);
+
+  const meta = /^\/\.well-known\/oauth-protected-resource\/m\/([^/]+)$/.exec(p)?.[1];
+  if (meta !== undefined) return ADDR.test(meta) && req.method === "GET" ? resourceMetadata(env, meta) : new Response(null, { status: 404 });
 
   const link = LINK.exec(p);
   if (link) return (await limited(env, `file:${ip}`)) ? tooMany() : fileRoute(req, env, link[1]!, link[2]);
 
   if (p === "/authorize") return (await limited(env, `page:${ip}`)) ? tooMany() : authorize(req, env);
-  if (p.startsWith("/.well-known/oauth-authorization-server") || p.startsWith("/oauth/")) return protocolRoutes(req, env, ctx);
-  if (p === "/" && req.method === "GET") return endPage("peerlink for chat apps", "This server connects a chat app to one coding session. In a coding session with peerlink, type: peerlink mcp", 200);
-  return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } });
+  // The sign-in's own routes that write (a registration, a token): the same number for one network as the page.
+  if (p.startsWith("/oauth/")) return (await limited(env, `oauth:${ip}`)) ? tooMany() : protocolRoutes(req, env, ctx);
+  if (p.startsWith("/.well-known/oauth-authorization-server")) return protocolRoutes(req, env, ctx);
+  if (p === "/" && req.method === "GET") return endPage("peerlink for chat apps", "This server connects a chat app to your coding sessions. In a coding session with peerlink, type: peerlink mcp", 200);
+  return json({ error: "not_found" }, 404);
 }
 
 export default {

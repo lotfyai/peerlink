@@ -6,7 +6,7 @@ repository, table by table. Where the server sees something, the page says so.
 
 **It describes the code of this branch: version 0.3.0-rc.17 plus the first parts of the change "nothing stored on the
 server".** Each part of that change turns one "stores" line below into "nothing", and this page changes with it. Done so
-far: a message between two sessions. A test plays a day and then reads every table of
+far: a message between two sessions, and everything of a chat app (its questions, its answers, its files). A test plays a day and then reads every table of
 every object, the bucket and the KV store (`packages/relay/test/day-storage.test.ts`). It holds the list of what may stay,
 column by column, and the list of what is still stored today with the step that removes each entry; anything else fails
 it. A command that lets the operator of any peerlink server run the same check on the real storage comes with the last
@@ -28,11 +28,30 @@ public key; the server cannot open it.
 | **Your own sessions on two computers** | **Yes**, the same as a message. | The same as a message; both sides have your code. | The same as a message. |
 | **A webhook** (GitHub, Stripe, GitLab, your script) | **No.** The service sends plain HTTPS to our server. | **The whole body and its headers, in plain text, in memory for the time of one request.** The server checks the signature, keeps the allowed fields, and seals the result for your key. | The sealed event in `envelopes` (as a message). In `hooks`: the webhook's name (in plain text), a hash of its address and the address itself sealed for you, the session id, the kind of signature, **the signing secret of the service in plain text** (for GitHub Actions: the repository, branch and workflow that may send), header names, which fields may pass, the time of the last event. In `hook_dedupe`: the delivery id of the service or a hash of the body, for 15 minutes to 30 days, against a second delivery. |
 | **A file with a webhook event** | **No**: the server has the file in plain bytes for one request, then seals it. | The file. | The sealed file in R2, as a file. |
-| **A chat app** (Claude, ChatGPT and others, through MCP) | **No.** The chat company's server is the other end and has the text. | **The question and the answer in plain text, in the chat Worker's memory for one request.** The Worker seals the question for your session's key at once. | The sealed question in `envelopes`. In `mcp_msgs`: id, state and times of each question, 7 days (1 day after it was read). In `mcp_answers`: **the sealed answers** until they are read, at most 7 days. In `mcp_doors`, `mcp_apps`, `mcp_new`, `mcp_can`: a hash of the address, a hash of each app's key, the session id, 90 days without use. In the KV store `OAUTH_KV` of the chat Worker: what the sign-in (OAuth) needs: the app's registration (name, addresses to return to), the grant and hashes of tokens, 90 days. |
-| **A file to or from a chat app** | To your session: **yes from your browser** (the page encrypts it for your session). From your session to the chat: the Worker opens it to hand it over. | The size; for a file to the chat, the bytes for one request. | The encrypted file in R2 and a row in `mcp_links`, 30 minutes for the link, at most 24 hours for the file. |
+| **A chat app** (Claude, ChatGPT and others, through MCP) | **No.** The chat company's server is the other end and has the text. | **The question and the answer in plain text, in the chat Worker's memory for one request.** The Worker seals the question for your computer's key at once, and gives the relay only the **hash** of the chat app's address. The relay sees: the hash of the address, the id of the chat app, a tag of the session's name (a keyed hash that it cannot turn back into the name), the size, the time. Never the name of a session, and never the plain address. | **No question and no answer** (from 0.3.0 on). A question goes to the session if that is open in this moment, or it is refused: a closed session gets nothing, and the chat app hears at once "closed. Nothing was sent". The answer waits in the memory of the session's helper on your computer until the chat app asks for it, and is gone when that session ends. What is stored is the list below ("What a connected chat app leaves at the server"). |
+| **A file to or from a chat app** | To your session: **yes from your browser** (the page encrypts it for your computer, with the SHA-256 of the file inside; `curl` and ChatGPT's own file store give the plain file to the chat Worker, which encrypts it at once). From your session to the chat: the file is locked on your computer with a key that stands only in the link. | The size; for a file that did not come from the page, the bytes in the chat Worker's memory for one request. The relay passes the encrypted bytes through your session's open connection and compares their SHA-256 with what your computer says it got. | **Nothing of the file.** No object in the bucket, no row of a file. For the time of a link (30 minutes for a file to the session, at most 24 hours for a file from it, and never longer than the session is open): the hash of the link, the session id and the id of the chat app, table `chat_links`. |
 | **An invite link** | The words in it (your name, your keys) are encrypted with the secret part of the link, which the server never gets. | That a link was made and used, by which codes, and when. | `invites`: a hash of the link, the encrypted words, its end (24 hours, at most 7 days). `invites_used`: who used it, until the same end. |
 | **A username** | No. It is public by its nature. | The name and your code. | `usernames`, `own_names`: the name with your code, **for ever**, also after you leave (nobody else can take it). |
 | **A checked mail address** (`peerlink email`) | No. | The address, for the moment of sending the code. The mail company (Cloudflare) sees the address, the text and the time, and keeps its own record for up to 30 days. | `emails`: two keyed hashes of the address (the key is a secret of the Worker, not in the database). `mail_code`: a hash of the code for 15 minutes. `mails_to`: counts. A replaced address goes after 7 days. Never the address. |
+
+## What a connected chat app leaves at the server
+
+You connect a chat app one time (`peerlink mcp start`), with an address that works for one sign-in. After that you share
+sessions with it, one by one (`peerlink share with claude chat`). This is all that the server holds for it:
+
+| Stored | Where | Form | Until | You remove it with |
+| --- | --- | --- | --- | --- |
+| The address of the chat app | `mcp` (directory), `chat_apps.addr` (your mailbox) | **a hash** | you disconnect it, or 90 days with no use | `peerlink mcp stop <name>`, `peerlink uninstall`, new keys |
+| The chat app | `chat_apps` | a random id (your computer made it); **a hash of its key** (the key itself is on your computer and inside the chat app's token); two times (made, last used) | the same | the same |
+| Its counts | `chat_apps` | four numbers: the hour and its count, the day and its count (for 30 messages an hour and 200 a day) | the same | the same |
+| The 10 minutes of a new address | `chat_apps` | the end time; the id of the session where you typed the start; only after `peerlink mcp start <row>`: that session's name and the row, **locked** with a key from the address itself (the relay has only the hash of the address, so it cannot open them) | the sign-in, or 10 minutes | it ends by itself |
+| Which session it reaches | `chat_shares` | the session id (random); a tag of the session's name (a keyed hash); **the session's name, locked** with the chat app's key, which the relay does not have; a time | you unshare it; a new conversation in that folder; 30 days in which the server did not see that session | `peerlink unshare <name>`, `peerlink mcp stop <name>` |
+| A link for one file | `chat_links`, `mcp` (directory) | the hash of the link, the session id, the id of the chat app, the end time | the file was saved, 30 minutes (to the session) or 24 hours (from it) | it ends by itself |
+| The sign-in | KV store `OAUTH_KV` of the chat Worker, keys `grant:` and `token:` | under the **hash** of the address: the id of the chat app, the id of its registration, hashes of its tokens, and the app's key and your public key **encrypted with the token**. The sign-in library also writes **the address itself** into the grant (`resource`); it opens nothing after the one sign-in | you disconnect it (`peerlink mcp stop` tells the chat Worker to delete these records); if that call did not arrive: the chat app's next call, or 90 days with no use | `peerlink mcp stop <name>`, `peerlink uninstall` |
+| The chat app's registration | KV store, keys `client:` | the name and the return addresses that the chat app gave; nothing of you | 90 days with no use | it holds nothing of you |
+
+The locked name is the one sealed text that this part keeps at the server: without it the chat app could not show you the
+name of a closed session. No question, no answer and no file is in this list.
 
 ## Everything else that is stored
 
@@ -47,7 +66,7 @@ public key; the server cannot open it.
 | A hash of each signed request of the last minutes, against a replay | `seen_sigs` | about 10 minutes |
 | Counts for one network address: a hash of the address that is keyed with the day | `ip_codes` | until the next day |
 | Sums of requests and rows for the whole server, for the monthly limit | `usage` | 14 days |
-| Where a webhook address, a chat address or an invite belongs: its hash and a code | `hooks`, `mcp`, `invites` (directory) | as long as the thing itself |
+| Where a webhook address, the address of a chat app, a link for a file of a chat, or an invite belongs: its hash and a code | `hooks`, `mcp`, `invites` (directory) | as long as the thing itself |
 
 ## Logs
 
@@ -75,10 +94,16 @@ must not need that trust, and where it still does, this page says it:
 - It can drop or delay anything, and nothing tells you that a message never came.
 - It can read webhook bodies and chat texts, because those arrive in plain text. It could invent a webhook event, because
   the server seals those itself; your helper takes such an event only for a webhook that you made, as untrusted data.
+- It cannot make a message of your chat app (it has only the hash of the app's key), cannot give a message for one
+  session to another one, and cannot give it later: your computer checks the session and the time in each message, and
+  its own list of shared sessions decides.
+- It could show a chat app the locked name of a session again after you unshared it. A message for that session is
+  refused by your computer.
 - It can see who talks to whom, when, and how much.
 
 ## Deleting your data
 
 `peerlink uninstall` deletes everything of your code at the server: keys, contacts, shares, waiting messages, webhooks,
-chat addresses, invites and files. Two things stay: your username with your old code, and a hash of your last keys (both
+chat apps with their addresses and shares, invites and files. For each chat app it also tells the chat Worker to delete the
+sign-in records (if the computer is offline at that moment, they go at the chat app's next call, or after 90 days with no use). Two things stay: your username with your old code, and a hash of your last keys (both
 so that nobody can take your place). What other people have stays with them.

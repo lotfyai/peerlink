@@ -23,7 +23,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
 import { readApproval, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -163,6 +163,9 @@ export function guardDecision(
       return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd)) ? null : deny(needsUser.message + noProjectText(cwd));
     default: {
       if (PLAIN.has(action)) return null;
+      // peerlink's tools for a chat app, of any MCP server (OpenCode names a tool <server>_<tool>): never in a turn that outside
+      // text started. (The helper's own "peerlink_list_sessions" is another tool: the sessions that contacts share.)
+      if (action !== "peerlink_list_sessions" && isChatTool(action)) return deny(chatToolRefusal(from));
       if (action.startsWith("peerlink_")) {
         const t = action.slice("peerlink_".length);
         if (OWN_PLAIN.has(t) || OWN_SEND.has(t)) return null;

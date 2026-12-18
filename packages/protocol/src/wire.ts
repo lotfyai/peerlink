@@ -49,20 +49,3 @@ export interface SendResult {
   /** The session is not shared with the sender, so the answer does not say if it is open ("queued" in any case). */
   hidden?: true;
 }
-
-/** A message that a chat app sent to one session ("peerlink mcp"). Sealed to the owner by the chat Worker. */
-export interface McpPlain {
-  t: "mcp";
-  id: string;
-  /** The app the owner let in (its id is public to the relay; its key is not). */
-  app: string;
-  text: string;
-  at: number;
-  /** HMAC-SHA256 (hex) of mcpProofText() with the app's key: the relay has only the key's hash, so it can make no message. */
-  proof: string;
-  /** A file comes with it: the id of the file at the relay (outside-file.ts). */
-  file?: string;
-}
-
-/** What the proof of a chat app's message covers. (Ids have no line breaks: no message without a file looks like one with a file.) */
-export const mcpProofText = (id: string, text: string, file?: string): string => (file ? `file\n${file}\n${id}\n${text}` : `${id}\n${text}`);

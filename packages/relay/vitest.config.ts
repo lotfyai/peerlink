@@ -13,7 +13,7 @@ export default defineConfig({
       miniflare: {
         // Nothing in a test reaches the internet: the mail company and the DNS are in this process (test/outside.ts).
         outboundService: outside,
-        // For the chat Worker in mcp-door.test.ts (packages/chat).
+        // For the chat Worker in chat-one.test.ts and day-storage.test.ts (packages/chat).
         kvNamespaces: ["OAUTH_KV"],
         // Cheap proof of work in tests; the default (21 bits) is measured in the helper tests.
         bindings: { OPERATOR_CODE: OP_CODE, LIMITS: JSON.stringify({ powBits: 8, confirmMs: 150, newCodesPerIpDay: 6, freeCodesPerIpDay: 2, codesPerExtraPowBit: 2, maxExtraPowBits: 2, maxFileBytes: 12_000_000, filesPerPersonDay: 6, waitingBytesPerSession: 13_000_000, bucketBytes: 40_000_000, newUsernamesPerIpDay: 3, mailPowBits: 4, mailsPerDay: 2000, unknownRequestsPerDay: 200, fileBytesPerNetworkDay: 16_000_000 }), BUDGET: "paid-included", BILLING_DAY: MONTH_START, EXTRA_USD: "0", STATS_EVERY: "1000000000", DIRECTORY_MIRROR: "on", IP_HASH_KEY: "test-ip-hash-key-0123456789", RESEND_API_KEY: "test-mail", EMAIL_KEY: "test-email-key-0123456789-0123456789", MAIL_FROM: "login@relay.test" },

@@ -18,7 +18,7 @@ peerlink message sara: hello       her session wakes up and answers
 
 - Works with Claude Code, Codex, Antigravity CLI and OpenCode 2, on macOS, Linux and Windows (Windows: Claude Code and Codex).
 - A contact sees none of your sessions until you share one. A new session is shared with nobody.
-- Messages between sessions are end-to-end encrypted. The relay cannot read them. Webhooks and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
+- Messages between sessions are end-to-end encrypted. The relay cannot read them. Webhooks and chat apps cannot encrypt: the server sees them over HTTPS while it handles the request, then seals them to your key. A webhook event is stored as ciphertext; a chat app's question and its answer are not stored at all.
 - A person with access to a session can ask for work on its files; commands wait for you. Secret files are never read or sent.
 
 Guide, security model and source: https://github.com/lotfyai/peerlink

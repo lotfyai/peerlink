@@ -7,6 +7,10 @@ import { CLOSE, DEFAULT_LIMITS, HDR_CODE, HDR_PASS, type Limits } from "@peerlin
 import worker from "../src/index.ts";
 import type { Mailbox } from "../src/presence.ts";
 import { passFor, readPass, type Env } from "../src/util.ts";
+import { chatHash, chatKeyHash, randomBytes, toB64url } from "@peerlink/protocol";
+import type { Relay } from "../../chat/src/door.ts";
+import { ChatDoor } from "../src/chat-entry.ts";
+import { Account, CHATGPT, connectApp } from "./chat-helper.ts";
 import { ORIGIN, connect, newClient, newInstance, peerEnvelope, randomIp, register, type Client, type Conn } from "./helpers.ts";
 
 const person = async (ip?: string): Promise<Client & { pass: string }> => {
@@ -164,10 +168,124 @@ describe("inside a mailbox", () => {
   });
 });
 
+describe("the address of a chat app", () => {
+  /**
+   * The entry for the chat Worker with other limits, and how often it asked for a mailbox and for the Directory of
+   * addresses. Each call is one request of the Worker: what it tells the counters is done before the next one.
+   */
+  function chatDoor(limits: Partial<Limits>) {
+    const [asked, directory]: [string[], string[]] = [[], []];
+    const e = {
+      ...env,
+      LIMITS: JSON.stringify({ ...JSON.parse(env.LIMITS as unknown as string), ...limits }),
+      MAILBOX: { getByName: (n: string) => (asked.push(n), env.MAILBOX.getByName(n)) },
+      DIRECTORY: { getByName: (n: string) => (directory.push(n), env.DIRECTORY.getByName(n)) },
+    } as unknown as Env;
+    const call = async <T>(f: (door: Relay) => Promise<T>): Promise<T> => {
+      const ctx = createExecutionContext();
+      try {
+        return await f(new ChatDoor(ctx, e) as unknown as Relay);
+      } finally {
+        await waitOnExecutionContext(ctx);
+      }
+    };
+    return { asked, lookups: () => directory.filter((n) => n.startsWith("k-")), call };
+  }
+  const hash = () => chatHash(toB64url(randomBytes(16)));
+  /** A person with one session, and a chat app that is connected and reaches it. */
+  async function withApp() {
+    const a = await Account.make();
+    const h = await a.open("e-one", "one");
+    const app = await connectApp(h);
+    await h.share(app.id);
+    return { a, h, app, addr: chatHash(a.apps.get(app.id)!.addr), auth: { app: app.id, keyHash: chatKeyHash(a.key(app.id)) } };
+  }
+
+  it("a miss is remembered", async () => {
+    const r = chatDoor({});
+    // Many addresses that nobody opened, for the sign-in page, a link for a file and a call: only the Directory is asked, never a mailbox.
+    for (let i = 0; i < 10; i++) {
+      const h = hash();
+      expect(await r.call((d) => d.look(h))).toBeNull();
+      expect(await r.call((d) => d.fileInfo(h))).toBeNull();
+      await expect(r.call((d) => d.sessions(h, { app: "x".repeat(22), keyHash: "0".repeat(64) }))).rejects.toThrow(/not_found/);
+    }
+    expect(r.asked).toEqual([]);
+    // "No such address" is remembered for 60 seconds: 30 tries of 10 addresses asked the Directory 10 times.
+    expect(r.lookups()).toHaveLength(10);
+    const one = hash();
+    for (let i = 0; i < 50; i++) expect(await r.call((d) => d.look(one))).toBeNull();
+    expect([r.lookups().length, r.asked.length]).toEqual([11, 0]);
+    // A value that is no hash asks nothing at all (the chat Worker never gives the plain address).
+    for (const bad of ["", "short", toB64url(randomBytes(16)), "Z".repeat(64)]) expect(await r.call((d) => d.look(bad))).toBeNull();
+    expect(r.lookups()).toHaveLength(11);
+  });
+
+  it("looks have their own number", async () => {
+    const { h, addr, auth } = await withApp();
+    // (The sign-in itself looked at the address some times: the number of one day counts those too.)
+    const r = chatDoor({ chatLooksPerDay: 12 });
+    // Somebody has a copy of the address and no token: the sign-in page asks the mailbox, a small number of times a day.
+    const out: string[] = [];
+    for (let i = 0; i < 20; i++) out.push(await r.call((d) => d.look(addr)).then((x) => (x?.used ? "used" : "?"), (e: Error) => e.message));
+    const ok = out.filter((x) => x === "used").length;
+    expect(ok).toBeGreaterThan(0);
+    expect(ok).toBeLessThanOrEqual(12);
+    expect(out.slice(0, ok)).toEqual(Array(ok).fill("used"));
+    expect(out.slice(ok)).toEqual(Array(20 - ok).fill("rate_limited: this address was opened too often today"));
+    // After the number: the mailbox is not asked.
+    expect(r.asked).toHaveLength(ok);
+    // The calls of the real app are not used up by it: they have their own number.
+    expect((await r.call((d) => d.sessions(addr, auth))).sessions).toHaveLength(1);
+    expect(r.asked).toHaveLength(ok + 1);
+    await h.close();
+  });
+
+  it("a list in a loop", async () => {
+    const { h, addr, auth } = await withApp();
+    const r = chatDoor({ chatCallsPerDay: 10 });
+    const out: string[] = [];
+    for (let i = 0; i < 16; i++) out.push(await r.call((d) => d.sessions(addr, auth)).then(() => "ok", (e: Error) => e.message));
+    expect(out.slice(0, 10)).toEqual(Array(10).fill("ok"));
+    // After the number of one day: refused before the mailbox, so it costs a Worker request and no object.
+    expect(out.slice(10)).toEqual(Array(6).fill("rate_limited: this chat app asked too often today"));
+    expect(r.asked).toHaveLength(10);
+    // A message and an answer count in the same number.
+    await expect(r.call((d) => d.read(addr, auth, null, 0))).rejects.toThrow(/asked too often today/);
+    expect(r.asked).toHaveLength(10);
+    await h.close();
+  });
+
+  it("one account, all its apps", async () => {
+    const { a, h, addr, auth } = await withApp();
+    const gpt = await connectApp(h, CHATGPT);
+    const second = { addr: chatHash(a.apps.get(gpt.id)!.addr), auth: { app: gpt.id, keyHash: chatKeyHash(a.key(gpt.id)) } };
+    // (The two sign-ins counted for the account already: under 20.)
+    const r = chatDoor({ chatAccountCallsPerDay: 20, chatCallsPerDay: 10 });
+    const one = (x: { addr: string; auth: { app: string; keyHash: string } }) => r.call((d) => d.sessions(x.addr, x.auth)).then(() => "ok", (e: Error) => e.message);
+    const out: string[] = [];
+    // 9 calls of the first app, then 9 of the second: each app stays under its own number (10), and together they reach the number of the account.
+    for (let i = 0; i < 9; i++) out.push(await one({ addr, auth }));
+    for (let i = 0; i < 9; i++) out.push(await one(second));
+    const ok = out.filter((x) => x === "ok").length;
+    expect(ok).toBeGreaterThanOrEqual(9);
+    expect(ok).toBeLessThan(18);
+    expect(out.slice(ok)).toEqual(Array(18 - ok).fill("rate_limited: the chat apps of this account asked too often today"));
+    // After the number of the account no mailbox is asked.
+    expect(r.asked).toHaveLength(ok);
+    // Another account goes on.
+    const other = await withApp();
+    expect(await one(other)).toBe("ok");
+    for (const x of [h, other.h]) await x.close();
+  });
+});
+
 describe("what one address can use in a day", () => {
   it("the numbers of docs/CAPACITY.md", () => {
     const l = DEFAULT_LIMITS;
     expect(l.codeRequestsPerDay + l.callsPerDay + (1.5 * l.framesPerDay) / 20).toBe(9250);
     expect(l.networkRequestsPerDay + l.networkWorkPerDay).toBe(120_000);
+    // Chat apps: one chat app, all chat apps of one account, the looks at one sign-in page; apps for one account, sessions for one app.
+    expect([l.chatCallsPerDay, l.chatAccountCallsPerDay, l.chatLooksPerDay, l.mcpApps, l.chatSessionsPerApp, l.mcpMessagesPerHour, l.mcpMessagesPerDay]).toEqual([3000, 6000, 100, 10, 50, 30, 200]);
   });
 });

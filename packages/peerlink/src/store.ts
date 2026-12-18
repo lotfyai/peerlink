@@ -196,6 +196,8 @@ export interface StateFile {
    * computer (helper to helper, or a waiting file in run/), never through the relay; the receiver
    * writes its receipts into the sender's outgoing record here. */
   links?: LocalLink[];
+  /** The connected chat apps with no keys (chat-store.ts): the id, the name, and when it connected. The Tab key and the bar read this file, and no key file. */
+  chat_apps?: Array<{ id: string; name: string; at: number }>;
   /** The last numbered list of each session (pick.ts): "peerlink 2: hello" takes a row of it. */
   picks?: Record<string, PickList>;
   /** The verified email (email.ts), in its masked form only ("s···@gmail.com"). `open`: the one that waits for its code. */

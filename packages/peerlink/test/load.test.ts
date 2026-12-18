@@ -208,11 +208,8 @@ describe("the status line is a small script", () => {
     expect([await bar(["Ali", "Sara"], "Ali", "done"), await bar(["Ali", "Sara", "Omar"], "Ali", "done"), await bar(["Ali", "Sara"], "Ali", "done", { notice: "Ali accepted your invite" })]).toEqual([
       "shared with Sara, Ali · 5m ago", "shared with Sara, Ali +1 · 5m ago", "shared with Sara, Ali · accepted your invite",
     ]);
-    // A notice without what to type; an open door for a chat app stands after the time, which belongs to the name before it.
+    // A notice without what to type. (A chat app that a session is shared with stands beside its people: chat-share.test.ts "the bar".)
     expect(await bar([], "Ali", "done", { notice: "new session. To share it: peerlink share with ali" })).toBe("not shared · new session");
-    await fs.writeFile(path.join(home, "mcp.json"), JSON.stringify({ v: 1, doors: { e1: { url: "https://x/s/1", until: 0, apps: {} } } }));
-    expect(await bar(["Ali"], "Ali", "done")).toBe("shared with Ali · 5m ago · chat open");
-    await fs.rm(path.join(home, "mcp.json"));
     for (const shares of [[], ["Ali"], ["Ali", "Sara"], ["Ali", "Sara", "Omar"]])
       for (const state of ["sent", "delivered", "queued", "started", "done", "replied", "waiting_open", "refused"])
         for (const more of [{}, { task: true }, { task: true, result: true }, { notice: "Ali accepted your invite" }, { asks: "Ali" }]) {

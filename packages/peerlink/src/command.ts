@@ -23,7 +23,7 @@
 //   rename <new name>                 rename this session
 //   ask <name> [for access]           ask a contact for access to one of their sessions
 //   requests | allow <name> | deny <name>   answer access requests
-//   mcp [start|stop]             this session's own MCP address for a chat app (mcp.ts)
+//   mcp [start|stop <name>]      connect a chat app one time (mcp.ts); then: share with <its name> (chat-share.ts)
 //   webhook [start|stop|<name>]       signed URLs that wake this session (webhook-command.ts)
 // Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
 import { mailCodeOf } from "@peerlink/protocol";
@@ -34,7 +34,7 @@ import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
-import { openMcps } from "./mcp-store.ts";
+import { chatHint, chatStatusOf, chatWords, chatsBySession } from "./chat-share.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
@@ -252,6 +252,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     rest1 = rest1.replace(/^(this\s+)?session\s+(to\s+)?/i, "").replace(/^to\s+/i, "");
   }
   if (first === "ask") rest1 = rest1.replace(/\s+for\s+access$/i, "");
+  // A chat app in the line ("share with claude chat it's me", "unshare claude chat", "message claude chat: ..."): it is a
+  // sender like a person, with its own words (chat-share.ts). Other names of the same line go on below.
+  const chat = await chatWords(app, first, rest1, typed || app.typedCommand(args), rawRest);
+  if (chat) {
+    if (!chat.rest || first !== "share") return chat.result;
+    const people = await run(app, `share ${chat.rest}`, typed, agreed);
+    return { ...people, say: `${String(chat.result.say ?? "")}\n\n${String(people.say ?? "")}` };
+  }
   // The agent called this. What opens something, or changes who may do what, waits for the person: a web page or a
   // README can steer an agent in the person's own turn too.
   if (!agreed && !app.typedCommand(args)) {
@@ -427,7 +435,17 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const c = await anyContact(who);
     return first === "block" ? app.block(c.code) : first === "unblock" ? app.unblock(c) : app.removeContact(c);
   }
-  if (first === "share") return share(app, rest1);
+  if (first === "share") {
+    // ("claude" alone is the person's own Claude Code session: one line says where the chat app is.)
+    const hint = await chatHint(rest1);
+    try {
+      const r = await share(app, rest1);
+      return hint && typeof r.say === "string" ? { ...r, say: `${r.say}\n  ${hint}` } : r;
+    } catch (e) {
+      if (hint && e instanceof UserError) throw new UserError(`${e.message}\n  ${hint}`);
+      throw e;
+    }
+  }
   if (first === "unshare") {
     if (!rest1) {
       const ep = await endpointById(app.session);
@@ -722,16 +740,16 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
     }),
   );
   const all = await allEndpoints();
-  const doors = await openMcps();
+  // A chat app stands beside the people that a session is shared with.
+  const chats = await chatsBySession();
   const about = (id: string, agent: string | undefined): string => {
-    const shares = all.find((e) => e.id === id && !e.parked)?.shares ?? [];
-    const apps = doors.find((d) => d.session === id);
-    return [id === app.session ? "this session" : agent ? agentWord(agent) : null, shares.length ? `shared with ${and(shares.map(nameOf))}` : null, apps ? `open for ${apps.apps.length ? `${and(apps.apps)} chat` : "a chat app"}` : null].filter(Boolean).join(", ");
+    const shares = [...(all.find((e) => e.id === id && !e.parked)?.shares ?? []).map(nameOf), ...(chats.get(id) ?? [])];
+    return [id === app.session ? "this session" : agent ? agentWord(agent) : null, shares.length ? `shared with ${and(shares)}` : null].filter(Boolean).join(", ");
   };
   const own = await app.otherSessions();
   const me = all.find((e) => e.id === app.session);
-  // Sessions that are closed, and still shared or open for a chat app: an open door is never forgotten.
-  const rest = all.filter((e) => e.id !== app.session && !own.some((l) => l.to === e.id) && ((e.shares.length && !e.parked) || doors.some((d) => d.session === e.id)));
+  // Sessions that are closed, and still shared with a person or a chat app: an open door is never forgotten.
+  const rest = all.filter((e) => e.id !== app.session && !own.some((l) => l.to === e.id) && !e.parked && (e.shares.length || chats.has(e.id)));
   const mine: Entry[] = [...(me ? [[me.name, about(me.id, undefined)] as const] : []), ...own.map((l): Entry => [l.name, about(l.to, l.agent)]), ...rest.map((e): Entry => [e.name, ["closed", about(e.id, e.agent)].join(", ")])];
   if (!theirs.length && !own.length && !rest.length)
     return { say: answer("No session to write to yet", { notes: [me && `${me.name}: ${about(me.id, undefined)}`], next: contacts.length ? step("ask for one", "peerlink ask <name> for access") : step("invite a person", "peerlink invite") }) };
@@ -771,8 +789,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   if (app.session === "terminal") rows.push(["You share", (await allEndpoints()).filter((x) => x.shares.length && !(x.window && folderGone(x))).map((e) => `${e.name} with ${and(e.shares.map(nameOf))}`)]);
   if (all || !reach.length) rows.push(["Contacts", active.map((c) => c.name)]);
   // The other ways in, beside people (an open door is never forgotten).
-  const door = ep ? (await openMcps()).find((d) => d.session === ep.id) : undefined;
-  rows.push(["Chat app", door ? (door.apps.length ? door.apps : "open, no app connected yet") : null]);
+  rows.push(["Chat app", ep ? await chatStatusOf(ep.id) : []]);
   rows.push(["Webhooks", app.session !== "terminal" && conn.connected ? (await listHooks(app).catch(() => [])).filter((h) => h.session === app.session && h.enabled !== false).map((h) => String(h.name)) : []]);
   const invites = Object.values(st.invites).filter((i) => i.secret && !i.used_local && Date.now() - i.created < 48 * 3_600_000);
   const open = invites.filter((i) => i.expires > Date.now()).length;

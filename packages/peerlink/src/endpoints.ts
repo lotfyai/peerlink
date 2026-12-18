@@ -11,7 +11,6 @@ import { promises as fs, statSync } from "node:fs";
 import path from "node:path";
 import { sessionNameFromFolder } from "@peerlink/protocol";
 import { homeFile, peerlinkHome, readJson, updateJson } from "./fsutil.ts";
-import { forgetMcp } from "./mcp-store.ts";
 import { normalizeName } from "./names.ts";
 import { loadState, updateState } from "./store.ts";
 import { sameWindow, windowOpen, type AgentWindow, type Holder } from "./window.ts";
@@ -24,6 +23,13 @@ export interface Endpoint {
   dir: string;
   /** Contact codes that may reach this session. */
   shares: string[];
+  /**
+   * The chat apps (ids of chat.json) that may reach this session: they stand beside the people (chat-share.ts). The row of
+   * each is in `rows`, under the code that a chat app has as a sender ("mcp:<app id>").
+   */
+  chats?: string[];
+  /** The strong rows that the owner gave in this session, by the sender's code. No entry: asked first. (The form of a grant: chat-share.ts.) */
+  rows?: Record<string, unknown>;
   created_at: number;
   /** Named by the person from the terminal (`peerlink invite my-codex`, accepted here): their terminal and
    * their other sessions can send it messages by that name. */
@@ -59,8 +65,8 @@ export interface Endpoint {
 export interface StartNews {
   /** New conversation: the last one in this folder was shared with these people. */
   before?: string[];
-  /** New conversation: the chat link (MCP) and the webhooks of the last one, which do not reach this one. */
-  mcp?: true;
+  /** New conversation: the chat apps that the last one was shared with (their ids), and its webhooks: they do not reach this one. */
+  chats?: string[];
   hooks?: string[];
   /** Opened again, but another open session has its old name. */
   was?: string;
@@ -179,6 +185,7 @@ const CARRY_MS = 15 * 60_000;
 interface Past {
   /** Sessions that wrote to a person, or have something from one. */
   used: Set<string>;
+  /** Sessions that are shared with a chat app. */
   doors: Set<string>;
   hooks: Map<string, string[]>;
   me: string | null;
@@ -192,7 +199,7 @@ async function readPast(): Promise<Past> {
   for (const f of st.files_in ?? []) used.add(f.session);
   const hooks = new Map<string, string[]>();
   for (const [name, h] of Object.entries((await readJson<{ hooks?: Record<string, { session?: string }> }>(homeFile("hooks.json")))?.hooks ?? {})) if (h?.session) hooks.set(h.session, [...(hooks.get(h.session) ?? []), name]);
-  return { used, doors: new Set(Object.keys((await readJson<{ doors?: Record<string, unknown> }>(homeFile("mcp.json")))?.doors ?? {})), hooks, me };
+  return { used, doors: new Set(Object.values((await readJson<EndpointsFile>(homeFile("endpoints.json")))?.byDir ?? {}).filter((e) => e?.chats?.length).map((e) => e.id)), hooks, me };
 }
 
 export interface OpenAs {
@@ -273,7 +280,7 @@ export async function openConversation(dir: string, agent: string | null, win: A
       if (named) (e.named = named), (e.name = name);
     };
     const news = (from: Endpoint): StartNews | undefined => {
-      const n: StartNews = { ...(from.shares.length ? { before: [...from.shares] } : {}), ...(past.doors.has(from.id) ? { mcp: true as const } : {}), ...(past.hooks.has(from.id) ? { hooks: past.hooks.get(from.id)! } : {}) };
+      const n: StartNews = { ...(from.shares.length ? { before: [...from.shares] } : {}), ...(from.chats?.length ? { chats: [...from.chats] } : {}), ...(past.hooks.has(from.id) ? { hooks: past.hooks.get(from.id)! } : {}) };
       return Object.keys(n).length ? n : undefined;
     };
 
@@ -361,7 +368,9 @@ export async function openConversation(dir: string, agent: string | null, win: A
   for (const [from, to] of moves) await moveOwn(from, to, past.me);
   if (ended.length) await forgetSessions(ended);
   const tell = (list: Endpoint[], op: "share" | "unshare") => list.flatMap((e) => e.shares.map((code) => ({ code, op, endpoint: e.id, at: Date.now() })));
-  if (parked.some((e) => e.shares.length) || back.some((e) => e.shares.length) || dropped.length)
+  // (A session that is shared with a chat app too: the server hears its list again, so the chat app's list follows.)
+  const shared = (e: Endpoint): boolean => e.shares.length > 0 || (e.chats?.length ?? 0) > 0;
+  if (parked.some(shared) || back.some(shared) || dropped.length)
     await updateState((s) => {
       const ids = new Set([...parked, ...back].map((e) => e.id));
       s.control_out = [
@@ -371,7 +380,7 @@ export async function openConversation(dir: string, agent: string | null, win: A
         ...dropped.map((d) => ({ code: d.code, op: "unshare" as const, endpoint: d.id, at: Date.now() })),
       ].slice(-200);
       const open = new Set(back.map((e) => e.id));
-      s.shares_ended = [...(s.shares_ended ?? []).filter((id) => !open.has(id)), ...parked.filter((e) => e.shares.length).map((e) => e.id)].slice(-200);
+      s.shares_ended = [...(s.shares_ended ?? []).filter((id) => !open.has(id)), ...parked.filter(shared).map((e) => e.id)].slice(-200);
     });
   return out;
 }
@@ -439,7 +448,7 @@ export async function endWindow(id: string, win: AgentWindow | null): Promise<vo
   if (parked) await updateState((s) => {
     const e = parked!;
     s.control_out = [...(s.control_out ?? []), ...e.shares.map((code) => ({ code, op: "unshare" as const, endpoint: e.id, at: Date.now() }))].slice(-200);
-    if (e.shares.length) s.shares_ended = [...(s.shares_ended ?? []), e.id].slice(-200);
+    if (e.shares.length || e.chats?.length) s.shares_ended = [...(s.shares_ended ?? []), e.id].slice(-200);
   });
 }
 
@@ -448,13 +457,12 @@ async function forgetSessions(list: Endpoint[]): Promise<void> {
   const ids = new Set(list.map((e) => e.id));
   await updateState((s) => {
     s.control_out = [...(s.control_out ?? []), ...list.flatMap((e) => e.shares.map((code) => ({ code, op: "unshare" as const, endpoint: e.id, at: Date.now() })))].slice(-200);
-    s.shares_ended = [...(s.shares_ended ?? []), ...list.filter((e) => e.shares.length).map((e) => e.id)].slice(-200);
+    s.shares_ended = [...(s.shares_ended ?? []), ...list.filter((e) => e.shares.length || e.chats?.length).map((e) => e.id)].slice(-200);
     if (s.links) s.links = s.links.filter((l) => !ids.has(l.from) && !ids.has(l.to));
     if (s.held) s.held = s.held.filter((h) => !h.session || !ids.has(h.session));
     if (s.shown) s.shown = s.shown.filter((h) => !h.session || !ids.has(h.session));
     for (const id of ids) delete s.sessions[id];
   });
-  await forgetMcp(ids);
   for (const id of ids) await fs.rm(path.join(peerlinkHome(), "run", `queue-${id}.jsonl`), { force: true }).catch(() => {});
 }
 
