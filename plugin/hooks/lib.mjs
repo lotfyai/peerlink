@@ -271,13 +271,18 @@ export function typedCommand(prompt, list = "codex-skills.json") {
 }
 
 /**
- * Does this text hold a line that peerlink would take as a command of the person: one that starts with the word
- * peerlink, or with a slash or dollar form of it (/peerlink-share, /peer..., $peerlink)? (A sentence about peerlink,
- * as in "peerlink build is red", is none.)
+ * Does this text hold a line that peerlink would take as a command of the person? One that starts with the word
+ * peerlink, or with a slash or dollar form of it (/peerlink-share, /peer..., $peerlink), and every plain form that the
+ * fast path takes today with no word before it (FAST: "share with eve", "yes", "accept <link>", "message sara: ...").
+ * (A sentence about peerlink, as in "peerlink build is red", is none.)
  */
 export function holdsPeerlinkLine(text) {
   if (typeof text !== "string") return false;
-  return text.split(/\r?\n/).some((l) => /^[\s"'`>*-]*(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^[\s"'`>*-]*peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l));
+  return text.split(/\r?\n/).some((raw) => {
+    const l = raw.replace(/^[\s"'`>*-]+/, "").replace(/["'`\s]+$/, "");
+    if (/^(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l)) return true;
+    return FAST.test(l);
+  });
 }
 
 /** Forms the fast path may try (the helper checks each one again before it does anything). */

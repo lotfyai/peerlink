@@ -32,6 +32,8 @@ export interface Asked {
   longBytes?: Uint8Array;
   /** A chat app's file, still at the server. */
   outside?: { id: string; name: string };
+  /** It came in as a reply in a thread that this session started, not by a share (the helper's own note). */
+  byThread?: boolean;
 }
 
 /** What the owner said yes to: exactly the signs that the screen showed. */
@@ -87,6 +89,10 @@ export class Asks {
     if (gone.some((x) => x.id === this.shown)) this.shown = null;
     return gone;
   }
+  /** The screen was not shown after all (the place cut it): no yes is possible for it. */
+  hide(): void {
+    this.shown = null;
+  }
   /** One message ends. */
   drop(id: string): void {
     this.list = this.list.filter((x) => x.id !== id);
@@ -104,7 +110,7 @@ export class Asks {
    * The screen of the message that waits now. `whole`: print all of it ("peerlink inbox"); else a message that does not
    * fit shows its first lines and no rows, because a yes is only for a text that was shown.
    */
-  screen(session: string, whole: boolean, limit = Number.POSITIVE_INFINITY): { say: string } | null {
+  screen(session: string, whole: boolean, limit = Number.POSITIVE_INFINITY, where = "type in your own terminal: peerlink inbox"): { say: string } | null {
     const m = this.first();
     if (!m) return null;
     const { text, hidden } = shownText(m.text);
@@ -124,7 +130,7 @@ export class Asks {
     //  - a long text that is still at the server ("peerlink inbox" fetches it into memory);
     if (m.long) return { say: [head, "", barred(text.slice(0, SCREEN_MAX)), "", ...notes, "  To read all of it: peerlink inbox"].join("\n") };
     //  - a text that is too long for this place (the hook's place for the person): the person's own terminal prints all of it;
-    if (text.length > limit) return { say: [head, "", `  │ A long message (${count(text.length, "character")}): too long for this place.`, "", ...notes, "  To read all of it, type in your own terminal: peerlink inbox"].join("\n") };
+    if (text.length > limit) return { say: [head, "", `  │ A long message (${count(text.length, "character")}): too long for this place.`, "", ...notes, `  To read all of it, ${where}`].join("\n") };
     //  - a text that does not fit the short screen.
     if (!fits && !whole) {
       const cut = lines.slice(0, LINES).join("\n").slice(0, SCREEN_MAX);
@@ -146,10 +152,17 @@ export class Asks {
    * The owner's yes or no. `ref`: the end of the id from the row ("#AB12CD34"); none: the message on the screen. Only
    * the message whose whole text was shown can be answered. null: nothing to answer.
    */
-  answer(ref: string | null): Asked | "not_shown" | null {
+  answer(ref: string | null, yes = true): Asked | "not_shown" | null {
+    const r = ref?.replace(/^#/, "").toUpperCase();
+    // A no is always possible: for any message that waits, by its id, also before its text was shown.
+    if (!yes && r) {
+      const x = this.list.find((y) => y.id.toUpperCase().endsWith(r));
+      if (!x) return null;
+      this.drop(x.id);
+      return x;
+    }
     const m = this.first();
     if (!m) return null;
-    const r = ref?.replace(/^#/, "").toUpperCase();
     if (r && !m.id.toUpperCase().endsWith(r)) return this.list.some((x) => x.id.toUpperCase().endsWith(r)) ? "not_shown" : null;
     if (this.shown !== m.id) return "not_shown";
     this.list = this.list.slice(1);

@@ -1,9 +1,10 @@
 // The local helper. One instance per Claude Code session (Claude Code spawns
 // the MCP server per session), so it knows exactly which session it serves.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { TEST_BUILD } from "./test-build.ts";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import {
   MAX_HOP,
   MAX_TEXT_CHARS,
@@ -44,6 +45,7 @@ import {
   boxBeforeNm,
   boxDecryptAfterNm,
   boxEncryptAfterNm,
+  boxEncryptAfterNmWith,
   deriveKey,
   randomBuf,
   sealOpen,
@@ -61,7 +63,7 @@ import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.t
 import { FileRefused, agentInstructionLines, classify, pdfText, prepareFile, sizeText, textAsFile, textSummary, type CheckedFile } from "./files.ts";
 import { textSize } from "./paste.ts";
 import { wishes, type Wish } from "./wish.ts";
-import { accessOfMessage, keyMark, type StrongRow, type TurnAccess } from "./access.ts";
+import { accessOfMessage, keyMark, rowOf, type StrongRow, type TurnAccess } from "./access.ts";
 import { FileCheckError, checkManifest, cleanInbox, downloadFile, downloadFileBytes, downloadOutsideFile, saveInInbox, saveOutsideFile, signManifest, uploadFile } from "./file-transfer.ts";
 import { inProject, isSecretPath, noProject, noProjectText, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
@@ -539,9 +541,20 @@ export async function inClosingLine<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-declare const __PEERLINK_TEST_BUILD__: boolean | undefined;
-/** True in the build that the tests make, and in source that a test runner runs; false in every build that is published (tsup.config.ts). */
-const TEST_BUILD: boolean = typeof __PEERLINK_TEST_BUILD__ === "undefined" ? true : __PEERLINK_TEST_BUILD__;
+/**
+ * A line that only reads (status, sessions, help), typed by the person while a turn runs that another person's text is
+ * in. Its answer goes to the person alone (the hook's own output), so it shows what the person may see. Only this call
+ * is in that context, as with inClosingLine: a tool call of the agent at the same moment is not.
+ */
+const personRead = new AsyncLocalStorage<{ live: boolean }>();
+export async function inPersonRead<T>(fn: () => Promise<T>): Promise<T> {
+  const mark = { live: true };
+  try {
+    return await personRead.run(mark, fn);
+  } finally {
+    mark.live = false;
+  }
+}
 
 export const cleanTurn = (): TurnState => ({ tainted: false, from: "", exposed: false, asked: new Set(), hook: null, sources: [], access: null, by: null });
 
@@ -587,6 +600,8 @@ export interface Out {
    * owner's yes, and no list names them. `text`: the sender's own text; `after`: the lines that follow it after the yes.
    */
   ask?: AskFiles;
+  /** The message came in as a reply in a thread that this session started, not by a share (mayReachThisSession). */
+  byThread?: boolean;
 }
 
 export interface AskFiles {
@@ -758,6 +773,9 @@ export class PeerApp {
         .finally(() => this.senderKnows.delete(String(env?.id)));
     });
     conn.on("ready", (info) => {
+      // What other people share with me comes from the server's list (no notice between helpers). A server before 0.3.0 has none.
+      this.listsShares = info.shared_rev !== undefined;
+      if (info.shared_rev !== undefined) this.sharedSync = this.syncShared(info.shared_rev).catch((e) => this.log(`shared sessions: ${(e as Error).message}`));
       // (A server before 0.3.0 keeps the requests and says how many; from 0.3.0 on they are on this computer.)
       if (info.requests > 0) this.requestHint = info.requests;
       else void loadState().then((s) => void (this.requestHint = new Set((s.contact_requests ?? []).map((r) => r.from)).size || this.requestHint));
@@ -771,6 +789,7 @@ export class PeerApp {
       if (!this.identity.secrets.next) void this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
     });
     conn.on("frame", (f) => {
+      if (f.t === "shared") void this.inOrder(() => this.onSharedFrame(f)).catch((e) => this.log(`shared session: ${(e as Error).message}`));
       if (f.t === "requests" && typeof f.n === "number") this.requestHint = f.n;
       // A question of the relay for a chat app: the answer is in this helper's memory (chat-desk.ts).
       if (this.connectedAs === as && this.chat.onFrame(f)) return;
@@ -825,6 +844,8 @@ export class PeerApp {
     const done = this.conn
       .request("list_requests")
       .then(() => this.queue)
+      // (And what was shared with me while no helper of mine was open: the server's list.)
+      .then(() => this.sharedSync)
       .catch(() => {});
     await Promise.race([done, new Promise((r) => setTimeout(r, 3000).unref())]);
   }
@@ -1184,6 +1205,7 @@ export class PeerApp {
       await this.onNotShared(env, c, plain);
       return null;
     }
+    const byThread = this.countedReply === env.id;
     // A reply to one of our messages: that message's timeline says "replied".
     if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
       await updateState((s) => {
@@ -1209,6 +1231,7 @@ export class PeerApp {
     if (typeof plain.result_for === "string" && ULID_RE.test(plain.result_for)) await this.noteTaskResult(c, plain.result_for, env.id, waits ? "" : body);
     return {
       ...(waits && held.length ? { ask: { text: plain.text, files: held, long: held.length === 1 && held[0]!.long_text === true } } : {}),
+      ...(byThread ? { byThread } : {}),
       content: task === "off" ? `${tasksOffLine(c)}\n${body}` : body,
       meta: cleanMeta({
         kind: "peer",
@@ -2736,8 +2759,9 @@ export class PeerApp {
    * contact. PEERLINK_TEST_OPEN_ACCESS=1: with the row "Always allow"; =ask: with "Ask first" (openRow).
    */
   protected get openAccess(): boolean {
-    // Only inside the test runner: a user's environment (or a project's .envrc) must never open every session.
-    return Boolean(process.env.VITEST) && (process.env.PEERLINK_TEST_OPEN_ACCESS === "1" || process.env.PEERLINK_TEST_OPEN_ACCESS === "ask");
+    // Only in the tests' own build, inside the test runner (test-build.ts): a user's environment (or a project's .envrc)
+    // must never open every session.
+    return TEST_BUILD && (process.env.PEERLINK_TEST_OPEN_ACCESS === "1" || process.env.PEERLINK_TEST_OPEN_ACCESS === "ask");
   }
   /**
    * The row of every contact in those tests. "Always allow" only in the build that the tests make (TEST_BUILD): in a
@@ -2815,6 +2839,13 @@ export class PeerApp {
    * notice that cannot go now (no connection, or their keys changed and are not confirmed) waits for later.
    */
   async tellContact(c: Contact, op: "share" | "unshare" | "access_answer", extra: { endpoint?: string; name?: string; allowed?: boolean; access?: StrongRow }): Promise<void> {
+    // A share or an unshare for a person on my own server: the server's list says it (sayList). It reaches an open helper at
+    // once and a closed one at its next login, and no notice waits anywhere. Said again here, because the name or the row
+    // can be what changed; the same list again costs one small frame and changes nothing.
+    if (op !== "access_answer" && extra.endpoint && this.listsShares && normalizeRelay(c.relay) === this.identity.relay) {
+      if (!(await this.sayList(extra.endpoint))) this.noticeWaits = true;
+      return;
+    }
     try {
       if (c.key_mismatch || c.key_confirm) throw new Error("their keys changed");
       await this.conn?.waitOnline(3000);
@@ -2908,31 +2939,130 @@ export class PeerApp {
   protected onSharedWithMe(_c: Contact, _session: string): void {}
   private sharesShown = new Set<string>();
 
+  /** A contact shares a session with me (from the server's list, or from a notice of a helper before 0.3.0). */
+  private async sharedWithMe(c: Contact, endpoint: string, rawName: string, access: unknown, quiet = false): Promise<void> {
+    const name = cleanSessionName(rawName) || "session";
+    let since = 0;
+    let shown = name;
+    await updateState((s) => {
+      addReachable(s, c.code, endpoint, name);
+      const r = s.reachable!.find((x) => x.code === c.code && x.endpoint === endpoint)!;
+      // What I have there, as its owner said it (their computer decides; this is only for my lists).
+      if (access === "always" || access === "me") r.access = access;
+      else delete r.access;
+      since = r.since!;
+      shown = r.name;
+    });
+    // Every open window of this person gets this: each one shows it (not for a new name, not for an old share).
+    if (!quiet && Date.now() - since < 15_000 && !this.sharesShown.has(endpoint)) {
+      this.sharesShown.add(endpoint);
+      this.onSharedWithMe(c, shown);
+    }
+  }
+
+  private async unsharedWithMe(c: Contact, endpoint: string): Promise<void> {
+    await updateState((s) => {
+      s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === endpoint));
+    });
+    this.sharesShown.delete(endpoint);
+  }
+
+  // ------------------------------------------------------------------ what is shared, through the server's list
+  //
+  // The server holds who may reach which session (it needs that to pass a message on). So a share needs no notice from
+  // helper to helper that would have to wait for a closed person: the owner's helper adds the session's name and the row
+  // to its list, sealed for that one person, and the server gives each person their entries. The server cannot open them.
+
+  /** The server of this connection keeps that list (0.3.0 on). */
+  private listsShares = false;
+  /** The list of this login is read (caughtUp waits for it). */
+  private sharedSync: Promise<void> = Promise.resolve();
+
+  /**
+   * A session's name and the row of one person, sealed for that person with the key that only the two of us have. The same
+   * words give the same sealed text (its nonce comes from the words and the key), so the server sees when nothing changed
+   * and tells nobody. It learns nothing else from that.
+   */
+  private sealShare(c: { code: string; box_pk: string }, name: string, access: StrongRow | null): string {
+    const text = utf8(JSON.stringify({ n: name, ...(access ? { a: access } : {}) }));
+    const key = this.sharedKey(c);
+    const nonce = new Uint8Array(createHmac("sha256", key).update("peerlink share entry\n").update(text).digest().subarray(0, 24));
+    const ct = boxEncryptAfterNmWith(text, nonce, key);
+    const out = new Uint8Array(24 + ct.length);
+    out.set(nonce);
+    out.set(ct, 24);
+    return toB64(out);
+  }
+
+  private openShare(c: { code: string; box_pk: string }, sealed: string): { name: string; access: StrongRow | null } | null {
+    try {
+      const all = fromB64(sealed);
+      const [nonce, ct] = [all.subarray(0, 24), all.subarray(24)];
+      for (const kp of this.identity.boxKeyPairs) {
+        const pt = boxDecryptAfterNm(ct, nonce, this.sharedKey(c, kp.sk));
+        if (!pt) continue;
+        const p = JSON.parse(fromUtf8(pt)) as { n?: unknown; a?: unknown };
+        return typeof p.n === "string" ? { name: p.n, access: p.a === "always" || p.a === "me" ? p.a : null } : null;
+      }
+    } catch {
+      /* not for these keys, or not an entry */
+    }
+    return null;
+  }
+
+  /** For the list of one session: each person's sealed entry. (A person whose keys are in doubt gets none.) */
+  private async sealedNames(ep: Endpoint, codes: string[]): Promise<Record<string, string>> {
+    const contacts = await loadContacts();
+    const out: Record<string, string> = {};
+    for (const code of codes) {
+      const c = contacts.find((x) => isPerson(x, code));
+      if (!c || c.blocked || c.key_mismatch || c.key_confirm) continue;
+      const row = rowOf(ep, c, process.pid);
+      out[code] = this.sealShare(c, ep.name, row === "ask" ? null : row);
+    }
+    return out;
+  }
+
+  /** One entry changed while this helper is open. */
+  private async onSharedFrame(f: Record<string, unknown>): Promise<void> {
+    if (typeof f.code !== "string" || !isEndpointId(f.session)) return;
+    const c = (await loadContacts()).find((x) => isPerson(x, f.code as string));
+    if (typeof f.rev === "number") await updateState((s) => void (s.shared_rev = f.rev as number));
+    if (!c || c.blocked) return;
+    if (f.name === null) return this.unsharedWithMe(c, f.session);
+    const p = typeof f.name === "string" ? this.openShare(c, f.name) : null;
+    if (p) await this.sharedWithMe(c, f.session, p.name, p.access);
+  }
+
+  /** At a login: the list changed while this helper was closed (its number is another one). Then my list is made again from it. */
+  private async syncShared(rev: number): Promise<void> {
+    if ((await loadState()).shared_rev === rev) return;
+    const r = (await this.requireConn().request("shared_list", {}, 8000)) as { rev: number; list: Array<{ code: string; session: string; name: string }> };
+    const contacts = await loadContacts();
+    const open: Array<{ c: Contact; session: string; name: string; access: StrongRow | null }> = [];
+    for (const x of r.list ?? []) {
+      const c = contacts.find((y) => isPerson(y, x.code));
+      const p = c && !c.blocked && isEndpointId(x.session) && typeof x.name === "string" ? this.openShare(c, x.name) : null;
+      if (c && p) open.push({ c, session: x.session, ...p });
+    }
+    await this.inOrder(async () => {
+      // The people of this server: what the list does not name is not shared with me any more.
+      const here = new Set(contacts.filter((c) => normalizeRelay(c.relay) === this.identity.relay).map((c) => c.code));
+      const named = new Set(open.map((o) => `${o.c.code} ${o.session}`));
+      await updateState((s) => {
+        s.reachable = (s.reachable ?? []).filter((x) => !here.has(x.code) || named.has(`${x.code} ${x.endpoint}`));
+        s.shared_rev = r.rev;
+      });
+      for (const o of open) await this.sharedWithMe(o.c, o.session, o.name, o.access, true);
+    });
+  }
+
   private async onControl(c: Contact, p: ControlPlain, env: Envelope): Promise<void> {
     const now = Date.now();
     if (p.op === "share" && isEndpointId(p.endpoint) && typeof p.name === "string") {
-      const name = cleanSessionName(p.name) || "session";
-      let since = 0;
-      let shown = name;
-      await updateState((s) => {
-        addReachable(s, c.code, p.endpoint!, name);
-        const r = s.reachable!.find((x) => x.code === c.code && x.endpoint === p.endpoint)!;
-        // What I have there, as its owner said it (their computer decides; this is only for my lists).
-        if (p.access === "always" || p.access === "me") r.access = p.access;
-        else delete r.access;
-        since = r.since!;
-        shown = r.name;
-      });
-      // Every open window of this person gets this: each one shows it (not for a new name, not for an old share).
-      if (now - since < 15_000 && !this.sharesShown.has(p.endpoint)) {
-        this.sharesShown.add(p.endpoint);
-        this.onSharedWithMe(c, shown);
-      }
+      await this.sharedWithMe(c, p.endpoint, p.name, p.access);
     } else if (p.op === "unshare" && isEndpointId(p.endpoint)) {
-      await updateState((s) => {
-        s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === p.endpoint));
-      });
-      this.sharesShown.delete(p.endpoint);
+      await this.unsharedWithMe(c, p.endpoint);
     } else if (p.op === "access_request") {
       // Every helper of this person gets it; the first one records it and shows one notification.
       let isNew = false;
@@ -3004,7 +3134,7 @@ export class PeerApp {
         // The chat apps of the session go in the same request as its people (chat-share.ts).
         // (A person who never connected a chat app sends the request of before, with no list of chat apps.)
         const apps = usedChat() ? { apps: await chatSharesOf(session) } : {};
-        chatSharesSaid(session, await this.conn!.request("set_shares", { session, codes, ...apps }, 5000));
+        chatSharesSaid(session, await this.conn!.request("set_shares", { session, codes, ...apps, ...(ep && this.listsShares ? { names: await this.sealedNames(ep, codes) } : {}) }, 5000));
         said = true;
       } catch (e) {
         if (/does not know this request/.test((e as Error).message)) return (this.noShareLists = true);
@@ -3987,6 +4117,7 @@ export class PeerApp {
 
   /** This turn handles a message from somebody else: what I have (contacts, other sessions) is not for this turn. */
   get outsideTurn(): boolean {
+    if (personRead.getStore()?.live) return false;
     return this.turn.tainted && (!this.turn.sources.length || this.turn.sources.some((s) => !(s.kind === "peer" && s.code === this.identity.code)));
   }
 

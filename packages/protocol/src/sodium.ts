@@ -138,6 +138,15 @@ export function boxEncryptAfterNm(message: Uint8Array, shared: Uint8Array): { no
   return { nonce, ciphertext: s().crypto_box_easy_afternm(message, nonce, shared) };
 }
 
+/**
+ * The same with a nonce that the caller gives (24 bytes). Only for a caller that makes the nonce from the message and a
+ * secret key, so that the same message gives the same sealed bytes and no nonce is ever used for two messages.
+ */
+export function boxEncryptAfterNmWith(message: Uint8Array, nonce: Uint8Array, shared: Uint8Array): Uint8Array {
+  if (nonce.length !== s().crypto_box_NONCEBYTES) throw new Error("the nonce must be 24 bytes");
+  return s().crypto_box_easy_afternm(message, nonce, shared);
+}
+
 export function boxDecryptAfterNm(ciphertext: Uint8Array, nonce: Uint8Array, shared: Uint8Array): Uint8Array | null {
   try {
     return s().crypto_box_open_easy_afternm(ciphertext, nonce, shared);

@@ -253,6 +253,8 @@ describe("contacts vs session access", () => {
     const allow = await cmd(frontend, "allow omar always allow");
     expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");
     await until(() => statusOf(omarApp), (s) => /You can write to: +sara\/web-ui/.test(s));
+    // (The share comes through the server's list, the answer to the request from helper to helper: wait for both.)
+    await until(async () => String((await cmd(omarApp, "status all")).data.say), (s) => /You asked: +Sara: allowed/.test(s));
     // A second request, denied.
     await cmd(omarApp, "ask sara");
     await until(() => bar(sara), (s) => s.includes("Omar asks for access"));
@@ -310,7 +312,7 @@ describe("contacts vs session access", () => {
 });
 
 describe("a person with only a terminal", () => {
-  it("the first command after a share knows it already (what waited at the server is read first)", async () => {
+  it("the first command after a share knows it already (the server's list of what is shared with me is read first)", async () => {
     const nora = await person("nora", "Nora");
     const env = { ...process.env, PEERLINK_HOME: nora.home, PEERLINK_TEST_TTY: "1" };
     delete (env as Record<string, unknown>).PEERLINK_NAME;
@@ -321,5 +323,8 @@ describe("a person with only a terminal", () => {
     expect(await cli("status")).not.toContain("You can write to");
     await cmd(omarApp, "share with nora always allow");
     expect(await cli("status")).toMatch(/You can write to: +omar\/omar-app/);
+    // An unshare while no helper of Nora is open: her next command knows it too. No notice had to wait for her.
+    await cmd(omarApp, "unshare nora");
+    expect(await cli("status")).not.toContain("You can write to");
   }, 60_000);
 });

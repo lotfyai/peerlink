@@ -36,6 +36,8 @@ const CODE = /^pl-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 const HASH = /^[0-9a-f]{64}$/;
 /** A short id, name of a limit, state word, day, session id, version: no room for content, and no sealed bytes. */
 const SHORT = /^[A-Za-z0-9 _.:~#@/+=,-]{0,80}$/;
+/** One sealed entry of a share list: the name of a session and a row, for one person (at most 400 characters). */
+const SEALED_NAME = /^[A-Za-z0-9+/]{56,400}={0,2}$/;
 /** A public key (32 bytes in base64). */
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 /** A few words that a person's computer locked (24 bytes that are random, 16 of the check, at most 100 of the words), in base64. */
@@ -50,6 +52,13 @@ const kind = (v: unknown): string => {
   // (Before "short": a locked name of a few letters is not longer than a short id, and it is still a locked name.)
   if (LOCKED.test(s)) return "locked";
   if (SHORT.test(s)) return "short";
+  if (SEALED_NAME.test(s) && s.length <= 400) return "sealed-name";
+  try {
+    const o = JSON.parse(s) as unknown;
+    if (o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length > 0 && Object.entries(o).every(([k, v]) => CODE.test(k) && typeof v === "string" && SEALED_NAME.test(v) && v.length <= 400)) return "sealed-names";
+  } catch {
+    /* not JSON */
+  }
   // Counts and settings as JSON: only numbers, booleans, codes, hashes, keys and short words inside.
   try {
     const walk = (x: unknown): boolean =>
@@ -77,7 +86,9 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   // A person's own object.
   "mailbox.meta": { k: S, v: ANY },
   "mailbox.contacts": { code: "code", state: S, ts: N },
-  "mailbox.shares": { session: S, codes: "plain-json", at: N },
+  // (names: for each code of the list, the session's name and the row, sealed for that one person: sealed-names.)
+  "mailbox.shares": { session: S, codes: "plain-json", at: N, names: "sealed-names|plain-json" },
+  "mailbox.shared_to_me": { code: "code", session: S, name: "sealed-name", at: N },
   "mailbox.sessions": { name: S, instance: S, machine: S, folder: S, last_seen: N, state: S, since: N, wip_next: N, wip_step: N },
   "mailbox.strangers": { code: "code", net: "short|hash", ts: N, blocked: N },
   "mailbox.counters": { k: S, n: N, exp: N },
@@ -142,7 +153,9 @@ async function readObject(ns: DurableObjectNamespace, id: DurableObjectId, label
       for (const r of all)
         for (const [col, v] of Object.entries(r)) {
           if (v === null) continue;
-          const k = kind(v).replace(/\(\d+\)/, "");
+          let k = kind(v).replace(/\(\d+\)/, "");
+          // (A short name sealed for one person has the same form as a locked name: the column says which of the two it is.)
+          if (k === "locked" && may[col]?.split("|").includes("sealed-name") && typeof v === "string" && SEALED_NAME.test(v)) k = "sealed-name";
           if (!may[col]) bad.set(col, "a column that must be empty");
           else if (!may[col].split("|").includes(k)) bad.set(col, `${k}, not ${may[col]}`);
         }
@@ -212,7 +225,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const [ac, sc] = [await connect(ali, "main", { auto: true }), await connect(sara, "main", { auto: true })];
   for (const [x, o] of [[ac, sara], [sc, ali]] as const) {
     await ok(x, "allow", { code: o.code });
-    await ok(x, "set_shares", { session: "main", codes: [o.code] });
+    // (The session's name, sealed by the helper for that one person: random bytes of that size here.)
+    await ok(x, "set_shares", { session: "main", codes: [o.code], names: { [o.code]: toB64(randomBytes(70)) } });
   }
   // A username.
   expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);
@@ -342,7 +356,9 @@ describe("what the server holds after a day", () => {
     }
     expect(kept).toBe(0);
     // (What is still stored today, and goes with its own step, is in STILL_STORED: sealed values there look the same.)
-    expect([...new Set(locked)].filter((c) => !Object.keys(STILL_STORED).some((k) => c === k || c.startsWith(`${k}.`))).sort()).toEqual([...KEPT_LOCKED].sort());
+    // (A column of names sealed for one person, by its spec, is no locked column: the two have the same form.)
+    const sealedCols = Object.entries(MAY_STAY).flatMap(([t, cols]) => Object.entries(cols).filter(([, k]) => k.split("|").includes("sealed-name") && !k.split("|").includes("locked")).map(([c]) => `${t}.${c}`));
+    expect([...new Set(locked)].filter((c) => !sealedCols.includes(c) && !Object.keys(STILL_STORED).some((k) => c === k || c.startsWith(`${k}.`))).sort()).toEqual([...KEPT_LOCKED].sort());
     // The KV store of the chat Worker: the sign-in records, and nothing else.
     expect([...new Set(chat.kv)].sort()).toEqual(KV_MAY_STAY);
   });

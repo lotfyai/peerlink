@@ -10,6 +10,7 @@
 // work in progress, waiting-for-permission). No pending work -> no alarm.
 import { CLOSE, isCode, isSessionName, type Envelope } from "@peerlink/protocol";
 import { MailboxBase, parts, type Attachment } from "./mailbox.ts";
+import { again } from "./shards.ts";
 import { RelayError } from "./util.ts";
 
 const ACK_CHECK_MS = 10_000;
@@ -41,6 +42,11 @@ export interface StatusEntry {
 }
 
 const STATUSES = new Set(["busy", "idle", "waiting_permission"]);
+/** A session's name (and row) sealed for one person: base64 of a nonce and a short sealed text. */
+const MAX_SEALED_NAME = 400;
+const SEALED = /^[A-Za-z0-9+/]{56,}={0,2}$/;
+/** Sessions of one person in another person's list. */
+const MAX_SHARED_OF_ONE = 50;
 
 export class Mailbox extends MailboxBase {
 
@@ -50,7 +56,13 @@ export class Mailbox extends MailboxBase {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS shares (session TEXT PRIMARY KEY, codes TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
       DROP TABLE IF EXISTS receipts;
+      -- What other people share with this person: a copy of the entry in the owner's "shares", so that this person's helper
+      -- learns it at its login with no notice that waits. name: the session's name, sealed by the owner's helper for this
+      -- one person (the server cannot open it).
+      CREATE TABLE IF NOT EXISTS shared_to_me (code TEXT NOT NULL, session TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (code, session)) WITHOUT ROWID;
     `);
+    // (names: for each code of the list, the session's name sealed for that person. Mailboxes from before have no such column.)
+    if (!this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('shares')").toArray().some((c) => c.name === "names")) this.sql.exec("ALTER TABLE shares ADD COLUMN names TEXT");
   }
 
   // ---------------------------------------------------------------- receipts
@@ -134,20 +146,120 @@ export class Mailbox extends MailboxBase {
     return r ? (JSON.parse(r.codes) as string[]) : null;
   }
 
-  /** The owner's helper says it at login and after each share or unshare: the whole list for one session, also an empty one. */
+  /**
+   * The owner's helper says it at login and after each share or unshare: the whole list for one session, also an empty one.
+   * `names`: for each code the session's name (and the row), sealed for that one person. Each person whose entry changed
+   * is told through the server, with no notice between the two helpers: the entry goes to that person's mailbox, which
+   * gives it to an open helper at once and to a closed one at its next login.
+   */
   private async setShares(args: Record<string, unknown>, att: Attachment | null): Promise<{ ok: true; chat?: { unknown: string[]; full: string[]; taken: string[] } }> {
     if (typeof args.session !== "string" || !isSessionName(args.session)) throw new RelayError(400, "bad_request", "session must be a session name");
     const codes = args.codes;
     if (!Array.isArray(codes) || codes.length > this.limits.maxContacts || !codes.every((c) => isCode(c))) throw new RelayError(400, "bad_request", `codes must be a list of at most ${this.limits.maxContacts} codes`);
-    const list = JSON.stringify([...new Set(codes as string[])].sort());
+    const now = [...new Set(codes as string[])].sort();
+    const list = JSON.stringify(now);
+    const old = this.sql.exec<{ codes: string; names: string | null }>("SELECT codes, names FROM shares WHERE session = ?", args.session).toArray()[0];
+    const had = old ? (JSON.parse(old.codes) as string[]) : [];
+    const hadNames = (old?.names ? JSON.parse(old.names) : {}) as Record<string, string>;
+    const given = args.names && typeof args.names === "object" ? (args.names as Record<string, unknown>) : {};
+    const names: Record<string, string> = {};
+    for (const c of now) {
+      const n = given[c];
+      if (typeof n === "string" && n.length <= MAX_SEALED_NAME && SEALED.test(n)) names[c] = n;
+      // (A helper that says no names, an older one, changes none.)
+      else if (args.names === undefined && hadNames[c] !== undefined) names[c] = hadNames[c]!;
+    }
+    const all = JSON.stringify(names);
     // The chat apps of this session come in the same request (chat-apps.ts). A helper from before says none, and changes none.
     const chat = args.apps === undefined ? undefined : await this.chatShares(args.session, args.apps);
-    // The same list again (every login says it): nothing is written.
-    if (this.sql.exec<{ codes: string }>("SELECT codes FROM shares WHERE session = ?", args.session).toArray()[0]?.codes === list) return { ok: true, ...(chat ? { chat } : {}) };
+    // The same list again (every login says it): nothing is written, and nobody is told.
+    if (old?.codes === list && (old.names ?? "{}") === all) return { ok: true, ...(chat ? { chat } : {}) };
     if (att) this.spend("ops", 1, this.limits.opsPerDay);
-    this.sql.exec("INSERT INTO shares (session, codes, at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET codes = excluded.codes, at = excluded.at", args.session, list, Date.now());
+    this.sql.exec("INSERT INTO shares (session, codes, at, names) VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE SET codes = excluded.codes, at = excluded.at, names = excluded.names", args.session, list, Date.now(), all);
     this.sql.exec("DELETE FROM shares WHERE session IN (SELECT session FROM shares ORDER BY at DESC LIMIT -1 OFFSET ?)", MAX_SHARE_LISTS);
+    // Who must hear it: a person who is new on the list or whose sealed name changed, and one who left a list that named them.
+    const me = this.requireKeys();
+    const tell: Array<[string, string | null]> = [
+      ...now.filter((c) => names[c] !== undefined && names[c] !== hadNames[c]).map((c): [string, string] => [c, names[c]!]),
+      ...had.filter((c) => !now.includes(c) && hadNames[c] !== undefined).map((c): [string, null] => [c, null]),
+    ];
+    await Promise.all(
+      tell.filter(([c]) => c !== me.code).map(([c, name]) => again(async () => this.env.MAILBOX.getByName(c).sharedChanged(me.code, args.session as string, name)).catch((e) => console.warn("share entry not passed on", (e as Error).message))),
+    );
     return { ok: true, ...(chat ? { chat } : {}) };
+  }
+
+  /** RPC from the mailbox of a person who shares a session with this one (or stops): keep the entry, and tell the open helpers. */
+  async sharedChanged(from: string, session: string, name: string | null): Promise<void> {
+    this.req();
+    if (!this.keys() || !isCode(from) || !isSessionName(session)) return;
+    // Somebody this person blocked, or who is no contact: nothing, and no word about it.
+    if (this.contactState(from) !== "allowed") return;
+    if (name !== null && (name.length > MAX_SEALED_NAME || !SEALED.test(name))) return;
+    this.keepShared(from, session, name);
+  }
+
+  private keepShared(from: string, session: string, name: string | null): void {
+    const had = this.sql.exec<{ name: string }>("SELECT name FROM shared_to_me WHERE code = ? AND session = ?", from, session).toArray()[0];
+    if ((had?.name ?? null) === name) return;
+    if (name === null) this.sql.exec("DELETE FROM shared_to_me WHERE code = ? AND session = ?", from, session);
+    else {
+      this.sql.exec("INSERT INTO shared_to_me (code, session, name, at) VALUES (?, ?, ?, ?) ON CONFLICT(code, session) DO UPDATE SET name = excluded.name, at = excluded.at", from, session, name, Date.now());
+      // One person can fill only its own part: the oldest entries of that person go.
+      this.sql.exec("DELETE FROM shared_to_me WHERE code = ? AND session IN (SELECT session FROM shared_to_me WHERE code = ? ORDER BY at DESC LIMIT -1 OFFSET ?)", from, from, MAX_SHARED_OF_ONE);
+    }
+    const frame = JSON.stringify({ t: "shared", rev: this.nextSharedRev(), code: from, session, name });
+    for (const s of this.sockets()) {
+      try {
+        s.ws.send(frame);
+      } catch {
+        /* closed under us: its next login sees the new number */
+      }
+    }
+  }
+
+  /** The list changed: a helper that knows an older number asks for the whole list (the number is in the login's answer). */
+  private nextSharedRev(): number {
+    const rev = Number(this.getMeta("shared_rev") ?? 0) + 1;
+    this.setMeta("shared_rev", String(rev));
+    return rev;
+  }
+
+  /** RPC from the mailbox of a person who just allowed this one: what this person shares with them now. */
+  async sharesFor(requester: string): Promise<Array<{ session: string; name: string }>> {
+    this.req();
+    if (!this.keys() || !isCode(requester) || this.contactState(requester) !== "allowed") return [];
+    const out: Array<{ session: string; name: string }> = [];
+    for (const r of this.sql.exec<{ session: string; codes: string; names: string | null }>("SELECT session, codes, names FROM shares")) {
+      const name = ((r.names ? JSON.parse(r.names) : {}) as Record<string, string>)[requester];
+      if (name !== undefined && (JSON.parse(r.codes) as string[]).includes(requester)) out.push({ session: r.session, name });
+    }
+    return out;
+  }
+
+  /** This person allowed `code` now: the sessions that `code` shared before that moment come in. */
+  protected override async onAllowed(code: string): Promise<void> {
+    const list = await again(async () => this.env.MAILBOX.getByName(code).sharesFor(this.requireKeys().code)).catch(() => []);
+    for (const x of list.slice(0, MAX_SHARED_OF_ONE)) if (isSessionName(x.session) && typeof x.name === "string" && x.name.length <= MAX_SEALED_NAME && SEALED.test(x.name)) this.keepShared(code, x.session, x.name);
+  }
+
+  /** This person blocked `code`, or removed it: nothing of it stays in the list. */
+  protected override onContactGone(code: string): void {
+    if (!this.sql.exec("SELECT 1 FROM shared_to_me WHERE code = ? LIMIT 1", code).toArray().length) return;
+    this.sql.exec("DELETE FROM shared_to_me WHERE code = ?", code);
+    this.nextSharedRev();
+  }
+
+  /** This person leaves peerlink: everybody who had a session of theirs in their list loses it. */
+  protected override async onLeaving(): Promise<void> {
+    const me = this.requireKeys();
+    const told = new Set<string>();
+    for (const r of this.sql.exec<{ session: string; names: string | null }>("SELECT session, names FROM shares").toArray())
+      for (const c of Object.keys((r.names ? JSON.parse(r.names) : {}) as Record<string, string>)) {
+        if (told.size >= 500) return;
+        told.add(`${c} ${r.session}`);
+        await this.env.MAILBOX.getByName(c).sharedChanged(me.code, r.session, null).catch(() => {});
+      }
   }
 
   // ---------------------------------------------------------------- sessions come and go
@@ -338,6 +450,11 @@ export class Mailbox extends MailboxBase {
       }
       case "set_shares":
         return this.setShares(args, att);
+      case "shared_list":
+        return {
+          rev: Number(this.getMeta("shared_rev") ?? 0),
+          list: this.sql.exec<{ code: string; session: string; name: string }>("SELECT code, session, name FROM shared_to_me ORDER BY at").toArray(),
+        };
       case "set_status_sharing": {
         // "invisible" (= "off"): nobody sees status, sessions or last-seen times; sending and receiving still work.
         const mode = args.mode === "off" || args.mode === "invisible" ? "off" : args.mode === "contacts" ? "contacts" : null;

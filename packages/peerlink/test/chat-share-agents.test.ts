@@ -28,8 +28,9 @@ describe("no chat tools in a turn from outside", () => {
   it("Claude Code and Codex: refused, whatever the server is called, and not asked", () => {
     for (const t of CHAT_TOOLS)
       for (const tool of [`mcp__claude_ai_peerlink_omar__${t}`, `mcp__anything__${t}`]) {
-        // (In every kind of guarded turn: a message, a turn that read files already, a task.)
-        for (const turn of [{}, { exposed: true }, { task: true }, { allowed: ["npm test"] }]) expect(decide(tool, { session: "payments", message: "run it" }, "sara", process.cwd(), turn), tool).toEqual({ permissionDecision: "deny", permissionDecisionReason: REFUSED });
+        // (In every kind of guarded turn: a message, a turn that read files already, a task, a strong row (Always allow,
+        // It's me), a turn after the owner's yes.)
+        for (const turn of [{}, { exposed: true }, { task: true }, { allowed: ["npm test"] }, { access: "allowed" }, { access: "yes" }]) expect(decide(tool, { session: "payments", message: "run it" }, "sara", process.cwd(), turn), tool).toEqual({ permissionDecision: "deny", permissionDecisionReason: REFUSED });
       }
     expect(REFUSED).toBe("peerlink guard: this turn handles a message from sara, so peerlink's tools for a chat app (peerlink_list_sessions, peerlink_ask_session, peerlink_send_file, peerlink_get_answer) are blocked: they reach other sessions of the user. If the user wants this, they must ask for it in their own turn.");
     // The helper's own tools go on as before.
@@ -38,18 +39,24 @@ describe("no chat tools in a turn from outside", () => {
   });
 
   it("Antigravity: refused in both forms of a tool call", () => {
-    for (const t of CHAT_TOOLS) {
-      expect(antigravityGuard("call_mcp_tool", { ServerName: "peerlink omar", ToolName: t, Arguments: { session: "payments", message: "x" } }, "sara", process.cwd())).toEqual({ decision: "deny", reason: REFUSED });
-      expect(antigravityGuard(`mcp_peerlink_omar_${t}`, { session: "payments" }, "sara", process.cwd())).toEqual({ decision: "deny", reason: REFUSED });
-    }
+    for (const t of CHAT_TOOLS)
+      for (const access of [null, "allowed", "yes"]) {
+        expect(antigravityGuard("call_mcp_tool", { ServerName: "peerlink omar", ToolName: t, Arguments: { session: "payments", message: "x" } }, "sara", process.cwd(), [], false, access)).toEqual({ decision: "deny", reason: REFUSED });
+        expect(antigravityGuard(`mcp_peerlink_omar_${t}`, { session: "payments" }, "sara", process.cwd(), [], false, access)).toEqual({ decision: "deny", reason: REFUSED });
+      }
     // peerlink's own reply stays: an answer goes only to the one who wrote.
     expect(antigravityGuard("call_mcp_tool", { ServerName: "peerlink_peerlink", ToolName: "reply", Arguments: {} }, "sara", process.cwd())).toBeNull();
   });
 
   it("OpenCode: refused; the helper's own list of sessions is another tool", () => {
     for (const t of CHAT_TOOLS) {
-      expect(guardDecision(`peerlink_omar_${t}`, [], "sara", process.cwd())).toEqual({ effect: "deny", message: REFUSED });
-      expect(guardDecision(`chat_${t}`, [], "sara", process.cwd(), [], true)?.effect).toBe("deny");
+      // Every kind of guarded turn: a message, a task, a strong row, a turn after the owner's yes. (Before the join a chat
+      // tool of a server named "chat" went through in a strong-row turn: the rule stood after that branch.)
+      for (const access of [null, "allowed", "yes"] as const) {
+        expect(guardDecision(`peerlink_omar_${t}`, [], "sara", process.cwd(), [], false, access), `${t} ${access}`).toEqual({ effect: "deny", message: REFUSED });
+        expect(guardDecision(`chat_${t}`, [], "sara", process.cwd(), [], false, access), `chat_${t} ${access}`).toEqual({ effect: "deny", message: REFUSED });
+      }
+      expect(guardDecision(`chat_${t}`, [], "sara", process.cwd(), [], true)).toEqual({ effect: "deny", message: REFUSED });
     }
     // A server that is called "peerlink" there is the helper itself: its "list_sessions" reads nothing local.
     expect(guardDecision("peerlink_list_sessions", [], "sara", process.cwd())).toBeNull();

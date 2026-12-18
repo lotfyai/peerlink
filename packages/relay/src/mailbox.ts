@@ -162,6 +162,7 @@ export const HTTP_OPS = new Set([
   "accept_invite",
   "get_status",
   "set_shares",
+  "shared_list",
   "username_claim",
   "username_get",
   "email_start",
@@ -206,7 +207,7 @@ const DAY_WORDS: Record<DayKind, string> = {
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
-const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "list_hooks", "file_put_status", "unregister", "_http", "mcp_list", "mcp_state", "mcp_answer", "set_shares"]);
+const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "shared_list", "list_hooks", "file_put_status", "unregister", "_http", "mcp_list", "mcp_state", "mcp_answer", "set_shares"]);
 
 /** Cloudflare takes at most 100 values in one statement: long lists go in parts. */
 export const parts = <T>(list: T[], n = 90): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
@@ -793,6 +794,8 @@ export class MailboxBase extends DurableObject<Env> {
         instance: att.instance,
         online: this.onlineNames(),
         share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
+        // The number of the list "what other people share with me" (presence.ts): a helper with an older number asks for the list.
+        shared_rev: Number(this.getMeta("shared_rev") ?? 0),
         // Absent: this relay has no usernames. null: this person has none yet.
         ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
         // For the next connection (the Worker then knows that this code is registered). None without the relay's secret.
@@ -946,12 +949,14 @@ export class MailboxBase extends DurableObject<Env> {
         return this.listSessionsOf(codeArg(args.code));
       case "allow":
         this.setContact(codeArg(args.code), "allowed");
+        await this.onAllowed(codeArg(args.code));
         return { ok: true };
       case "block": {
         const c = codeArg(args.code);
         // Somebody who never was a contact goes on as a stranger whose request waits: the same answers as before.
         if (this.contactState(c) === null) this.sql.exec("INSERT INTO strangers (code, net, ts, blocked) VALUES (?, '', ?, 1) ON CONFLICT(code) DO UPDATE SET blocked = 1", c, 0);
         this.setContact(c, "blocked");
+        this.onContactGone(c);
         return { ok: true };
       }
       case "unblock":
@@ -1002,6 +1007,7 @@ export class MailboxBase extends DurableObject<Env> {
    */
   private async unregister(forget = false): Promise<{ deleted: true }> {
     const me = this.requireKeys();
+    await this.onLeaving().catch((e) => console.warn("share entries not taken back", (e as Error).message));
     for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) await this.forgetHooks(h.hash, h.prev_hash);
     for (const { hash } of this.sql.exec<{ hash: string }>("SELECT hash FROM invites UNION SELECT hash FROM invites_used").toArray()) await again(async () => addresses(this.env, hash).deleteInvite(hash));
     const gone = await keysHash(me);
@@ -2369,6 +2375,11 @@ export class MailboxBase extends DurableObject<Env> {
     return r;
   }
 
+  /** Extension points (presence, the list of shared sessions): this person allowed a code, dropped one, or leaves. */
+  protected async onAllowed(_code: string): Promise<void> {}
+  protected onContactGone(_code: string): void {}
+  protected async onLeaving(): Promise<void> {}
+
   /** Extension point (presence): a message was passed to this connection, and its helper did not confirm it. */
   protected onUnconfirmed(_ws: WebSocket, _a: Attachment): void {}
 
@@ -2464,6 +2475,7 @@ export class MailboxBase extends DurableObject<Env> {
 
   private async acceptRequest(code: string): Promise<{ moved: number }> {
     this.setContact(code, "allowed");
+    await this.onAllowed(code);
     // (The request itself is on the person's computer: the helper gives it to the session now.)
     this.sql.exec("DELETE FROM strangers WHERE code = ?", code);
     return { moved: 0 };

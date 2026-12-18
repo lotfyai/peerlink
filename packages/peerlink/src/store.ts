@@ -212,6 +212,8 @@ export interface StateFile {
   /** The verified email (email.ts), in its masked form only ("s···@gmail.com"). `open`: the one that waits for its code. */
   email?: { hint?: string; open?: string };
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
+  /** The number of the server's list "what other people share with me" that `reachable` was made from (app.ts, syncShared). */
+  shared_rev?: number;
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number; /** The row that its owner chose for me there; none: the owner is asked first. */ access?: "always" | "me" }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
   requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string; /** Asked again within a day after a deny: only status and "requests" list it. */ quiet?: boolean }>;
