@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { report } from "../src/say.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 let relay: LocalRelay;
@@ -225,5 +226,28 @@ describe("numbers: a list is good for 10 minutes (DESIGN-commands 5.4 rule 5)", 
     const list = await typed(ali, "/peer message");
     expect(await typed(ali, `/peer ${rowOf(list, "sara/payments")}: hello again`)).toMatch(/^✓ Sent to sara\/payments/);
     await got(sara, "hello again");
+  });
+});
+
+describe("status: one screen of 8 lines; status all holds what sessions holds (DESIGN-commands 5.1)", () => {
+  it("CMD-063: status has at most 8 lines, and the last message with its session, state and time", async () => {
+    const s = String(await typed(ali, "/peer status"));
+    expect(s.split("\n").filter((l) => l.trim()).length).toBeLessThanOrEqual(8);
+    expect(s).toMatch(/^ali-app {3}● /);
+    expect(s).toMatch(/^ {2}Last message: +sara\/payments, [a-z ]+, (?:just now|\d+ min ago)(?: \(\d+ times\))?$/m);
+    // What does not fit: the last line says how to see everything.
+    const many = report("shop   ● online", Array.from({ length: 12 }, (_, i): [string, string] => [`Fact ${i}`, "x"]), null, "To see everything: peerlink status all");
+    expect(many.split("\n").filter((l) => l.trim()).length).toBe(8);
+    expect(many.split("\n").at(-1)).toBe("  To see everything: peerlink status all");
+  });
+
+  it("CMD-063: status all has the sessions shared with you, with their state, and your own sessions", async () => {
+    const all = String(await typed(ali, "/peer status all"));
+    expect(all).toMatch(/^ {2}Shared with you:\n(?: {4}.+\n)*? {4}sara\/payments {3,}/m);
+    expect(all).toMatch(/^ {4}eve\/notes {3,}/m);
+    expect(all).toMatch(/^ {2}Your sessions:\n {4}ali-app {3,}this session/m);
+    expect(all).not.toMatch(/You can write to:/);
+    // "sessions" keeps working as a word of its own.
+    expect(String(await typed(ali, "/peer sessions"))).toMatch(/^Sessions\n\n {2}Shared with you:/);
   });
 });

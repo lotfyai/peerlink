@@ -975,6 +975,14 @@ const OUTSIDE = "Your contacts and sessions are not shown here. Another person's
 /** Every session that I can write to, with its state now, and my own ones with the people who can write to them. */
 async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>> {
   if (app.outsideTurn) return { say: OUTSIDE };
+  const { theirs, mine, own, rest, me, about, contacts } = await sessionGroups(app);
+  if (!theirs.length && !own.length && !rest.length)
+    return { say: answer("No session to write to yet", { notes: [me && `${me.name}: ${about(me.id, undefined)}`], next: contacts.length ? step("ask for one", "peerlink ask <name> for access") : step("invite a person", "peerlink invite") }) };
+  return { say: answer("Sessions", { groups: [{ title: "Shared with you", rows: theirs }, { title: "Your sessions", rows: mine }], next: theirs.length || own.length ? step("write to one", "peerlink message") : null }) };
+}
+
+/** The two groups of "sessions" (also in "status all"): the sessions shared with me, with their state now, and mine. */
+async function sessionGroups(app: SessionApp) {
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   const nameOf = (code: string) => contacts.find((c) => isPerson(c, code))?.name ?? code;
   const reach = (await loadState()).reachable ?? [];
@@ -1002,9 +1010,7 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
   // Sessions that are closed, and still shared or open for a chat app: an open door is never forgotten.
   const rest = all.filter((e) => e.id !== app.session && !own.some((l) => l.to === e.id) && ((e.shares.length && !e.parked) || doors.some((d) => d.session === e.id)));
   const mine: Entry[] = [...(me ? [[me.name, about(me.id, undefined)] as const] : []), ...own.map((l): Entry => [l.name, about(l.to, l.agent)]), ...rest.map((e): Entry => [e.name, ["closed", about(e.id, e.agent)].join(", ")])];
-  if (!theirs.length && !own.length && !rest.length)
-    return { say: answer("No session to write to yet", { notes: [me && `${me.name}: ${about(me.id, undefined)}`], next: contacts.length ? step("ask for one", "peerlink ask <name> for access") : step("invite a person", "peerlink invite") }) };
-  return { say: answer("Sessions", { groups: [{ title: "Shared with you", rows: theirs }, { title: "Your sessions", rows: mine }], next: theirs.length || own.length ? step("write to one", "peerlink message") : null }) };
+  return { theirs, mine, own, rest, me, about, contacts };
 }
 
 /** Sent, and not there: what the person waits for, or must send again. */
@@ -1039,8 +1045,9 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   const stuck = last.filter((o) => NOT_THERE.has(o.timeline?.at(-1)?.state ?? "sent"));
   for (const { first: o, n } of grouped(stuck, (x) => `${whereOf(x)}|${stateOf(x)}`).slice(0, all ? 20 : 2)) rows.push(["Not read yet", `${whereOf(o)}, ${ago(o.sent_at)}${times(n)}: ${stateOf(o)}`]);
   const reach = (st.reachable ?? []).filter((r) => contacts.some((c) => isPerson(c, r.code) && !c.blocked));
-  rows.push(["You can write to", reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`)]);
-  rows.push(["Your sessions", (await app.otherSessions()).map((l) => l.name)]);
+  // ("status all": the groups of "sessions" below say the same, with the state of each one.)
+  rows.push(["You can write to", all ? null : reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`)]);
+  rows.push(["Your sessions", all ? null : (await app.otherSessions()).map((l) => l.name)]);
   if (app.session === "terminal") rows.push(["You share", (await allEndpoints()).filter((x) => x.shares.length && !(x.window && folderGone(x))).map((e) => `${e.name} with ${and(e.shares.map(nameOf))}`)]);
   if (all || !reach.length) rows.push(["Contacts", active.map((c) => c.name)]);
   // The other ways in, beside people (an open door is never forgotten).
@@ -1083,7 +1090,8 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
           : ep && !who.length
             ? step("share this session", `peerlink share with ${active.length === 1 ? short(active[0]!) : "<name>"}`)
             : null;
-  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning()] }) };
+  const g = all && app.session !== "terminal" ? await sessionGroups(app) : null;
+  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning()], groups: g ? [{ title: "Shared with you", rows: g.theirs }, { title: "Your sessions", rows: g.mine }] : [] }) };
 }
 
 export { UserError };
