@@ -347,8 +347,8 @@ export class Mailbox extends MailboxBase {
     const to = session && isSessionName(session) ? session : null;
     // "That session closed" and "it appears offline" are true in this moment only: for the sending session if it is open,
     // and kept nowhere. (What the closed session did not read comes from its own helper, as a receipt.)
-    if (event === "peer_closed" || event === "peer_lost") return this.tell(event, text, data, to);
-    await this.notify(event, text, data, to);
+    // (Every notice for a sender is true only in this moment: nothing keeps it.)
+    await this.tell(event, text, data, to);
   }
 
   // ---------------------------------------------------------------- deadlines

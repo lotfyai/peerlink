@@ -465,13 +465,15 @@ describe("what the server holds after a day", () => {
   // API (here: the same calls, answered from this test's objects), not through the relay's code.
   it("the operator's check uses this same list, reads every object through Cloudflare's API, and finds the same; it shows no value", async () => {
     expect(OPERATOR_RULES).toEqual(MAY_STAY);
+    // (Read again now: the tests before this one made more objects than the day.)
+    const now = await everything();
     const r = await checkWorker({ api: cloudflareApi(), account: "acc", worker: "peerlink-relay" });
     expect(r.notRead).toEqual([]);
-    expect(Object.values(r.objects).reduce((x, y) => x + y, 0)).toBe(all.objects);
-    expect(r.finds.map((f) => f.where)).toEqual(all.finds.filter((f) => !/^(bucket|kv)\./.test(f.where)).map((f) => f.where));
-    for (const [t, n] of Object.entries(all.rows)) if (/^(mailbox|directory)\./.test(t) && n) expect(r.rows[t], t).toBe(n);
+    expect(Object.values(r.objects).reduce((x, y) => x + y, 0)).toBe(now.objects);
+    expect(r.finds.map((f) => f.where)).toEqual(now.finds.filter((f) => !/^(bucket|kv)\./.test(f.where)).map((f) => f.where));
+    for (const [t, n] of Object.entries(now.rows)) if (/^(mailbox|directory)\./.test(t) && n) expect(r.rows[t], t).toBe(n);
     const out = report(r);
-    expect(out.code).toBe(all.finds.length ? 1 : 0);
+    expect(out.code).toBe(now.finds.length ? 1 : 0);
     for (const w of WORDS) expect(out.text.includes(w)).toBe(false);
     // A place that it cannot read: nothing is proved, and it says so.
     const more = await checkWorker({ api: cloudflareApi([{ name: "DB", type: "d1" }]), account: "acc", worker: "peerlink-relay", rules: { ...MAY_STAY, ...Object.fromEntries(Object.keys(STILL_STORED).map((k) => [k.split(".").slice(0, 2).join("."), {}])) } });

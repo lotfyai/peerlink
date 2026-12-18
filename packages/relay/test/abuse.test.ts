@@ -179,6 +179,28 @@ describe("/stats", () => {
     expect(await env.MAILBOX.getByName(newClient().code).operatorNotice("usage_alert", "x", {})).toBe(false);
   });
 
+  it("S8: an alert while the operator is offline waits as numbers and short words only (no text, nothing in envelopes) and comes at the login", async () => {
+    const op = newClient();
+    await register(op);
+    const box = env.MAILBOX.getByName(op.code);
+    expect(await box.operatorNotice("usage_alert", "The relay used 70% of its month. TEXT-NOT-KEPT", { percent: 70, metric: "month", level: 70, until: "2026-12-25", bad: "a long sentence that is no short word at all, with spaces" })).toBe(true);
+    // Another kind of alert (it can name a domain): not kept; the caller writes its log line.
+    expect(await box.operatorNotice("org_paused", "The org of example.com is paused", { domain: "example.com" })).toBe(false);
+    const kept = await runInDurableObject(box, async (_i: unknown, state: DurableObjectState) => ({
+      envelopes: state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n,
+      alerts: state.storage.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'alerts'").toArray()[0]?.v ?? "",
+    }));
+    expect(kept.envelopes).toBe(0);
+    expect(JSON.parse(kept.alerts)).toEqual([{ percent: 70, metric: "month", level: 70, until: "2026-12-25" }]);
+    expect(kept.alerts).not.toContain("TEXT-NOT-KEPT");
+    const conn = await connect(op, "main");
+    const f = await conn.next((x) => x.t === "env", 5000);
+    const p = JSON.parse(fromUtf8(openSealBox(fromB64((f.env as { ciphertext: string }).ciphertext), op.boxPk, op.boxSk))) as SystemPlain;
+    expect([p.event, p.data]).toEqual(["usage_alert", { percent: 70, metric: "month", level: 70, until: "2026-12-25" }]);
+    expect(await runInDurableObject(box, async (_i: unknown, state: DurableObjectState) => state.storage.sql.exec("SELECT v FROM meta WHERE k = 'alerts'").toArray())).toEqual([]);
+    conn.close();
+  });
+
   it("on the paid plan the numbers and the sentence are about money, not about an end at midnight", () => {
     const day = { worker_requests: 100_000, do_requests: 100_000, rows_written: 100_000 };
     expect(percentages(day, "free")).toEqual({ worker_requests: 100, durable_object_requests: 100, rows_written: 100 });
