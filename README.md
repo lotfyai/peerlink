@@ -152,7 +152,7 @@ Claude Code A <-> peerlink helper <-> relay (Cloudflare) <-> peerlink helper <->
                      GitHub, Stripe, your script, a chat app
 ```
 
-Each session has a small helper with one outgoing connection to the relay, so no port is open on your computer. The relay passes sealed messages on, and keeps them for a closed session. It is open source too, and you can [run your own](docs/SELF-HOSTING.md).
+Each session has a small helper with one outgoing connection to the relay, so no port is open on your computer. The relay passes sealed messages on to a session that is open, and keeps none: a message for a closed session is refused, and the sender hears it at once. It is open source too, and you can [run your own](docs/SELF-HOSTING.md).
 
 ## Documents
 

@@ -32,7 +32,7 @@ export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files"
 export const GONE = /^(?:tasks?(?=\s|:|$)|disallow(?=\s|$)|allow\s+[^:\n]{1,80}?\s+to\s+run\s*:)/i;
 
 /** The words that only a terminal takes: no session has a form for them. */
-export const TERMINAL_WORDS = ["setup", "uninstall", "backup", "restore", "whoami", "version", "opencode"];
+export const TERMINAL_WORDS = ["setup", "uninstall", "backup", "restore", "whoami", "version", "opencode", "hook"];
 
 /** The words that "Did you mean" offers: every word of the table but the old ones that folded, and the answers. */
 const OFFERED = () => WORDS.filter((w) => !["tell", "file", "get", "read", "add", "connect", "uninvite", "requests", "webhooks", "confirm", "yes", "no", "deny", "allow", "sessions"].includes(w));

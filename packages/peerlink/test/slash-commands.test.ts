@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { GONE as GONE_IN_THE_LIST, SLASH, answers } from "../../../plugin-anywhere/hooks/complete.mjs";
-import { GONE, ROWS, WORDS } from "../../../plugin/hooks/root.mjs";
+import { GONE, ROWS, TERMINAL_WORDS, WORDS, shownInTerminal } from "../../../plugin/hooks/root.mjs";
 import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, fastCommand, goneLine, rooted, shown, typedCommand } from "../../../plugin/hooks/lib.mjs";
 import { anywhereForm } from "../src/anywhere.ts";
 import { goneAnswer } from "../src/gone.ts";
@@ -402,6 +402,46 @@ describe("every slash command", () => {
     } finally {
       await fs.rm(mark, { force: true });
     }
+  }, 240_000);
+
+  it("the commands of the parts that joined (org, webhook, hook send) work after the root in every place, and name their lines in the form of the place", async () => {
+    // The words are in the table that `shown` reads: org after the root, hook only in a terminal.
+    expect(WORDS).toContain("org");
+    expect(WORDS).toContain("webhook");
+    expect(TERMINAL_WORDS).toContain("hook");
+    const places: Array<[Where, string]> = [[{ root: "/peer" }, "/peer"], [{ codex: true }, "$peerlink"], [{}, "peerlink"], [{ root: "/peerlink" }, "/peerlink"]];
+    for (const [where, root] of places) {
+      const first = where.codex ? "$peerlink" : "/peer";
+      const other = root === "peerlink" ? /(?:\/peer|\$peerlink) / : new RegExp(`(?<![\\w$/])peerlink (?:org|invite|webhook)\\b`);
+      // The org: this test server sends no mail, so it has no orgs; the answer names its next line in this place's form.
+      const org = (await typed(ali, `${first} org`, where))!;
+      expect(org, root).toMatch(/^(?:This peerlink server has no orgs|You use peerlink as an individual)/);
+      expect(org, root).toContain(`${root} ${/no orgs/.test(org) ? "invite" : "org"}`);
+      expect(org, root).not.toMatch(other);
+      expect(await typed(ali, `${first} org leave`, where), root).not.toBeNull();
+      // Webhooks.
+      const hooks = (await typed(ali, `${first} webhook list`, where))!;
+      expect(hooks, root).toMatch(/^You have no webhooks/);
+      expect(hooks, root).not.toMatch(other);
+      // "hook send" is a line for a script or a step of GitHub Actions: a session names the line that gives its lines.
+      expect(await typed(ali, `${first} hook send`, where), root).toBe(`✗ Not done\n\n  "hook send" runs where the event happens: in a script, or in a step of GitHub Actions.\n  To get its lines: ${root} webhook start other`);
+    }
+    // Antigravity reads its typed line with the same function.
+    expect(fastCommand(typedCommand("/peer org leave", "antigravity").text)).toEqual({ args: "org leave", prefixed: true });
+    expect(fastCommand(typedCommand("/peer webhook list", "antigravity").text)).toEqual({ args: "webhook list", prefixed: true });
+    // With no root, none of them is a command (plain lines are removed).
+    for (const line of ["org", "org leave", "webhook list", "hook send"]) {
+      for (const where of [{}, { root: "/peer" }, { codex: true }] as Where[]) expect(await typed(ali, line, where), `${JSON.stringify(where)} ${line}`).toBeNull();
+      expect(rooted(typedCommand(line).text), line).toBe(false);
+    }
+    // A text of org or webhooks in each place's form, and in a terminal with the short name.
+    expect(shown("To leave the org: peerlink org leave", "/peer")).toBe("To leave the org: /peer org leave");
+    expect(shown("To leave the org: peerlink org leave", "$peerlink")).toBe("To leave the org: $peerlink org leave");
+    expect(shownInTerminal("To leave the org: peerlink org leave", "peer")).toBe("To leave the org: peer org leave");
+    expect(shownInTerminal("To see them: peerlink webhook list", "peer")).toBe("To see them: peer webhook list");
+    expect(shownInTerminal("Usage: peerlink hook send --data '<text>'", "peer")).toBe("Usage: peer hook send --data '<text>'");
+    // A line for another computer stays as it is: the program there is "npx -y peerlink-cli".
+    expect(shown("run: npx -y peerlink-cli@0.3.0 hook send --wait 60", "/peer")).toBe("run: npx -y peerlink-cli@0.3.0 hook send --wait 60");
   }, 240_000);
 
   it("in a turn that another person's message is in, a line for peerlink is answered for the person alone, in the form of the place: \"when it has ended, type it again\"", async () => {

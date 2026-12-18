@@ -541,6 +541,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed);
 
   // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
+  // "peerlink hook send" runs where an event happens (a script, a step of GitHub Actions), never in a session.
+  if (first === "hook" && !(await isContact(app, first)))
+    return { status: "not_done", say: answer(failed("Not done"), { notes: ['"hook send" runs where the event happens: in a script, or in a step of GitHub Actions.'], next: step("get its lines", "peerlink webhook start other") }) };
   if (TERMINAL_WORDS.has(first) && !(await isContact(app, first))) return { say: `"${first}" works only in a terminal. Run there: peerlink ${first}` };
   if ((first === "status" || first === "doctor" || first === "requests") && !(await isContact(app, first)))
     return { say: first === "status" ? "Type: peerlink status (it shows this session, your contacts and the last messages)" : `Type: peerlink ${first}` };
