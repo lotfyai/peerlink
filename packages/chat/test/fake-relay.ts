@@ -43,6 +43,15 @@ export class FakeRelay implements Relay {
   /** What a session does with a message: the answer, or null for none. */
   onMessage: (text: string, id: string, session: string) => string | null = () => null;
 
+  /** The relay's numbers of one day for one network (relay chat-entry.ts net), and what each network used: a test sets small ones. */
+  netLimits: Record<"miss" | "token" | "register", number> = { miss: Infinity, token: Infinity, register: Infinity };
+  netCounts = new Map<string, number>();
+  async net(kind: "miss" | "token" | "register", ip: string): Promise<boolean> {
+    const n = (this.netCounts.get(`${kind}|${ip}`) ?? 0) + 1;
+    this.netCounts.set(`${kind}|${ip}`, n);
+    return n > this.netLimits[kind];
+  }
+
   /** "peerlink mcp start": a fresh address. `first`: the locked words of "mcp start <row>". */
   start(first = ""): string {
     const id = toB64url(randomBytes(16));

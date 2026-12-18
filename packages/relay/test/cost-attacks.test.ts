@@ -306,6 +306,30 @@ describe("the address of a chat app", () => {
     await h.close();
   });
 
+  it("S5 of the sixth review: what cost the chat Worker a storage call for nothing has a number for one network in one day", async () => {
+    const r = chatDoor({ chatMissesPerDay: 5, chatBadTokensPerDay: 3, chatRegistrationsPerDay: 2 });
+    const run = async (kind: "miss" | "token" | "register", ip: string, n: number) => {
+      const out: boolean[] = [];
+      for (let i = 0; i < n; i++) out.push(await r.call((d) => d.net(kind, ip)));
+      return out;
+    };
+    expect(await run("miss", "203.0.113.50", 7)).toEqual([false, false, false, false, false, true, true]);
+    expect(await run("token", "203.0.113.50", 5)).toEqual([false, false, false, true, true]);
+    expect(await run("register", "203.0.113.50", 3)).toEqual([false, false, true]);
+    // Another network goes on; one /64 is one network, whatever address of it asks.
+    expect(await run("miss", "203.0.113.51", 1)).toEqual([false]);
+    expect([...(await run("miss", "2001:db8:5:1::a", 5)), ...(await run("miss", "2001:db8:5:1::b", 1))]).toEqual([false, false, false, false, false, true]);
+    // A /48 has 4 times the number (20, and 6 are used above): /64s in other /56s of it, and then all of it is over.
+    const wide: boolean[] = [];
+    for (const n of ["100", "200", "300", "400"]) wide.push(...(await run("miss", `2001:db8:5:${n}::1`, 3)));
+    wide.push(...(await run("miss", "2001:db8:5:500::1", 2)));
+    expect(wide).toEqual(Array(14).fill(false));
+    expect(await run("miss", "2001:db8:5:600::1", 1)).toEqual([true]);
+    // Nothing else is a kind, and no mailbox is asked.
+    expect(await r.call((d) => (d as unknown as { net: (k: string, ip: string) => Promise<boolean> }).net("anything", "203.0.113.52"))).toBe(false);
+    expect(r.asked).toEqual([]);
+  });
+
   it("one account, all its apps", async () => {
     const { a, h, addr, auth } = await withApp();
     const gpt = await connectApp(h, CHATGPT);

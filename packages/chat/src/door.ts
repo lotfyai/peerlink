@@ -89,6 +89,11 @@ export interface Relay {
   filePut(link: string, sealed: Uint8Array): Promise<{ ok: true }>;
   fileTake(link: string): Promise<Uint8Array>;
   fileTaken(link: string): Promise<void>;
+  /**
+   * One request of this network that cost a storage call for nothing ("miss", "token"), or one registration ("register"):
+   * counted by the relay for this day. true: the network is over its number (relay chat-entry.ts net).
+   */
+  net(kind: "miss" | "token" | "register", ip: string): Promise<boolean>;
 }
 
 export interface Env {

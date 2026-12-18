@@ -871,6 +871,82 @@ describe("attacks, and what is stored", () => {
   });
 });
 
+describe("S5 of the sixth review: what a flood costs", () => {
+  /** The Worker's store, with a count of each call: what a request costs. */
+  function counted(app: ChatApp): Record<"get" | "put" | "list", number> {
+    const n = { get: 0, put: 0, list: 0 };
+    const store = new Proxy(kv, {
+      get: (t, k) => {
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        if (typeof v !== "function") return v;
+        return (...a: unknown[]) => {
+          if (k === "get" || k === "put" || k === "list") n[k]++;
+          return (v as (...x: unknown[]) => unknown).apply(t, a);
+        };
+      },
+    });
+    const env = app.env.bind(app);
+    app.env = () => ({ ...env(), OAUTH_KV: store });
+    return n;
+  }
+  const from = (ip: string, init: RequestInit = {}): RequestInit => ({ ...init, headers: { ...(init.headers as Record<string, string>), "cf-connecting-ip": ip } });
+
+  it("tokens for made-up addresses: after the number of one network, no read of the store; another network goes on", async () => {
+    relay.netLimits.token = 5;
+    const app = new ChatApp(url, relay);
+    const n = counted(app);
+    const call = (ip: string, token?: string) => {
+      const id = toB64url(randomBytes(16));
+      return app.fetch(urlOf(id), from(ip, { method: "POST", body: "{}", headers: { "content-type": "application/json", authorization: `Bearer ${token ?? `${chatHash(id)}:${toB64url(randomBytes(8))}:${toB64url(randomBytes(16))}`}` } }));
+    };
+    // A token that does not name its address's hash first opens nothing and reads nothing.
+    expect((await call("198.51.100.1", "made:up:token")).status).toBe(401);
+    expect(n.get).toBe(0);
+    const status: number[] = [];
+    for (let i = 0; i < 30; i++) status.push((await call("198.51.100.1")).status);
+    expect(status.slice(0, 6)).toEqual(Array(6).fill(401));
+    expect(status.slice(6)).toEqual(Array(24).fill(429));
+    const reads = n.get;
+    expect(reads).toBeGreaterThan(0);
+    for (let i = 0; i < 10; i++) expect((await call("198.51.100.1")).status).toBe(429);
+    expect(n.get).toBe(reads);
+    expect((await call("198.51.100.2")).status).toBe(401);
+  });
+
+  it("links, sign-in pages and ends of made-up addresses: after the number, no call of the relay and no store", async () => {
+    relay.netLimits.miss = 4;
+    const app = new ChatApp(url, relay);
+    const n = counted(app);
+    const ip = "198.51.100.3";
+    const status: number[] = [];
+    for (let i = 0; i < 6; i++) status.push((await app.fetch(`/f/${toB64url(randomBytes(16))}`, from(ip))).status);
+    expect(status).toEqual([410, 410, 410, 410, 410, 429]);
+    const asked = relay.calls.length;
+    for (const path of [`/f/${toB64url(randomBytes(16))}`, `/m/${toB64url(randomBytes(16))}/end`, `/authorize?resource=${encodeURIComponent(urlOf(toB64url(randomBytes(16))))}`, "/oauth/token"]) expect((await app.fetch(path, from(ip, { method: path.includes("/end") || path.includes("token") ? "POST" : "GET" }))).status, path).toBe(429);
+    expect([relay.calls.length, n.get, n.list]).toEqual([asked, 0, 0]);
+    // The route that ends an address counts each call: a stop of the person is rare.
+    const other = "198.51.100.4";
+    const ends: number[] = [];
+    for (let i = 0; i < 6; i++) ends.push((await app.fetch(`/m/${toB64url(randomBytes(16))}/end`, from(other, { method: "POST" }))).status);
+    expect(ends).toEqual([200, 200, 200, 200, 429, 429]);
+    // A real link of a session goes on from another network.
+    expect((await app.fetch(`/f/${toB64url(randomBytes(16))}`, from("198.51.100.5"))).status).toBe(410);
+  });
+
+  it("registrations: a number for one network in one day, before the record is written", async () => {
+    relay.netLimits.register = 3;
+    const app = new ChatApp(url, relay);
+    const n = counted(app);
+    const register = (ip: string) => app.fetch("/oauth/register", from(ip, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "x", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }) }));
+    const status: number[] = [];
+    for (let i = 0; i < 8; i++) status.push((await register("198.51.100.6")).status);
+    expect(status.slice(0, 3).every((s) => s < 300)).toBe(true);
+    expect(status.slice(3)).toEqual(Array(5).fill(429));
+    expect(n.put).toBe(3);
+    expect((await register("198.51.100.7")).status).toBeLessThan(300);
+  });
+});
+
 describe("the MCP versions", () => {
   it("2026-07-28: every request stands alone; wrong versions and headers are refused", async () => {
     const app = await connected();
