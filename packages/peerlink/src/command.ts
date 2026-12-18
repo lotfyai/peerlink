@@ -40,7 +40,7 @@ import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
-import { findPictures, hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
+import { hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
@@ -350,7 +350,7 @@ async function withPictures(app: SessionApp, input: string, typed: boolean): Pro
     if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["No message from a person waits for an answer here, so the picture has nobody to go to."], next: step("send it to a person", "peerlink message <name>: <text> [Image #1]") }) };
   } else return null;
   if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["Nobody is chosen for this picture yet."], next: step("send it", "peerlink message <name>: <text> [Image #1]") }) };
-  const { found, missing } = await findPictures(line, app.claudeConversations());
+  const { found, missing } = await app.picturesFor(line, typed);
   if (!found.length)
     return { status: "not_done", say: answer(failed("Not sent"), { notes: [`peerlink cannot find the picture${missing.length > 1 ? "s" : ""} that you pasted.`], next: step("send it by its path", `peerlink send ${who.split("/")[0]} the file <path>`) }) };
   const files = [...found.map((p) => p.path), ...others];

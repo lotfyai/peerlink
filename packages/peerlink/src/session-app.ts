@@ -25,7 +25,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
-import { hasPicture } from "./pictures.ts";
+import { findPictures, hasPicture, type FoundPicture } from "./pictures.ts";
 import { NUMBER, OPEN_QUESTION, fromNumber, savePicks, withNumbers } from "./pick.ts";
 import { envNumber, testNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
@@ -706,10 +706,6 @@ export class SessionApp extends PeerApp {
     return this.bridge?.isAttached ? (await this.bridge.inject(line, {})).ok : false;
   }
 
-  /** Claude Code's conversation ids of this session, newest first (its folder of pasted pictures has one for each). */
-  claudeConversations(): string[] {
-    return [...this.claudeSessionIds];
-  }
   /** Claude Code session ids this helper heard of (hooks, its own environment): the monitor file is named by one. */
   private claudeSessionIds: string[] = process.env.CLAUDE_CODE_SESSION_ID && /^[A-Za-z0-9_-]{1,100}$/.test(process.env.CLAUDE_CODE_SESSION_ID) ? [process.env.CLAUDE_CODE_SESSION_ID] : [];
 
@@ -2364,6 +2360,9 @@ export class SessionApp extends PeerApp {
     // message" (the word peerlink makes it clear); a typed line break may start a coding request.
     const isMessage = /^(?:(?:message|reply)\b|\d{1,2}\s*:)/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
+    // A pasted or dragged picture: found now, while the person's prompt is the newest one in Claude Code's record (the
+    // line can wait for the end of a turn).
+    if (hasPicture(a) && /^(?:message|msg|tell|reply|send|file)\b/i.test(a)) void this.picturesFor(a, true).catch(() => {});
     // A task word of an earlier version ("task sara: ...", "tasks on sara"): the one answer, in every state of the turn.
     // Nothing is done. (Never in a session without a screen: nobody typed it; the model handles it.)
     const gone = goneAnswer(a);
@@ -3199,6 +3198,26 @@ export class SessionApp extends PeerApp {
 
   /** The agent's own record of the conversation (its hooks name the file), and when this turn started. */
   private transcript: string | null = null;
+
+  /** The pictures of a typed line, found when the line came (a line can wait for the end of a turn): line -> result. */
+  /** The prompts of Claude Code's record whose pictures a line took already (pictures.ts). */
+  private picturePrompts = new Set<string>();
+  private pictureMemo = new Map<string, { at: number; r: Promise<{ found: FoundPicture[]; missing: number[] }> }>();
+
+  /**
+   * The pictures ("[Image #N]") of a line, from Claude Code's record of the person's prompt (pictures.ts). `typed`: the
+   * person typed the line now, so the prompt is a new one (a minute at most); the agent's call: a prompt of the
+   * last hour. A typed line's pictures are found once, when it comes, and kept for 30 minutes.
+   */
+  picturesFor(line: string, typed: boolean): Promise<{ found: FoundPicture[]; missing: number[] }> {
+    const key = line.trim().replace(/^peerlink\s+/i, "");
+    for (const [k, v] of this.pictureMemo) if (Date.now() - v.at > 30 * 60_000) this.pictureMemo.delete(k);
+    const kept = this.pictureMemo.get(key);
+    if (kept) return kept.r;
+    const r = findPictures(key, this.transcript, Date.now() - (typed ? 60_000 : 3_600_000), this.picturePrompts);
+    if (typed) this.pictureMemo.set(key, { at: Date.now(), r });
+    return r;
+  }
   private turnAt = 0;
   private stopWatch: NodeJS.Timeout | null = null;
 

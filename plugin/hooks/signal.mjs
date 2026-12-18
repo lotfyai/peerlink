@@ -228,7 +228,8 @@ async function main() {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {
-          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt), root, ...(bare ? { bare_code: true } : {}) };
+          // (The record of the conversation: a pasted or dragged picture of the line is found there: pictures.ts.)
+          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt), root, ...(bare ? { bare_code: true } : {}), ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
         } catch {
           /* the run folder cannot be written: answered below */
         }

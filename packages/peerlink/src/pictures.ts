@@ -1,11 +1,12 @@
 // A picture in a line for peerlink: Claude Code shows a pasted or dragged picture as "[Image #N]" in the prompt. peerlink
 // sends the picture with the line, and takes the best source that it can find, in this order:
-//   1. The person's own file: Claude Code's record of the prompt names the path of a dragged file (history.jsonl,
-//      pastedContents[N]). That file goes byte for byte.
+//   1. The person's own file: Claude Code writes the path of a dragged or pasted file into its record of the conversation
+//      (the transcript), as an entry of its own: "[Image: source: /Users/sara/Downloads/logo.png]". That file goes byte
+//      for byte.
 //   2. The clipboard, when it still holds the same picture: a copied file (sent byte for byte), or picture data (a
 //      screenshot: saved as PNG at its full size). Only when its size fits Claude Code's copy: never a guess.
-//   3. Claude Code's own copy of the picture (<config>/image-cache/<conversation>/<N>.<ext>). It can be smaller than the
-//      person's file; the answer says so.
+//   3. Claude Code's own copy of the picture: the picture block of the prompt in the transcript. It can be smaller than
+//      the person's file; the answer says so.
 // Other agents (Codex, OpenCode, Antigravity) give peerlink no pasted picture: a line there has no "[Image #N]".
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs, statSync } from "node:fs";
@@ -29,9 +30,6 @@ export interface FoundPicture {
 }
 
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
-
-/** Claude Code's folder: CLAUDE_CONFIG_DIR, else ~/.claude. */
-const claudeDir = (): string => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 
 /** Width and height of a PNG, JPEG, GIF or WebP picture; null for anything else. */
 export function pictureSize(b: Uint8Array): { w: number; h: number } | null {
@@ -78,73 +76,115 @@ export function samePicture(big: { w: number; h: number } | null, small: { w: nu
   return Math.abs(big.w * small.h - big.h * small.w) <= Math.max(big.w, big.h);
 }
 
-/** What Claude Code's record of this conversation says about picture N: its file, its name, its bytes. */
-interface Record_ {
-  source?: string;
-  filename?: string;
-  bytes?: Uint8Array;
+/** "[Image: source: /Users/sara/Downloads/logo.png]": Claude Code's own line for a picture from a file (as it reads it back). */
+const SOURCE = /^\[Image:? source: ([^,\]\n]+)[,\]]/;
+
+interface Entry {
+  type?: unknown;
+  isMeta?: unknown;
+  isSidechain?: unknown;
+  promptId?: unknown;
+  timestamp?: unknown;
+  cwd?: unknown;
+  toolUseResult?: unknown;
+  sourceToolUseID?: unknown;
+  message?: { content?: unknown };
 }
 
-/** The newest prompt of these conversations in Claude Code's history that holds "[Image #N]" (the end of the file only). */
-async function fromHistory(n: number, conversations: string[]): Promise<Record_> {
-  const file = path.join(claudeDir(), "history.jsonl");
-  let text: string;
+/** The pictures of one entry of the person's own prompt: Claude Code's source lines and its picture blocks. */
+function picturesOf(e: Entry): { sources: string[]; copies: Uint8Array[] } | null {
+  // Only the person's own prompt: never a tool's result, never a side conversation of an agent.
+  if (e.type !== "user" || e.isSidechain === true || e.toolUseResult !== undefined || e.sourceToolUseID !== undefined) return null;
+  const content = e.message?.content;
+  const blocks = typeof content === "string" ? [{ type: "text", text: content } as Record<string, unknown>] : Array.isArray(content) ? (content as Array<Record<string, unknown>>) : [];
+  if (blocks.some((b) => b?.type === "tool_result")) return null;
+  const sources: string[] = [];
+  const copies: Uint8Array[] = [];
+  // A source line counts only as a whole entry that Claude Code wrote itself (isMeta), never as words inside a text.
+  if (e.isMeta === true && blocks.length === 1 && blocks[0]?.type === "text") {
+    const m = SOURCE.exec(String(blocks[0].text ?? "").trim());
+    if (m) {
+      const p = m[1]!.trim();
+      sources.push(path.isAbsolute(p) || typeof e.cwd !== "string" ? p : path.resolve(e.cwd, p));
+    }
+  }
+  for (const b of blocks) {
+    const src = b?.type === "image" ? (b.source as { type?: unknown; data?: unknown } | undefined) : undefined;
+    if (src?.type === "base64" && typeof src.data === "string") copies.push(new Uint8Array(Buffer.from(src.data, "base64")));
+  }
+  return sources.length || copies.length ? { sources, copies } : null;
+}
+
+/** The end of a file, as lines (a record can be long; only its end matters here). */
+async function tail(file: string, max = 8_000_000): Promise<string[]> {
   try {
     const h = await fs.open(file, "r");
     try {
       const size = (await h.stat()).size;
-      const len = Math.min(size, 2_000_000);
+      const len = Math.min(size, max);
       const buf = Buffer.alloc(len);
       await h.read(buf, 0, len, size - len);
-      text = buf.toString("utf8");
+      return buf.toString("utf8").split("\n");
     } finally {
       await h.close();
     }
   } catch {
-    return {};
+    return [];
   }
-  for (const line of text.split("\n").reverse()) {
-    if (!line.includes(`[Image #${n}]`)) continue;
-    let row: { sessionId?: unknown; display?: unknown; pastedContents?: Record<string, Record<string, unknown>> };
-    try {
-      row = JSON.parse(line) as typeof row;
-    } catch {
-      continue;
-    }
-    if (typeof row.sessionId === "string" && conversations.length && !conversations.includes(row.sessionId)) continue;
-    const p = row.pastedContents?.[String(n)];
-    if (!p || p.type !== "image") continue;
-    const found: Record_ = {};
-    // A dragged file: Claude Code keeps where it came from (the field's name differs between versions).
-    for (const key of ["sourcePath", "originalPath", "filePath", "path"]) {
-      const v = p[key];
-      if (typeof v === "string" && path.isAbsolute(v) && !inCache(v)) {
-        found.source = v;
-        break;
-      }
-    }
-    if (typeof p.filename === "string") found.filename = path.basename(p.filename);
-    if (typeof p.content === "string" && p.content.length > 100) found.bytes = new Uint8Array(Buffer.from(p.content, "base64"));
-    return found;
-  }
-  return {};
 }
 
-const inCache = (p: string): boolean => path.resolve(p).startsWith(path.join(claudeDir(), "image-cache") + path.sep);
+/** One prompt's pictures in Claude Code's record. `key`: which prompt; `marks`: its "[Image #N]" numbers, in order (if any). */
+export interface PromptRecord {
+  key: string;
+  sources: string[];
+  copies: Uint8Array[];
+  marks: number[];
+}
 
-/** Claude Code's own copy of picture N of these conversations, newest conversation first. */
-async function cachedCopy(n: number, conversations: string[]): Promise<string | null> {
-  for (const id of conversations) {
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) continue;
-    const dir = path.join(claudeDir(), "image-cache", id);
-    let names: string[];
+/**
+ * The person's newest prompt with pictures in Claude Code's record (the transcript) that can be the one of this line:
+ * not older than `since`, not one that an earlier line took (`used`), and with the same "[Image #N]" numbers when its text
+ * has them.
+ */
+export async function promptPictures(transcript: string, since: number, numbers: number[], used: ReadonlySet<string> = new Set()): Promise<PromptRecord | null> {
+  const entries: Entry[] = [];
+  for (const line of await tail(transcript)) {
+    if (!line.includes('"user"')) continue;
     try {
-      names = await fs.readdir(dir);
+      entries.push(JSON.parse(line) as Entry);
     } catch {
-      continue;
+      /* a cut line */
     }
-    const hit = names.find((x) => new RegExp(`^${n}\\.(?:png|jpe?g|gif|webp)$`, "i").test(x));
-    if (hit) return path.join(dir, hit);
+  }
+  const keyOf = (e: Entry): string => (typeof e.promptId === "string" ? `id:${e.promptId}` : `at:${String(e.timestamp ?? "")}`);
+  const seen = new Set<string>();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    if (!picturesOf(e)) continue;
+    const key = keyOf(e);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const at = Date.parse(String(e.timestamp ?? ""));
+    if (!Number.isFinite(at) || at < since) break;
+    if (used.has(key)) continue;
+    // One prompt: the entries with its id (Claude Code writes the line of each picture as an entry of its own).
+    const group = typeof e.promptId === "string" ? entries.filter((x) => x.promptId === e.promptId) : [e];
+    const out: PromptRecord = { key, sources: [], copies: [], marks: [] };
+    for (const x of group) {
+      const p = picturesOf(x);
+      if (p) {
+        out.sources.push(...p.sources);
+        out.copies.push(...p.copies);
+      }
+      // The numbers in the prompt's own text: "[Image #5]".
+      if (x.isMeta !== true && picturesOf(x) !== null) {
+        const content = x.message?.content;
+        const text = typeof content === "string" ? content : Array.isArray(content) ? (content as Array<Record<string, unknown>>).filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join("\n") : "";
+        for (const m of text.matchAll(PICTURE)) out.marks.push(Number(m[1]));
+      }
+    }
+    if (out.marks.length && !numbers.every((n) => out.marks.includes(n))) continue;
+    return out;
   }
   return null;
 }
@@ -228,19 +268,34 @@ async function pictureDir(): Promise<string> {
   return dir;
 }
 
-/** A name for a picture that has none: picture-3.png. A name keeps its own letters, with the right ending. */
-function nameFor(n: number, bytes: Uint8Array, wanted?: string): string {
-  const ext = EXT[sniff(bytes) ?? ""] ?? "png";
-  const base = wanted ? path.basename(wanted).replace(/\.[A-Za-z0-9]{1,5}$/, "") : `picture-${n}`;
-  return `${base.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-").slice(0, 100) || `picture-${n}`}.${ext}`;
+/** A name for a picture that has no file name: picture-3.png, with the ending of its real type. */
+function nameFor(n: number, bytes: Uint8Array): string {
+  return `picture-${n}.${EXT[sniff(bytes) ?? ""] ?? "png"}`;
 }
 
 /**
- * Every "[Image #N]" of the line as a file to send, with its source. `conversations`: Claude Code's conversation ids of
- * this session, newest first (its image folder has one folder for each). `missing`: numbers that no source has.
+ * Every "[Image #N]" of the line as a file to send, with its source. `transcript`: Claude Code's record of this
+ * conversation; `since`: the prompt is not older than this. Claude Code writes the record a moment after the prompt's
+ * hook started, so it is read again for up to `waitMs`. `used`: the prompts that earlier lines took (one prompt's
+ * pictures go with one line). `missing`: numbers that no source has.
  */
-export async function findPictures(line: string, conversations: string[]): Promise<{ found: FoundPicture[]; missing: number[] }> {
+export async function findPictures(line: string, transcript: string | null, since: number, used: Set<string> = new Set(), waitMs = 1500): Promise<{ found: FoundPicture[]; missing: number[] }> {
   const numbers = [...new Set([...line.matchAll(PICTURE)].map((m) => Number(m[1])))];
+  let record: PromptRecord | null = null;
+  // Which picture of the prompt each number is: by the prompt's own numbers, else by the order of the line.
+  const order = (r: PromptRecord): number[] => (r.marks.length ? [...new Set(r.marks)] : numbers);
+  const fits = (r: PromptRecord | null): boolean => r !== null && (r.sources.length === order(r).length || r.copies.length === order(r).length);
+  const end = Date.now() + waitMs;
+  for (;;) {
+    record = transcript ? await promptPictures(transcript, since, numbers, used) : null;
+    if (fits(record) || Date.now() >= end) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  // Each number has its own picture only when the prompt has exactly as many: never a guess which is which.
+  const all = record ? order(record) : [];
+  const sources = record && record.sources.length === all.length ? record.sources : [];
+  const copies = record && record.copies.length === all.length ? record.copies : [];
+  if (record && fits(record)) used.add(record.key);
   const found: FoundPicture[] = [];
   const missing: number[] = [];
   let clip: { file?: string; png?: Uint8Array } | null = null;
@@ -252,14 +307,14 @@ export async function findPictures(line: string, conversations: string[]): Promi
     return p;
   };
   for (const n of numbers) {
-    const record = await fromHistory(n, conversations);
-    // 1. The person's own file, as Claude Code's record names it.
-    if (record.source && existsSync(record.source) && statSync(record.source).isFile()) {
-      found.push({ n, path: record.source, name: path.basename(record.source), how: "file" });
+    const i = all.indexOf(n);
+    // 1. The person's own file, as Claude Code's record names it. (The limits and the secret rules of every file apply.)
+    const source = sources[i];
+    if (source && existsSync(source) && statSync(source).isFile()) {
+      found.push({ n, path: source, name: path.basename(source), how: "file" });
       continue;
     }
-    const cached = await cachedCopy(n, conversations);
-    const copy = cached ? new Uint8Array(await fs.readFile(cached)) : (record.bytes ?? null);
+    const copy = copies[i];
     if (!copy || !sniff(copy)?.startsWith("image/")) {
       missing.push(n);
       continue;
@@ -268,19 +323,18 @@ export async function findPictures(line: string, conversations: string[]): Promi
     clip ??= await readClipboard().catch(() => ({}));
     if (clip.file && existsSync(clip.file)) {
       const head = new Uint8Array(await fs.readFile(clip.file).catch(() => Buffer.alloc(0)));
-      const sameName = record.filename && path.basename(clip.file) === record.filename;
-      if (sniff(head)?.startsWith("image/") && (sameName || samePicture(pictureSize(head), pictureSize(copy)))) {
+      if (sniff(head)?.startsWith("image/") && samePicture(pictureSize(head), pictureSize(copy))) {
         found.push({ n, path: clip.file, name: path.basename(clip.file), how: "clipboard-file" });
         continue;
       }
     }
     if (clip.png && samePicture(pictureSize(clip.png), pictureSize(copy))) {
-      const name = nameFor(n, clip.png, record.filename);
+      const name = nameFor(n, clip.png);
       found.push({ n, path: await write(name, clip.png), name, how: "clipboard" });
       continue;
     }
     // 3. Claude Code's own copy.
-    const name = nameFor(n, copy, record.filename);
+    const name = nameFor(n, copy);
     found.push({ n, path: await write(name, copy), name, how: "copy" });
   }
   return { found, missing };

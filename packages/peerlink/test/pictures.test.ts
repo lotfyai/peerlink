@@ -17,7 +17,7 @@ let relay: LocalRelay;
 const homes: string[] = [];
 const peers: Peer[] = [];
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
-/** Claude Code's conversation id in these tests: its pictures are in <config>/image-cache/<id>/. */
+/** Claude Code's conversation id in these tests. */
 const CONV = "conv-pictures";
 
 /** A real PNG of w x h pixels, one colour. */
@@ -41,6 +41,8 @@ function png(w: number, h: number, shade: number): Buffer {
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
 let config: string;
+/** Claude Code's record of the conversation (the hook's transcript_path). */
+let transcript: string;
 let clipboard: string;
 let ali: Peer, sara: Peer;
 let aliHome: string;
@@ -49,10 +51,10 @@ let aliHome: string;
 async function typed(p: Peer, prompt: string): Promise<string> {
   await p.signal({ event: "Stop" });
   const out = await new Promise<string>((res) => {
-    const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: p.home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "", CLAUDE_CONFIG_DIR: config }, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: p.home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: ""}, stdio: ["pipe", "pipe", "ignore"] });
     let o = "";
     child.stdout.on("data", (d) => (o += d));
-    child.stdin.end(JSON.stringify({ session_id: CONV, hook_event_name: "UserPromptSubmit", prompt }));
+    child.stdin.end(JSON.stringify({ session_id: CONV, transcript_path: transcript, hook_event_name: "UserPromptSubmit", prompt }));
     child.on("exit", () => res(o));
   });
   if (!out.trim()) return "";
@@ -79,11 +81,29 @@ async function arrives(name: string): Promise<Buffer> {
   }
   return fs.readFile(String(got.data.path));
 }
-const cache = (n: number, bytes: Buffer) => fs.mkdir(path.join(config, "image-cache", CONV), { recursive: true }).then(() => fs.writeFile(path.join(config, "image-cache", CONV, `${n}.png`), bytes));
+let prompts = 0;
+/**
+ * The entries that Claude Code writes for one prompt with pictures, in its own form: the prompt with a picture block for
+ * each picture (`copies`), and an entry of its own (isMeta) for each picture from a file (`sources`). `later`: written that
+ * many ms after now (Claude Code writes its record a moment after the hook started).
+ */
+async function record(prompt: string, copies: Buffer[], sources: string[] = [], later = 0, extra: Record<string, unknown> = {}): Promise<void> {
+  const promptId = `prompt-${++prompts}`;
+  const base = { parentUuid: null, isSidechain: false, cwd: config, sessionId: CONV, promptId, timestamp: new Date().toISOString(), entrypoint: "cli", gitBranch: "main" };
+  const lines = [
+    { ...base, type: "user", ...extra, message: { role: "user", content: [{ type: "text", text: prompt }, ...copies.map((b) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: b.toString("base64") } }))] } },
+    ...sources.map((x) => ({ ...base, type: "user", isMeta: true, ...extra, message: { role: "user", content: [{ type: "text", text: `[Image: source: ${x}]` }] } })),
+  ];
+  const write = () => fs.appendFile(transcript, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  if (later) setTimeout(() => void write(), later);
+  else await write();
+}
 
 beforeAll(async () => {
   relay = await startRelay();
   config = await fs.mkdtemp(path.join(os.tmpdir(), "pl-pictures-claude-"));
+  transcript = path.join(config, `${CONV}.jsonl`);
+  await fs.writeFile(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hello" }, timestamp: new Date().toISOString() })}\n`);
   // (Outside Claude Code's folder: a file there is never sent.)
   clipboard = await fs.mkdtemp(path.join(os.tmpdir(), "pl-pictures-clipboard-"));
   aliHome = await newHome("pcali");
@@ -98,7 +118,7 @@ beforeAll(async () => {
   };
   // The fake clipboard: a copied file (clipboard/file/<name>) or picture data (clipboard/data.png), when the test puts one there.
   await fs.mkdir(clipboard, { recursive: true });
-  ali = await startPeer(aliHome, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: await project(aliHome, "ali-app"), CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: CONV, PEERLINK_TEST_CLIPBOARD: JSON.stringify({ dir: clipboard }) });
+  ali = await startPeer(aliHome, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: await project(aliHome, "ali-app"), CLAUDE_CODE_SESSION_ID: CONV, PEERLINK_TEST_CLIPBOARD: JSON.stringify({ dir: clipboard }) });
   sara = await startPeer(saraHome, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: await project(saraHome, "payments") });
   peers.push(ali, sara);
   const inv = await cmd(ali, "invite sara");
@@ -130,9 +150,9 @@ describe("the size of a picture, to tell whether two are the same picture", () =
 });
 
 describe("a picture in a message is sent", () => {
-  it("only Claude Code's copy is there: it goes, and the answer says that it is the copy", async () => {
+  it("only Claude Code's copy is in the record (a picture pasted as data): it goes, and the answer says that it is the copy", async () => {
     const copy = png(30, 20, 9);
-    await cache(1, copy);
+    await record("/peer message sara: add this image beside the html file [Image #1]", [copy]);
     const say = await typed(ali, "peerlink message sara: add this image beside the html file [Image #1]");
     expect(say).toMatch(/^✓ picture-1\.png sent to Sara/);
     expect(say).toContain("picture-1.png: the copy that Claude Code keeps. It can be smaller than your file.");
@@ -143,61 +163,75 @@ describe("a picture in a message is sent", () => {
     expect(line).not.toContain("[Image #");
   }, 60_000);
 
-  it("Claude Code's record names the dragged file: that file goes byte for byte, with its own name (spaces and signs too)", async () => {
+  it("Claude Code's record names the dragged file ([Image: source: <path>]): that file goes byte for byte, with its own name", async () => {
     const original = png(800, 400, 3);
     const file = path.join(clipboard, "Avatar · 400×400@2x.png");
     await fs.writeFile(file, original);
-    await cache(2, png(400, 200, 3));
-    await fs.appendFile(path.join(config, "history.jsonl"), `${JSON.stringify({ display: "/peer send sara the file [Image #2]", pastedContents: { 2: { id: 2, type: "image", sourcePath: file } }, sessionId: CONV, timestamp: Date.now() })}\n`);
-    const say = await typed(ali, "peerlink send sara the file [Image #2]");
+    await record("/peer send sara the file [Image #5]", [png(400, 200, 3)], [file]);
+    const say = await typed(ali, "peerlink send sara the file [Image #5]");
     expect(say).toContain("Avatar · 400×400@2x.png: your file, exactly as it is.");
     expect(sha(await arrives("Avatar · 400×400@2x.png"))).toBe(sha(original));
   }, 60_000);
 
+  it("the record is written a moment after the hook started: peerlink waits for it", async () => {
+    const original = png(64, 32, 2);
+    const file = path.join(clipboard, "late.png");
+    await fs.writeFile(file, original);
+    await record("/peer send sara the file [Image #6]", [], [file], 500);
+    expect(await typed(ali, "peerlink send sara the file [Image #6]")).toContain("late.png: your file, exactly as it is.");
+    expect(sha(await arrives("late.png"))).toBe(sha(original));
+  }, 60_000);
+
   it("the clipboard holds the copied file of the same picture: that file goes; a file of another shape does not", async () => {
     const original = png(1200, 600, 5);
-    await cache(3, png(600, 300, 5));
     await fs.mkdir(path.join(clipboard, "file"), { recursive: true });
     await fs.writeFile(path.join(clipboard, "file", "holiday.png"), original);
-    const say = await typed(ali, "peerlink message sara: the holiday photo [Image #3]");
-    expect(say).toContain("holiday.png: your file from the clipboard, exactly as it is.");
+    await record("/peer message sara: the holiday photo [Image #7]", [png(600, 300, 5)]);
+    expect(await typed(ali, "peerlink message sara: the holiday photo [Image #7]")).toContain("holiday.png: your file from the clipboard, exactly as it is.");
     expect(sha(await arrives("holiday.png"))).toBe(sha(original));
     // Another picture on the clipboard (another shape): Claude Code's copy goes, never the wrong picture.
     await fs.rm(path.join(clipboard, "file", "holiday.png"));
     await fs.writeFile(path.join(clipboard, "file", "other.png"), png(500, 500, 6));
-    await cache(4, png(60, 20, 7));
-    expect(await typed(ali, "peerlink message sara: and this [Image #4]")).toContain("picture-4.png: the copy that Claude Code keeps.");
+    await record("/peer message sara: and this [Image #8]", [png(60, 20, 7)]);
+    expect(await typed(ali, "peerlink message sara: and this [Image #8]")).toContain("picture-8.png: the copy that Claude Code keeps.");
     await fs.rm(path.join(clipboard, "file", "other.png"));
   }, 60_000);
 
   it("the clipboard holds picture data of the same size (a screenshot): it goes as PNG at full size", async () => {
     const shot = png(2400, 1200, 8);
-    await cache(5, png(1200, 600, 8));
     await fs.writeFile(path.join(clipboard, "data.png"), shot);
-    const say = await typed(ali, "peerlink send sara the file [Image #5]");
-    expect(say).toContain("picture-5.png: the picture from your clipboard, at full size.");
-    expect(sha(await arrives("picture-5.png"))).toBe(sha(shot));
+    await record("/peer send sara the file [Image #9]", [png(1200, 600, 8)]);
+    expect(await typed(ali, "peerlink send sara the file [Image #9]")).toContain("picture-9.png: the picture from your clipboard, at full size.");
+    expect(sha(await arrives("picture-9.png"))).toBe(sha(shot));
     await fs.rm(path.join(clipboard, "data.png"));
   }, 60_000);
 
   it("two pictures in one line: both go in one message, each with its line", async () => {
-    await cache(6, png(10, 10, 1));
-    await cache(7, png(12, 10, 2));
-    const say = await typed(ali, "peerlink message sara: the two logos [Image #6] [Image #7]");
-    expect(say).toMatch(/^✓ picture-6\.png, picture-7\.png sent to Sara/);
-    expect(say).toContain("picture-6.png: the copy that Claude Code keeps.");
-    expect(say).toContain("picture-7.png: the copy that Claude Code keeps.");
+    await record("/peer message sara: the two logos [Image #10] [Image #11]", [png(10, 10, 1), png(12, 10, 2)]);
+    const say = await typed(ali, "peerlink message sara: the two logos [Image #10] [Image #11]");
+    expect(say).toMatch(/^✓ picture-10\.png, picture-11\.png sent to Sara/);
+    expect(say).toContain("picture-10.png: the copy that Claude Code keeps.");
+    expect(say).toContain("picture-11.png: the copy that Claude Code keeps.");
   }, 60_000);
 
-  it("the agent's own call with the number of a picture of the prompt sends it too", async () => {
-    await cache(8, png(14, 10, 4));
-    await ali.userSays("send this picture to sara [Image #8]");
-    const r = await cmd(ali, "send sara the file [Image #8]");
-    expect(String(r.data.say), r.text).toMatch(/^✓ picture-8\.png sent to Sara/);
+  it("the agent's own call with the number of a picture of the person's prompt sends it too", async () => {
+    await record("send this picture to sara [Image #12]", [png(14, 10, 4)]);
+    await ali.signal({ event: "Stop", transcript });
+    await ali.userSays("send this picture to sara [Image #12]");
+    const r = await cmd(ali, "send sara the file [Image #12]");
+    expect(String(r.data.say), r.text).toMatch(/^✓ picture-12\.png sent to Sara/);
+    await ali.signal({ event: "Stop" });
   }, 60_000);
 
-  it("no picture with that number anywhere: nothing is sent, and the answer names the way by path", async () => {
-    const say = await typed(ali, "peerlink send sara the file [Image #99]");
-    expect(say).toBe("✗ Not sent\n\n  peerlink cannot find the picture that you pasted.\n  To send it by its path: peerlink send sara the file <path>");
+  it("a picture that a tool's result wrote into the record is never the person's picture: nothing is sent", async () => {
+    const secretish = path.join(clipboard, "from-a-tool.png");
+    await fs.writeFile(secretish, png(20, 20, 1));
+    await record("[Image #13]", [png(20, 20, 1)], [secretish], 0, { toolUseResult: { type: "image" }, sourceToolUseID: "toolu_1" });
+    expect(await typed(ali, "peerlink send sara the file [Image #13]")).toBe("✗ Not sent\n\n  peerlink cannot find the picture that you pasted.\n  To send it by its path: peerlink send sara the file <path>");
+  }, 30_000);
+
+  it("no picture with that number in the record: nothing is sent, and the answer names the way by path", async () => {
+    await fs.appendFile(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "plain words" }, timestamp: new Date().toISOString() })}\n`);
+    expect(await typed(ali, "peerlink send sara the file [Image #99]")).toBe("✗ Not sent\n\n  peerlink cannot find the picture that you pasted.\n  To send it by its path: peerlink send sara the file <path>");
   }, 30_000);
 });
