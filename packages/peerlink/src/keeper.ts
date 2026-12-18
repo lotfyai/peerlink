@@ -27,10 +27,23 @@ let closed = false;
 /** Numbered lines that no helper could take yet (none lives at this moment). Their copies are in the files. */
 let waiting: string[] = [];
 
+/** The agent that started this keeper: when its process is gone, no helper is started again. */
+const agentPid = Number(process.env.PEERLINK_KEEPER_AGENT_PID ?? process.ppid);
+const agentAlive = (): boolean => {
+  try {
+    process.kill(agentPid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
 function start(): void {
   if (over) return;
   // The agent is gone and the helper cannot start: nobody is left to keep it for.
   if (closed && n >= 2) return end();
+  // (The agent's process is gone, or peerlink's run folder is: no helper is started again.)
+  if (!agentAlive() || statSync(run, { throwIfNoEntry: false }) === undefined) return end();
   const born = Date.now();
   const c = spawn(process.execPath, [cli, "serve", ...process.argv.slice(3)], {
     stdio: ["pipe", "pipe", "inherit"],

@@ -115,6 +115,38 @@ describe("the monitor is a tail of one file", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("the monitor ends with its Claude Code", () => {
+  it("Claude Code is gone with no end (a crash, kill -9): the monitor's tail ends by itself within 10 seconds; nothing is left with parent 1", async () => {
+    const home = path.join(tmp, "m2", ".peerlink");
+    // A stand-in Claude Code: it runs the monitor in a shell of its own, as Claude Code does.
+    const agent = spawn(process.execPath, ["-e", `const c = require("node:child_process").spawn("/bin/sh", ["-c", "sh ${path.join(HOOKS, "monitor.sh")}"], { stdio: ["ignore", "pipe", "ignore"] }); setInterval(() => {}, 1000);`], { env: { PATH: process.env.PATH ?? "", HOME: os.homedir(), PEERLINK_HOME: home, CLAUDE_CODE_SESSION_ID: "sess-2" }, stdio: "ignore", detached: true });
+    const pidFile = path.join(home, "run", "monitor-sess-2.pid");
+    for (let i = 0; i < 100 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
+    const tail = Number(readFileSync(pidFile, "utf8"));
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      await new Promise((r) => setTimeout(r, 500));
+      expect(alive(tail)).toBe(true);
+      process.kill(agent.pid!, "SIGKILL");
+      for (let i = 0; i < 300 && alive(tail); i++) await new Promise((r) => setTimeout(r, 50));
+      expect(alive(tail)).toBe(false);
+    } finally {
+      try {
+        process.kill(-agent.pid!, "SIGKILL");
+      } catch {
+        /* all of it ended */
+      }
+    }
+  }, 25_000);
+});
+
 describe("inside the mark", () => {
   it("online is a green dot with no word; every other state has its own sign and its word", () => {
     const m = (state: string | null, shared: string[]) => ((x) => `${x.sign} ${x.who}`)(barParts(barModel({ ep: { id: "e1", shares: shared }, contacts: shared.map((name) => ({ name, code: name })), live: state ? { state } : null })));

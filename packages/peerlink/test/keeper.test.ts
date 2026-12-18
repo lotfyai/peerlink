@@ -1,7 +1,7 @@
 // The two keepers (src/keeper-sh.ts for macOS and Linux, src/keeper.ts for Windows and old start commands) do the same small
 // thing. Each test here runs with both, and with a stand-in helper, so that each moment can be made exactly.
 import { afterEach, describe, expect, it } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -90,7 +90,52 @@ async function keeper(kind: "sh" | "node", env: Record<string, string> = {}, mar
   await until(async () => (await k.starts()).length === 1);
   return k;
 }
+/**
+ * The keeper started by a stand-in agent (a process of its own, as Claude Code or Codex is), so that a test can end the agent.
+ * Every process of it stays in the agent's process group, also after the agent is gone: the test counts them there.
+ */
+const AGENT = `
+import { spawn } from "node:child_process";
+const [kind, keeper, node, helper] = process.argv.slice(2);
+const k = kind === "sh" ? spawn("/bin/sh", [keeper, node, helper], { stdio: ["pipe", "pipe", "ignore"] }) : spawn(node, [keeper], { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PEERLINK_KEEPER_HELPER: helper } });
+process.stdout.write(String(k.pid) + "\\n");
+setInterval(() => {}, 1000);
+`;
+interface Agent { pid: number; dir: string; starts: () => Promise<Row[]>; left: () => number[] }
+const agents: Agent[] = [];
+async function agentWithKeeper(kind: "sh" | "node", marks: string[] = []): Promise<Agent> {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-keep-")));
+  await fs.writeFile(path.join(dir, "helper.mjs"), HELPER);
+  await fs.writeFile(path.join(dir, "agent.mjs"), AGENT);
+  for (const m of marks) await fs.writeFile(path.join(dir, m), "");
+  const a = spawn(process.execPath, [path.join(dir, "agent.mjs"), kind, kind === "sh" ? KEEPER : NODE_KEEPER, process.execPath, path.join(dir, "helper.mjs")], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PEERLINK_HOME: path.join(dir, "home"), T_DIR: dir }, detached: true });
+  const log = async () => (await fs.readFile(path.join(dir, "log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l) as Row);
+  const agent: Agent = {
+    pid: a.pid!,
+    dir,
+    starts: async () => (await log()).filter((x) => x.ev === "start"),
+    // (Every process of the agent's group but the agent itself: the keeper's parts and its helper.)
+    left: () =>
+      execFileSync("ps", ["-eo", "pid=,pgid="], { encoding: "utf8" })
+        .split("\n")
+        .map((l) => l.trim().split(/\s+/).map(Number))
+        .filter(([p, g]) => g === a.pid && p !== a.pid)
+        .map(([p]) => p!),
+  };
+  agents.push(agent);
+  await until(async () => (await agent.starts()).length === 1);
+  return agent;
+}
+
 afterEach(async () => {
+  for (const a of agents.splice(0)) {
+    try {
+      process.kill(-a.pid, "SIGKILL");
+    } catch {
+      /* all of it ended */
+    }
+    await fs.rm(a.dir, { recursive: true, force: true });
+  }
   for (const k of all.splice(0)) {
     try {
       process.kill(-k.p.pid!, "SIGKILL");
@@ -232,6 +277,27 @@ describe.each(process.platform === "win32" ? (["node"] as const) : (["sh", "node
     expect((await k.starts()).length).toBeLessThanOrEqual(3);
     expect(await k.files()).toEqual([]);
   });
+
+  it("the agent's process is gone (killed, crashed) and its helper dies later: no helper is started again, and nothing of the window is left", async () => {
+    // (A helper that does not end at the end of its input: only the keeper's own rule can end the window's processes.)
+    const a = await agentWithKeeper(kind, ["stay"]);
+    const h = (await a.starts())[0]!.pid;
+    process.kill(a.pid, "SIGKILL");
+    await new Promise((r) => setTimeout(r, 500));
+    process.kill(h, "SIGKILL");
+    await until(() => a.left().length === 0, 8000);
+    expect((await a.starts()).length).toBe(1);
+  }, 15_000);
+
+  it("peerlink's run folder is gone (an uninstall, a test that removed its folder) and the agent goes: the keeper ends; it does not start a helper every 30 seconds for ever", async () => {
+    const a = await agentWithKeeper(kind, ["stay"]);
+    await fs.writeFile(path.join(a.dir, "exit"), "1");
+    await fs.rm(path.join(a.dir, "home", "run"), { recursive: true, force: true });
+    process.kill(a.pid, "SIGKILL");
+    process.kill((await a.starts())[0]!.pid, "SIGKILL");
+    await until(() => a.left().length === 0, 8000);
+    expect((await a.starts()).length).toBeLessThanOrEqual(3);
+  }, 15_000);
 
   it("INT and HUP end nothing", async () => {
     const k = await keeper(kind);
