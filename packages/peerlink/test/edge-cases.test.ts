@@ -171,7 +171,7 @@ describe("my own invite link from the terminal", () => {
     const omar = (await loadContacts()).find((c) => c.name === "Omar")!;
     const two = (await runCommand(term, "message omar: hi")) as { say: string; choose: { options: Array<{ then: string }> } };
     expect(two.say).toMatch(/^"omar" is a contact \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\) and also one of your own sessions\.\n/);
-    expect(two.choose.options.map((o) => o.then)).toEqual([`message ${omar.code}: hi`, "not now"]);
+    expect(two.choose.options.map((o) => o.then)).toEqual(["not now", `message ${omar.code}: hi`]);
     expect(sends()).toBe(0);
   });
 
@@ -229,9 +229,9 @@ describe("names", () => {
     const r = (await runCommand(a, "reply sara: thanks, it works", true)) as { say: string; choose: { options: Array<{ label: string; then: string }> } };
     expect(r.say).toBe("Sara wrote from a terminal, where no answer can arrive.\nWhich of Sara's sessions should get it?");
     expect(r.choose.options).toEqual([
+      { label: "Not now", then: "not now" },
       { label: "sara/api", then: "message sara/api: thanks, it works" },
       { label: "sara/web", then: "message sara/web: thanks, it works" },
-      { label: "Not now", then: "not now" },
     ]);
     expect(sends()).toBe(0);
   });
@@ -246,7 +246,7 @@ describe("names", () => {
     // A row with the whole name and the same text (SEL-020): nothing is sent before it.
     const rows = (await runCommand(a, "message sara: hi")) as { say: string; choose: { options: Array<{ label: string; then: string }> } };
     expect(rows.say).toBe('No contact is named exactly "sara". Did you mean this one?');
-    expect(rows.choose.options).toEqual([{ label: `Sara Ali   ${sara.code}, shares My App`, then: `message ${sara.code}: hi` }, { label: "None of them", then: "not now" }]);
+    expect(rows.choose.options).toEqual([{ label: "None of them", then: "not now" }, { label: `Sara Ali   ${sara.code}, shares My App`, then: `message ${sara.code}: hi` }]);
     expect(sends()).toBe(2);
   });
 
@@ -760,7 +760,7 @@ describe("sharing", () => {
     a.promptRun = true;
     expect(await say(a, "inbox")).toBe('Sara asks for access. Share "one" with Sara?');
     expect(await say(a, "requests")).toBe('Sara asks for access. Share "one" with Sara?');
-    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options.map((o) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me", "deny sara", "not now inbox"]);
+    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options.map((o) => o.then)).toEqual(["not now inbox", "share sara ask first", "share sara always allow", "share sara it's me", "deny sara"]);
     await updateState((s) => {
       for (const r of s.requests_in!) r.at -= 8 * DAY;
       s.requests_out = [{ to: sara.code, name: "Sara", at: Date.now() - 8 * DAY, state: "sent" }];

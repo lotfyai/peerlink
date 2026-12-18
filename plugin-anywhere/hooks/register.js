@@ -93,9 +93,11 @@ async function waiting($) {
  * number. null: the box is no answer to the question.
  */
 function pointed(text, q) {
-  if (text === "" || (HOME.test(text) && !everything)) return -1;
-  // (The code of a mail: its digits in the box keep the list over it, with no row marked.)
-  if (q.code && DIGITS.test(text)) return -1;
+  // The default row is marked at once: the first one, which by the one order of every list changes nothing ("Not now",
+  // "Not yet", "Later", "No: ..."). So Enter at once changes nothing.
+  if (text === "" || (HOME.test(text) && !everything)) return 0;
+  // (The code of a mail: its digits in the box keep the list over it.)
+  if (q.code && DIGITS.test(text)) return 0;
   const n = !q.words && /^\d{1,2}$/.test(text) ? Number(text) : 0;
   return n >= 1 && n <= q.then.length ? n - 1 : null;
 }
@@ -516,6 +518,54 @@ async function names4list($) {
   return root ? null : "other tools have /peer and /peerlink here. Type the word peerlink with no sign: peerlink status";
 }
 
+/**
+ * An answer whose question opens a list over the box (the owner's rule: no text twice). When the list of a question that
+ * this answer made really opens, the answer row keeps only the question and at most one short note: the rows and the
+ * key hint are in the list. A question with yes or no keeps what it says (what the yes does, the text of a message that
+ * waits): only its hint goes. If the list does not open, the whole text stays, with the hint for the list that can
+ * still come.
+ */
+async function withList($, text, t0) {
+  let out = text
+    .replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`)
+    .replace(/^( *)To use the code: \S+ <the 8 digits>$/m, "$1Type the 8 digits and press Enter.")
+    // (yes or no: the list has the rows; "Press Enter again" is no answer here, the box is empty.)
+    .replace(/^( *)To answer: (\S+ yes {3}or {3}\S+ no)$/m, `$1${CHOOSE_ANSWER} $2`)
+    .replace(/\n {2}A coding task\? Press Enter again\.(?=\n)/, "")
+    .replace("Your yes counts after you read it here: type it again.", "Your yes counts after you read it here: choose Yes again.");
+  const q = await waiting($).catch(() => null);
+  // (Only the list of a question that this answer made: an older one that still waits leaves this answer whole.)
+  if (!q || q.at < t0 - 1000) {
+    void offer($);
+    return out;
+  }
+  await offer($);
+  if (menu?.ask?.at !== q.at) {
+    void offer($);
+    return out;
+  }
+  return q.words ? withoutHint(out) : questionOnly(out);
+}
+
+/** The key hint of a list, said in the answer: the list itself says it. */
+const HINT_LINE = /^ {2}(?:Type the number|Choose a row|To answer: |To use the code|Type the 8 digits|To choose one)/;
+
+/** The answer of a list's question as one row: the question, and at most one short note. */
+export function questionOnly(text) {
+  const [head = "", ...rest] = String(text).split("\n");
+  const note = rest.find((l) => /^ {2}\S/.test(l) && !HINT_LINE.test(l) && l.length <= 78);
+  return note ? `${head}\n\n${note}` : head;
+}
+
+/** A question with yes or no, or a message that waits: all that it says, without the hint line. */
+export function withoutHint(text) {
+  return String(text)
+    .split("\n")
+    .filter((l) => !HINT_LINE.test(l))
+    .join("\n")
+    .replace(/\n+$/, "");
+}
+
 /** After an answer: the list of the question that waits opens, once Claude Code emptied the box. */
 async function offer($) {
   try {
@@ -581,9 +631,10 @@ async function quietly($, words) {
   } catch {
     row = false;
   }
+  const t0 = Date.now();
   let text = (await privately($, words)).replace(/\n{3,}/g, "\n\n");
-  // (The code waits now: its list over the box says how to give it.)
-  if (await codeWait($).catch(() => null)) text = text.replace(/^( *)To use the code: \S+ <the 8 digits>$/m, "$1Type the 8 digits and press Enter.");
+  // (The code waits now: its list over the box says how to give it, and the row says it only once.)
+  text = await withList($, text, t0);
   try {
     $.ui.status(undefined);
   } catch {
@@ -596,7 +647,6 @@ async function quietly($, words) {
     $.ui.log(text);
   }
   $.ui.invalidate("ui.render");
-  void offer($);
 }
 
 /** The rows that quietly() placed: their text (null: the answer did not come yet). */
@@ -675,8 +725,8 @@ async function codeWait($) {
     then: [],
     labels: [],
     rows: [
-      { label: "Send a new mail", then: org ? "org " : "email ", fill: true },
       { label: "Later", then: "", stay: true },
+      { label: "Send a new mail", then: org ? "org " : "email ", fill: true },
     ],
   };
 }
@@ -825,6 +875,7 @@ export const register = (on) => {
     if (/^(?:message|reply|send|tell)\b/i.test(words)) void start($, "out");
     // Every line of the person answers, or goes past, the question that waited.
     endQuestion((await waiting($).catch(() => null))?.at);
+    const t0 = Date.now();
     let text = null;
     // (A private line: never "did not answer ... doctor"; a slow helper is said plainly. privately)
     if (secret(words)) text = await privately($, words);
@@ -836,12 +887,8 @@ export const register = (on) => {
       }
     // The answer is a new question: its list opens over the empty box, and the answer says so.
     hint = null;
-    if ((await waiting($).catch(() => null)) && text) {
-      text = text.replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`).replace(/^( *)To use the code: \S+ <the 8 digits>$/m, "$1Type the 8 digits and press Enter.");
-      // (yes or no: the list has the rows; "Press Enter again" is no answer here, the box is empty.)
-      text = text.replace(/^( *)To answer: (\S+ yes {3}or {3}\S+ no)$/m, `$1${CHOOSE_ANSWER} $2`).replace(/\n {2}A coding task\? Press Enter again\.(?=\n)/, "").replace("Your yes counts after you read it here: type it again.", "Your yes counts after you read it here: choose Yes again.");
-      void offer($);
-    } else {
+    if (text && (await waiting($).catch(() => null))) text = await withList($, text, t0);
+    else {
       // An answer that waits for one more value: the line so far goes back into the box.
       const again = refillOf(words, text);
       if (again) void ask($, again);
@@ -871,13 +918,14 @@ export const register = (on) => {
 
   on("ui.key", { component: "Prompt", key: "up" }, async ($, e, next) => {
     if (e.shift || e.ctrl || e.meta) return next(e);
-    if (!menu && !(await waitsHere($))) return next(e);
+    // (A list that came by itself opens with this key, its default row marked; the next key moves.)
+    if (!menu) return (await waitsHere($)) ? {} : next(e);
     step($, -1);
     return {};
   });
   on("ui.key", { component: "Prompt", key: "down" }, async ($, e, next) => {
     if (e.shift || e.ctrl || e.meta) return next(e);
-    if (!menu && !(await waitsHere($))) return next(e);
+    if (!menu) return (await waitsHere($)) ? {} : next(e);
     step($, 1);
     return {};
   });

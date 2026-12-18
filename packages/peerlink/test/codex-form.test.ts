@@ -100,6 +100,8 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     const titles = rowsOf(f).map((r) => r.title);
     for (const t of [ROW_TEXT.ask, ROW_TEXT.always, ROW_TEXT.me]) expect(titles).toContain(t);
     const nothing = rowsOf(f).filter((r) => /^Not now/.test(r.title));
+    // (The one order of every list, fix-no-double-rows: the row that changes nothing comes first.)
+    expect(rowsOf(f)[0]!.title).toMatch(/^Not now/);
     expect(nothing).toHaveLength(1);
     expect(f.params.requestedSchema.properties.row.default).toBe(nothing[0]!.const);
     // Enter by habit: the marked row. Nothing changes, and the typed number still works.
@@ -227,7 +229,8 @@ describe("the form's parts", () => {
   it("a list with its own row that changes nothing: that row is marked, and no second one is added", () => {
     const f = listForm({ ...base, then: ["share sara ask first", "share sara always allow", "not now"], labels: ["Ask first", "Always allow", "Not now: share nothing."] });
     const p = (f.requestedSchema.properties as Record<string, any>).row;
-    expect(p.oneOf.map((r: { const: string }) => r.const)).toEqual(["1", "2", "3"]);
+    // (It comes first: the one order of every list.)
+    expect(p.oneOf.map((r: { const: string }) => r.const)).toEqual(["3", "1", "2"]);
     expect(p.default).toBe("3");
   });
   it("a question with yes or no (words): its own first row comes first and is marked", () => {
@@ -242,7 +245,7 @@ describe("the form's parts", () => {
   });
   it("labels lose every sign of a terminal", () => {
     const p = (listForm({ ...base, then: ["message eve/x:"], labels: ["eve/\u001b[31mx\u0007\nnew line"] }).requestedSchema.properties as Record<string, any>).row;
-    expect(p.oneOf[0].title).toBe("eve/x new line (type it: peerlink 1: <text>)");
+    expect(p.oneOf[1].title).toBe("eve/x new line (type it: peerlink 1: <text>)");
   });
   it("the text where the form opens: the question alone, in one line", () => {
     expect(shortSay({ ...base, then: ["x"] }, "Send it?\n\n    1  a\n\n  Type the number: peerlink 1")).toBe("Send it?");

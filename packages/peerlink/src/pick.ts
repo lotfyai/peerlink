@@ -6,7 +6,7 @@ import { answer, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { randomBytes } from "node:crypto";
 import { withAnswers } from "./yesno.ts";
-import { rowLabel, rowWords } from "./access.ts";
+import { rowLabel, rowWords, safeFirst } from "./access.ts";
 import { isPerson, loadContacts, loadState, updateState, type PickList } from "./store.ts";
 
 const OPEN_MS = 10 * 60_000;
@@ -49,7 +49,7 @@ export async function savePicks(session: string, rows: string[], byAgent = true)
 export function ownRows(rows: string[]): { own: true; labels: string[]; question: string } {
   const names = new Set<string>();
   const labels = rows.map((t) => {
-    if (/^not (?:now|yet)\b/i.test(t.trim())) return "Not now: share nothing.";
+    if (/^not (?:now|yet)\b/i.test(t.trim())) return "Not now";
     const m = /^share\s+(.+)$/i.exec(t.trim());
     if (!m) return t;
     const said = rowWords(m[1]!);
@@ -90,7 +90,8 @@ function questionOf(r: Record<string, unknown>, say: string): string {
 
 /** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
 export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false, show: string | null = null): Promise<{ say: string; listed: boolean }> {
-  const all = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string");
+  // (One order for every list: the row that changes nothing first. access.ts safeFirst)
+  const all = safeFirst(((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string"));
   const options = all.slice(0, MAX);
   // (A longer list is cut, and says so: SEL-025.)
   const cut = all.length > MAX ? `\n  ${all.length - MAX} more ${all.length - MAX === 1 ? "is" : "are"} not shown. For one of them, type its name in the line.` : "";
@@ -137,7 +138,7 @@ export async function askMissing(
     const t = (await ask("Message:"))?.trim();
     return t ? `${head.replace(/\s*:?\s*$/, "")}: ${t}` : "";
   };
-  const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
+  const options = safeFirst(((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string")).slice(0, MAX);
   if (options.length && choose) {
     show(String(r.say ?? ""));
     const i = await choose(options.map((o) => o.label));

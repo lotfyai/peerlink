@@ -82,7 +82,7 @@ afterAll(async () => {
 
 describe("more cases of the three rows", () => {
   it("ACCESSKIND-008: a contact whose name is a word of a row: the whole name is the contact, and the question for the row comes", async () => {
-    expect(await types(shop, "share with always")).toMatch(/^How can Always use "shop"\?\n\n +1 {2}Ask first: /);
+    expect(await types(shop, "share with always")).toMatch(/^How can Always use "shop"\?\n\n +1 {2}Not now\n +2 {2}Ask first: /);
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
     expect(await types(shop, "share with always always allow")).toMatch(/^✓ Always is always allowed in this session\n/);
     expect((await endpoint(omar, "shop")).rows![always.code]).toMatchObject({ row: "always" });
@@ -107,9 +107,9 @@ describe("more cases of the three rows", () => {
   it("ACCESSKIND-014: the yes to an access request is a share: `allow sara` asks for the row, and the row can be in the line", async () => {
     expect(await types(saraApp, "ask omar for access")).toMatch(/^✓ Omar is asked for access/);
     await until(() => types(shop, "requests"), (s) => s.includes("Sara"));
-    expect(await types(shop, "allow sara")).toMatch(/^How can Sara use "shop"\?\n\n +1 {2}Ask first: /);
+    expect(await types(shop, "allow sara")).toMatch(/^How can Sara use "shop"\?\n\n +1 {2}Not now\n +2 {2}Ask first: /);
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
-    expect(await types(shop, "2")).toMatch(/^✓ Sara is always allowed in this session\n/);
+    expect(await types(shop, "3")).toMatch(/^✓ Sara is always allowed in this session\n/);
     expect((await endpoint(omar, "shop")).rows![sara.code]).toMatchObject({ row: "always" });
     expect(await types(shop, "requests")).not.toContain("Sara, who asks");
     // The row in the line.

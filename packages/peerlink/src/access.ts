@@ -15,11 +15,19 @@ export type StrongRow = "always" | "me";
 
 /** The words of the rows: one text for one thing, in every list (a person, a chat app, a request for access). */
 export const ROW_TEXT = {
-  ask: "Ask first: you see each message and say yes or no.",
-  always: "Always allow: may give work, done at once. Commands too.",
-  me: "It's me: only for yourself. Runs as yours, no peerlink block.",
-  meChat: "It's me: your own chat app. Runs as yours, no peerlink block.",
+  notNow: "Not now",
+  ask: "Ask first: you say yes or no to each message.",
+  always: "Always allow: work and commands run at once.",
+  me: "It's me: runs as your own prompt.",
+  meChat: "It's me: your own chat app, runs as your prompt.",
 } as const;
+
+/**
+ * The one order of every list (the owner's rule): the row that changes nothing first ("Not now", "Nobody", "None of
+ * them", the words "not now"), then the rows from the weakest to the strongest. So the row that a list marks at its start
+ * changes nothing. A row runs by its own words, never by its place.
+ */
+export const safeFirst = <T extends { then: string }>(rows: readonly T[]): T[] => [...rows.filter((r) => /^not (?:now|yet)\b/i.test(r.then.trim())), ...rows.filter((r) => !/^not (?:now|yet)\b/i.test(r.then.trim()))];
 
 /** A grant of a strong row: given by the owner in that session, for these keys of the sender. */
 export interface Grant {

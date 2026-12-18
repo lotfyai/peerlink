@@ -2381,7 +2381,7 @@ export class SessionApp extends PeerApp {
       const f = /^send\s+\S{1,40}\s+(the\s+files?\s+[\s\S]+)$/i.exec(words);
       return f ? `send ${lower}/${where} ${f[1]}` : `message ${lower}/${where}: ${words.replace(/^(?:message|tell)\s+/i, "")}`;
     };
-    const options = [...rows.map((x) => ({ label: open.has(x.toLowerCase()) ? `${`${lower}/${x}`.padEnd(wide)}● open` : `${lower}/${x}`, then: named(x) })), { label: "Not now", then: NOT_NOW }];
+    const options = [{ label: "Not now", then: NOT_NOW }, ...rows.map((x) => ({ label: open.has(x.toLowerCase()) ? `${`${lower}/${x}`.padEnd(wide)}● open` : `${lower}/${x}`, then: named(x) }))];
     const head = words ? `Which of ${lower}'s sessions should get it?\n\n  Your text is kept with this list: its number sends it.` : `Which of ${lower}'s sessions should get it?`;
     return (await withNumbers(this, { choose: { options } }, head, false, null)).say;
   }

@@ -294,7 +294,7 @@ export function sharedSay(name: string, row: ChatRow, later = false, closed: "op
 }
 
 /** The risk of a strong row for a chat app (audit F-02): the chat's model can write by itself. One plain sentence. */
-export const CHAT_RISK = 'Always allow and It\'s me also run what the chat\'s model sends by itself:\n  keep "Needs approval" for peerlink in the chat app.';
+export const CHAT_RISK = "Always allow and It's me also run what the chat's model sends by itself.";
 
 /** The three rows as one list, with the words for a chat app: the person chooses (a row number, or the list of the agent). */
 export function rowChoice(session: string, names: string[]): Record<string, unknown> {
@@ -306,10 +306,10 @@ export function rowChoice(session: string, names: string[]): Record<string, unkn
       question,
       multi: false,
       options: [
+        { label: ROW_TEXT.notNow, then: "not now share" },
         { label: ROW_TEXT.ask, then: `share ${who} ask first` },
         { label: ROW_TEXT.always, then: `share ${who} always allow` },
         { label: ROW_TEXT.meChat, then: `share ${who} it's me` },
-        { label: "Not now: share nothing.", then: "not now share" },
       ],
     },
   };

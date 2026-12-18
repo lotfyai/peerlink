@@ -134,17 +134,17 @@ describe("SEL-020: words that can mean more than one contact", () => {
     const contacts = (await json(annaHome, "contacts.json")).contacts as Array<{ name: string; code: string }>;
     const code = (n: string) => contacts.find((c) => c.name === n)!.code;
     const screen = await typed(anna, "/peer message sar: hello there");
-    expect(screen.replace(HINT, "")).toBe(`"sar" could mean more than one contact. Which one?\n\n    1  sara   ${code("sara")}, shares web, api\n    2  sarah   ${code("sarah")}\n    3  None of them`.replace("shares web, api", rows(screen)[0]!.includes("api, web") ? "shares api, web" : "shares web, api"));
+    expect(screen.replace(HINT, "")).toBe(`"sar" could mean more than one contact. Which one?\n\n    1  None of them\n    2  sara   ${code("sara")}, shares web, api\n    3  sarah   ${code("sarah")}`.replace("shares web, api", rows(screen)[1]!.includes("api, web") ? "shares api, web" : "shares web, api"));
     // sara has two sessions, and this conversation wrote to one of them before (SEL-024 above): peerlink sends there by
     // itself (ux-owner item 7). The row ran the same line: the text is not typed again.
-    const which = await typed(anna, "/peer 1");
+    const which = await typed(anna, "/peer 2");
     expect(which).toMatch(/^✓ Sent to sara\/(?:api|web)/);
-    // The last row does nothing.
+    // The first row does nothing (the one order of every list).
     await typed(anna, "/peer block sar");
-    expect(await typed(anna, "/peer 3")).toBe(NONE);
+    expect(await typed(anna, "/peer 1")).toBe(NONE);
     // A row of block: the line runs with that one.
-    expect(await typed(anna, "/peer block sar")).toMatch(/\n {4}2 {2}sarah {3}/);
-    expect(await typed(anna, "/peer 2")).toMatch(/^✓ sarah is blocked/);
+    expect(await typed(anna, "/peer block sar")).toMatch(/\n {4}3 {2}sarah {3}/);
+    expect(await typed(anna, "/peer 3")).toMatch(/^✓ sarah is blocked/);
     expect((await json(annaHome, "contacts.json")).contacts.find((c: { name: string }) => c.name === "sarah").blocked).toBe(true);
     expect(await typed(anna, "/peer unblock sarah")).toMatch(/sarah is not blocked any more/);
   }, 60_000);
@@ -166,7 +166,7 @@ describe("SEL-021: commands with no name", () => {
 });
 
 describe("SEL-009, SEL-018: a person who asks for access", () => {
-  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: may give work, done at once. Commands too.\n    3  It\'s me: only for yourself. Runs as yours, no peerlink block.\n    4  No: do not share\n    5  Not now';
+  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: runs as your own prompt.\n    5  No: do not share';
   const asks = async () => {
     expect(await typed(desk, "/peer ask anna for access")).toMatch(/anna is asked for access/);
     await until(() => json(annaHome, "state.json"), (s) => (s.requests_in ?? []).some((r: { state: string }) => r.state === "pending"));
@@ -175,7 +175,7 @@ describe("SEL-009, SEL-018: a person who asks for access", () => {
   it("one list, and its rows are the answers; no line between the question and its rows", async () => {
     await asks();
     expect((await typed(anna, "/peer inbox")).replace(HINT, "")).toBe(SCREEN);
-    expect(await typed(anna, "/peer 5")).toBe("Nothing was changed\n\n  The request still waits for your answer.\n  To answer it later: peerlink inbox");
+    expect(await typed(anna, "/peer 1")).toBe("Nothing was changed\n\n  The request still waits for your answer.\n  To answer it later: peerlink inbox");
     // The old word: the same list, and no "New name" line between it and its rows.
     expect((await typed(anna, "/peer requests")).replace(HINT, "")).toBe(SCREEN);
     // "allow" with no name and one person who asks: the same rows at once.
@@ -183,7 +183,7 @@ describe("SEL-009, SEL-018: a person who asks for access", () => {
     expect((await typed(anna, "/peer deny")).replace(HINT, "")).toBe("Say no to whom?\n\n    1  Nobody: change nothing\n    2  sarah: do not share");
     // The row "It's me" is the person's own choice: it is done, with no second question.
     await typed(anna, "/peer inbox");
-    expect(await typed(anna, "/peer 3")).toMatch(/^✓ sarah is you in this session\n/);
+    expect(await typed(anna, "/peer 4")).toMatch(/^✓ sarah is you in this session\n/);
     expect((await json(annaHome, "state.json")).requests_in.at(-1).state).toBe("allowed");
     await typed(anna, "/peer unshare sarah");
   }, 60_000);
@@ -213,6 +213,6 @@ describe("SEL-009, SEL-018: a person who asks for access", () => {
     expect(Object.keys(ep.rows ?? {})).toEqual([]);
     // The person's "No" row.
     await typed(anna, "/peer inbox");
-    expect(await typed(anna, "/peer 4")).toMatch(/^✓ sarah gets no access/);
+    expect(await typed(anna, "/peer 5")).toMatch(/^✓ sarah gets no access/);
   }, 60_000);
 });
