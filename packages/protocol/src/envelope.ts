@@ -156,7 +156,15 @@ export interface FileManifest {
   expires: number;
   /** base64 Ed25519 signature by the sender over fileSignMessage(). */
   sig: string;
+  /**
+   * "live": the file is not at the server. The sender's helper keeps it, and the receiver's helper fetches it in pieces
+   * through the two open connections (0.3.0). Not signed: it travels inside the sealed message, and changes only the way.
+   */
+  via?: "live";
 }
+
+/** A file between two sessions passes the server in pieces of this size (each one a frame of base64 in JSON). */
+export const FILE_PIECE_BYTES = 2 * 1024 * 1024;
 
 /** The exact bytes a sender signs for one file. */
 export function fileSignMessage(f: Omit<FileManifest, "sig" | "key">, b: { from: string; to: string; to_session: string; msg_id: string }): Uint8Array {

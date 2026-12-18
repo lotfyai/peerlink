@@ -1,10 +1,15 @@
-// Files end to end (0.2.0): real helpers and a local relay with R2. Ali sends; Sara receives in the
-// session she shared with Ali; her private session must stay untouched.
+// Files end to end: real helpers and a local relay. From 0.3.0 a file between two sessions goes live: the sender's helper
+// keeps it encrypted on its computer, and the receiver's helper fetches it in pieces through the two open connections; the
+// server keeps nothing of it. Ali sends; Sara receives in the session she shared with Ali; her private session must stay
+// untouched.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { existsSync, promises as fs, statSync } from "node:fs";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { helperOf, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -44,6 +49,21 @@ async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 10_000
 }
 const peerText = (p: Peer) => p.events.filter((e) => e.meta.kind === "peer").map((e) => e.content).join("\n");
 const sysText = (p: Peer) => p.events.filter((e) => e.meta.kind === "system").map((e) => e.content).join("\n");
+const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
+/** A line that the person types in the session (the real hook, as Claude Code runs it): what the hook says back. */
+async function typed(p: Peer, prompt: string): Promise<string> {
+  await p.signal({ event: "Stop" });
+  const out = await new Promise<string>((res) => {
+    const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: p.home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "" }, stdio: ["pipe", "pipe", "ignore"] });
+    let o = "";
+    child.stdout.on("data", (d) => (o += d));
+    child.stdin.end(JSON.stringify({ session_id: "s", hook_event_name: "UserPromptSubmit", prompt }));
+    child.on("exit", () => res(o));
+  });
+  if (!out.trim()) return "";
+  const o = JSON.parse(out) as { stopReason?: string; systemMessage?: string; reason?: string };
+  return o.stopReason ?? o.systemMessage ?? o.reason ?? "";
+}
 
 let ali: Person, sara: Person, omar: Person;
 let aliApp: Peer, payments: Peer, private_: Peer, omarApp: Peer;
@@ -53,9 +73,10 @@ beforeAll(async () => {
   ali = await person("fali", "Ali");
   sara = await person("fsara", "Sara");
   omar = await person("fomar", "Omar");
-  // Ali's first upload loses part 1 once; Sara's first download is cut once: both must recover.
-  aliApp = await session(ali, "ali-app", { PEERLINK_TEST_DROP_PART: "1" });
-  payments = await session(sara, "payments", { PEERLINK_TEST_DROP_DOWNLOAD: "1" });
+  // Ali's helper leaves out the first piece of its first file once: Sara's helper hears nothing for a moment, asks again
+  // from that piece, and the file arrives whole.
+  aliApp = await session(ali, "ali-app", { PEERLINK_TEST_SKIP_PIECE: "0" });
+  payments = await session(sara, "payments", { PEERLINK_TEST_PIECE_WAIT_MS: "1500" });
   private_ = await session(sara, "secret-project");
   omarApp = await session(omar, "omar-app");
   const inv = await cmd(aliApp, "add sara");
@@ -64,10 +85,13 @@ beforeAll(async () => {
   await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => /You can write to: +sara\/payments/.test(s));
   const dir = projectOf(ali, "ali-app");
   await fs.writeFile(path.join(dir, "notes.md"), "# Release notes\nAll payment tests are green.\n");
-  // A JPEG with an Exif block that names a GPS position.
+  // A JPEG with an Exif block that names a GPS position, a colour profile (ICC, APP2) and a second picture list (MPF, APP2).
   const jfif = Buffer.from([0xff, 0xe0, 0x00, 0x10, ...Buffer.from("JFIF\0"), 1, 1, 0, 0, 1, 0, 1, 0, 0]);
   const exif = Buffer.concat([Buffer.from([0xff, 0xe1, 0x00, 0x22]), Buffer.from("Exif\0\0GPSLatitude=30.04N;GPSLon=31.2")]);
-  await fs.writeFile(path.join(dir, "photo.jpg"), Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, exif.subarray(0, 0x24), Buffer.from([0xff, 0xda, 0x00, 0x02, 1, 2, 3, 0xff, 0xd9])]));
+  const app2 = (body: Buffer) => Buffer.concat([Buffer.from([0xff, 0xe2, (body.length + 2) >> 8, (body.length + 2) & 0xff]), body]);
+  const icc = app2(Buffer.concat([Buffer.from("ICC_PROFILE\0"), Buffer.from([1, 1]), Buffer.alloc(40, 7)]));
+  const mpf = app2(Buffer.concat([Buffer.from("MPF\0"), Buffer.from("MM\0*\0\0\0\x08"), Buffer.alloc(24, 3)]));
+  await fs.writeFile(path.join(dir, "photo.jpg"), Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, exif.subarray(0, 0x24), icc, mpf, Buffer.from([0xff, 0xda, 0x00, 0x02, 1, 2, 3, 0xff, 0xd9])]));
 }, 180_000);
 
 afterAll(async () => {
@@ -83,15 +107,14 @@ describe("files between contacts", () => {
   it("send and get at once, one line only, download with resume, quarantine, read as data, timeline", async () => {
     const sent = await cmd(aliApp, "file sara: notes.md");
     expect(sent.data.say, sent.text).toContain("sent to Sara, ");
-    expect(aliApp.stderr).toContain("file upload: part 1 failed");
-    expect(aliApp.stderr).toMatch(/progress: Uploading 1 of 1: notes\.md/);
+    expect(aliApp.stderr).toMatch(/progress: Preparing 1 of 1: notes\.md/);
     // Sara's shared session gets ONE line; the file is not downloaded.
     await until(async () => peerText(payments), (t) => t.includes("Ali sent notes.md ("));
     expect(peerText(payments)).toMatch(/Ali sent notes\.md \(\d+ bytes, text\)\. To get it: peerlink get notes\.md/);
     expect(existsSync(path.join(sara.home, "inbox"))).toBe(false);
     const got = await cmd(payments, "get notes.md");
     expect(got.data.say, got.text).toContain("✓ notes.md is saved, ");
-    expect(payments.stderr).toContain("file download: test: connection dropped during the download; resuming");
+    expect(payments.stderr).toContain("notes.md: no piece for a moment; asked again from piece 1");
     const saved = String(got.data.path);
     expect(saved.startsWith(path.join(sara.home, "inbox"))).toBe(true);
     expect(await fs.readFile(saved, "utf8")).toBe("# Release notes\nAll payment tests are green.\n");
@@ -110,11 +133,15 @@ describe("files between contacts", () => {
 
   it("a photo arrives byte for byte, with its camera data (rotation and HDR data are in there), and the sender is told", async () => {
     const r = await yes(aliApp, "file sara: photo.jpg");
-    expect(r.data.say).toContain("Photo.jpg keeps its camera data, which can hold the place of the photo: it goes exactly as it is.");
+    expect(r.data.say).toContain("photo.jpg keeps its camera data, which can hold the place of the photo: it goes exactly as it is.");
     await until(async () => peerText(payments), (t) => t.includes("Ali sent photo.jpg"));
     const got = await yes(payments, "get photo.jpg");
     const bytes = await fs.readFile(String(got.data.path));
-    expect(bytes.equals(await fs.readFile(path.join(projectOf(ali, "ali-app"), "photo.jpg")))).toBe(true);
+    const original = await fs.readFile(path.join(projectOf(ali, "ali-app"), "photo.jpg"));
+    // Byte for byte: Exif, ICC and MPF are all there, and the SHA-256 is the sender's.
+    expect(bytes.equals(original)).toBe(true);
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(createHash("sha256").update(original).digest("hex"));
+    for (const mark of ["Exif", "ICC_PROFILE", "MPF"]) expect(bytes.includes(mark), mark).toBe(true);
     expect(bytes.includes("GPS")).toBe(true);
   }, 60_000);
 
@@ -190,20 +217,68 @@ describe("files between contacts", () => {
     expect((st.files_in ?? []).filter((f) => f.name === "notes.md" && f.state === "waiting")).toEqual([]);
   }, 90_000);
 
+  it("the same send line again within 30 s: the answer from a moment ago only for the exact same file; a changed file goes as new", async () => {
+    const f = path.join(projectOf(ali, "ali-app"), "same.md");
+    await fs.writeFile(f, "version one\n");
+    expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to Sara");
+    const again = await typed(aliApp, "peerlink send sara/payments the file same.md");
+    expect(again).toContain("This exact file was sent a moment ago");
+    expect(again).toContain("Nothing was sent again.");
+    await fs.writeFile(f, "version two\n");
+    expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to Sara");
+    await until(async () => peerText(payments), (t) => (t.match(/Ali sent same\.md/g) ?? []).length === 2);
+    const got = await cmd(payments, "get same.md");
+    expect(await fs.readFile(String(got.data.path), "utf8")).toBe("version two\n");
+  }, 90_000);
+
+  it("a window that dies with no goodbye: the next window of the folder gives its announced file back, and says where it went", async () => {
+    const dying = await session(sara, "dying", { PEERLINK_TEST_GONE_WINDOW_MS: "0" });
+    await cmd(dying, "share with ali always allow");
+    await fs.writeFile(path.join(projectOf(ali, "ali-app"), "late.md"), "late\n");
+    await until(() => yes(aliApp, "file sara/dying: late.md"), (x) => !x.isError && x.data.status === "delivered", 15_000);
+    await until(async () => peerText(dying), (t) => t.includes("Ali sent late.md"), 30_000);
+    // The window dies: the keeper and the helper, killed, with no hook and no goodbye.
+    const helper = helperOf(dying);
+    process.kill(dying.pid!, "SIGKILL");
+    process.kill(helper, "SIGKILL");
+    await new Promise((r) => setTimeout(r, 500));
+    const next = await session(sara, "dying", { PEERLINK_TEST_GONE_WINDOW_MS: "0" });
+    await until(async () => sysText(aliApp), (t) => t.includes("refused late.md: that session was closed before it took the file; send it again when it is open."), 20_000);
+    const r = await cmd(next, "get late.md");
+    expect(r.text).toContain('late.md was sent to an earlier window of "dying", which is closed');
+    expect(r.text).toContain("Ask Ali to send it again.");
+  }, 90_000);
+
+  it("a text over 10 MB to the command tool gets its refusal at once; a long text arrives exactly as typed, also its spaces and line breaks", async () => {
+    const t0 = Date.now();
+    const big = await cmd(aliApp, `message sara/payments: ${"x".repeat(12_000_000)}`);
+    expect(big.text).toMatch(/This text is 12 MB\b[\s\S]*The most is 10 MB/);
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    const text = `\tindented first line\n${"line of a log  \n".repeat(5000)}last line with a space \n\n`;
+    const before = [...peerText(payments).matchAll(/as the file (long-message-[a-z0-9]+\.txt)/g)].length;
+    await yes(aliApp, `message sara/payments:\n${text}\n`);
+    await until(async () => peerText(payments), (t) => [...t.matchAll(/as the file (long-message-[a-z0-9]+\.txt)/g)].length > before, 30_000);
+    const name = [...peerText(payments).matchAll(/as the file (long-message-[a-z0-9]+\.txt)/g)].at(-1)![1]!;
+    await cmd(payments, `get ${name}`);
+    const st = JSON.parse(await fs.readFile(path.join(sara.home, "state.json"), "utf8")) as { files_in?: Array<{ name: string; path?: string }> };
+    const saved = await until(async () => (JSON.parse(await fs.readFile(path.join(sara.home, "state.json"), "utf8")) as typeof st).files_in?.find((f) => f.name === name)?.path, (p) => Boolean(p));
+    expect(await fs.readFile(saved!, "utf8")).toBe(text);
+  }, 120_000);
+
   it("the daily limit per person: the next file is refused with the limit and the reset time", async () => {
     // The test relay allows 9 files a day: send until one is refused (each upload start counts).
     let r = await yes(aliApp, "file sara/payments: notes.md");
     for (let i = 0; i < 9 && !r.isError; i++) r = await yes(aliApp, "file sara/payments: notes.md");
-    expect(r.text).toMatch(/notes\.md was not sent: you already sent 9 files today, the most for one day; the limit resets at \d{4}-\d\d-\d\dT00:00:00\.000Z/);
+    expect(r.text).toMatch(/You sent the most files for today\. The count starts again at \d{4}-\d\d-\d\dT00:00:00\.000Z/);
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
   }, 90_000);
 });
 
-describe("an expired file", () => {
+describe("a file whose sender's session closed", () => {
   let r2: LocalRelay;
   afterAll(async () => r2?.dispose());
-  it("is deleted after its time, and the sender is told it can send it again", async () => {
-    r2 = await startRelay({ limits: { fileTtlMs: 3000 } });
+  it("is not available any more: nothing of it waits anywhere, and the receiver reads who must send it again", async () => {
+    r2 = await startRelay();
     const a = await person("xali", "Ali", r2);
     const s = await person("xsara", "Sara", r2);
     const aS = await session(a, "a-app");
@@ -214,7 +289,15 @@ describe("an expired file", () => {
     await until(() => cmd(aS, "status").then((r) => String(r.data.say)), (t) => /You can write to: +sara\/s-app/.test(t));
     await fs.writeFile(path.join(projectOf(a, "a-app"), "plan.txt"), "plan\n");
     await yes(aS, "file sara: plan.txt");
-    await until(async () => sysText(aS), (t) => t.includes("Sara did not download plan.txt within 24 hours, so it was deleted. To send it again: peerlink send sara the file plan.txt"), 20_000);
-    expect(String((await cmd(aS, "files")).data.say)).toMatch(/plan\.txt +○ expired, to Sara/);
+    await until(async () => peerText(sS), (t) => t.includes("Ali sent plan.txt"));
+    // The encrypted copy is on Ali's computer only, until Sara takes it or the session that sent it closes.
+    const outbox = path.join(a.home, "outbox");
+    expect((await fs.readdir(outbox)).length).toBe(1);
+    await aS.close();
+    await until(async () => (await fs.readdir(outbox).catch(() => [])).length === 0, (x) => x, 20_000);
+    const got = await cmd(sS, "get plan.txt");
+    expect(got.isError).toBe(true);
+    expect(got.text).toContain("plan.txt was not saved: it is not available any more: Ali closed the session that sent it");
+    expect(got.text).toContain("Ask Ali to send it again.");
   }, 90_000);
 });

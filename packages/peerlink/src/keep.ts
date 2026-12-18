@@ -17,6 +17,11 @@ import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { keepEnds, keepFile, keepId, keeperOwns } from "./parent.ts";
 
 export const NOT_KNOWN = "peerlink stopped for a moment. It is not known if this was done.";
+/**
+ * The longest line of the agent that the helper reads. The MCP library drops a longer one with no answer at all (its own
+ * default is 10 MiB), so a text over the 10 MB of a message would get no refusal: with this, peerlink says the size.
+ */
+export const LINE_MAX = 64 * 1024 * 1024;
 const AGAIN = "peerlink stops again and again. Run in a terminal: peerlink doctor";
 
 type Id = string | number;

@@ -21,6 +21,7 @@ import { decide } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, savePicks, withNumbers } from "./pick.ts";
@@ -37,7 +38,7 @@ import { agyBin, codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
-import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type InboxEntry, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
+import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type FileIn, type InboxEntry, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { codexState } from "./codex-state.ts";
 import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
@@ -1369,8 +1370,8 @@ export class SessionApp extends PeerApp {
     if (!knew) return;
     // Its files go back too: the sender hears it now, and their space is free.
     // (One request for all: many made-up files must not use up this person's requests.)
-    const ids = [...new Set((Array.isArray(plain.files) ? plain.files.slice(0, MAX_FILES_IN) : []).map((f) => String((f as { id?: unknown })?.id ?? "")))].filter((id) => ULID_RE.test(id));
-    if (ids.length) await this.conn?.request("file_reject", { ids, reason: "that session is not shared any more" }).catch(() => {});
+    const files = (Array.isArray(plain.files) ? plain.files.slice(0, MAX_FILES_IN) : []).filter((f) => ULID_RE.test(String((f as { id?: unknown })?.id ?? "")));
+    if (files.length) this.refuseFiles(files.map((m) => ({ id: m.id, from: c.code, manifest: m })), "that session is not shared any more");
     this.sendReceipt(env.id, { from: c.code, session: plain.from_session && isSessionTarget(plain.from_session) ? plain.from_session : null }, "not_shared");
   }
 
@@ -2392,7 +2393,22 @@ export class SessionApp extends PeerApp {
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
     // (The list of waiting messages is read anew each time. A yes or no is never "the answer from a moment ago": it is
     // for what waits now, and when nothing waits the answer says so.)
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|inbox|username|unshare)$/i.test(a) && !PRIVATE_LINE.test(a) && !/^(?:yes|no)\b/i.test(a);
+    let again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|inbox|username|unshare)$/i.test(a) && !PRIVATE_LINE.test(a) && !/^(?:yes|no)\b/i.test(a);
+    // A file send: the answer from a moment ago only when each file is still exactly the one that went (its SHA-256).
+    // A file that changed meanwhile is sent again, as new.
+    const sentFiles = again ? this.lastHookRun!.files : undefined;
+    if (sentFiles?.length) {
+      const same = (f: { path: string; sha256: string }): boolean => {
+        try {
+          return createHash("sha256").update(readFileSync(f.path)).digest("hex") === f.sha256;
+        } catch {
+          return false;
+        }
+      };
+      again = sentFiles.every(same);
+      if (again)
+        return { handled: true, say: `✓ ${sentFiles.length === 1 ? "This exact file was" : "These exact files were"} sent a moment ago\n\n  Nothing was sent again.\n  To send it again as a new file, wait 30 seconds.` };
+    }
     if (again) return { handled: true, say: `${clearLines(this.lastHookRun!.say)}\n\n  This is the answer from a moment ago. To do it again, wait 30 seconds.` };
     // The user typed it, and no turn runs: a new user turn, as UserPromptSubmit would make (no model turn follows). The
     // guard of the last turn is over. (Looked at again here, in one step with the change: a turn that started while the
@@ -2432,7 +2448,8 @@ export class SessionApp extends PeerApp {
     if (hint) say = `${clearLines(say)}\n\n  ${hint}`;
     // Only something that was done counts as "already done": a question, a choice or a refusal can be typed again at once.
     const done = !list.listed && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
-    this.lastHookRun = done ? { args: a, at: Date.now(), say } : null;
+    const files = Array.isArray(r.sent_files) ? (r.sent_files as Array<{ path: string; sha256: string }>) : undefined;
+    this.lastHookRun = done ? { args: a, at: Date.now(), say, ...(files?.length ? { files } : {}) } : null;
     // A task that the other session HAS: Claude Code follows it with a task-watch subagent (the hook hands the model that
     // one step). A task that waits for a closed session gets none: nothing would change for a long time, the follower
     // would only wait and cost model turns; the bar says that it waits, and the result comes as a normal line.
@@ -2490,7 +2507,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** The last command the hook fast path ran (to refuse an accidental second Enter). */
-  private lastHookRun: { args: string; at: number; say: string } | null = null;
+  private lastHookRun: { args: string; at: number; say: string; files?: Array<{ path: string; sha256: string }> } | null = null;
 
   /** A hook of this session has reached the helper at least once. */
   private hookSeen = false;
@@ -3358,7 +3375,7 @@ export class SessionApp extends PeerApp {
   private async dropUnread(): Promise<void> {
     if (!this.identity || !isEndpointId(this.session) && !this.session) return;
     const unread: Array<{ id: string; from: Origin }> = [];
-    const files: string[] = [];
+    const files: FileIn[] = [];
     await updateState((s) => {
       const mine = (h: { session?: string; by?: number }): boolean => h.session === this.session && !this.heldByOther(h as Held);
       for (const h of [...(s.held ?? []), ...(s.shown ?? [])].filter(mine)) if (h.meta.kind === "peer") unread.push({ id: h.id, from: { from: h.key, session: h.meta.session ?? null } });
@@ -3366,14 +3383,15 @@ export class SessionApp extends PeerApp {
       if (s.shown) s.shown = s.shown.filter((h) => !mine(h));
       for (const f of s.files_in ?? [])
         if (f.session === this.session && f.state === "waiting") {
-          files.push(f.id);
+          files.push({ ...f });
           f.state = "refused";
         }
     });
     // (Given to the agent, and its turn never started.)
     for (const [id, from] of this.pendingStart) if (!unread.some((x) => x.id === id)) unread.push({ id, from });
     this.pendingStart.clear();
-    if (files.length) await this.conn?.request("file_reject", { ids: files.slice(0, 50), reason: "that session was closed before it took the file" }, 3000).catch(() => {});
+    if (files.length) this.refuseFiles(files.slice(0, 50), "that session was closed before it took the file");
+    await this.dropSentFiles().catch((e) => this.log(`sent files not dropped: ${(e as Error).message}`));
     for (const x of unread) this.receiptNow(x.id, x.from, "dropped", { why: "closed" });
     // The receipts go out before the connection ends (a moment, not more: the window is closing).
     if (unread.length) await Promise.race([this.receiptChain, new Promise((r) => setTimeout(r, 2500))]);

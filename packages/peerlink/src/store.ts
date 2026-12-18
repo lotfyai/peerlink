@@ -127,6 +127,8 @@ export interface FileIn {
   note?: string;
   /** The file is a long message (a text over 64 KB): it downloads with no file question. */
   long_text?: boolean;
+  /** The sender's session that sent it: a file between two sessions is fetched live from there (FileManifest.via). */
+  from_session?: string;
 }
 
 /** A link between two sessions of the same person (see StateFile.links). */
@@ -210,7 +212,11 @@ export interface StateFile {
   /** Files turned off by the receiver: for contacts (codes, all sessions) and for sessions (endpoint ids, everyone). */
   files_off?: { contacts: string[]; sessions: string[] };
   /** Files this person sent (newest last, max 500): written before the message goes, so an early answer finds them. */
-  files_sent?: Array<{ id: string; msg_id: string; name: string; size: number; to: string; to_name: string; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string; at: number }>;
+  /**
+   * Files this person sent. `live`: its encrypted copy is in the outbox on this computer (file-transfer.ts), for the receiver
+   * to fetch from `session` while that session is open; `csize`: its size there. ("uploaded": not taken yet.)
+   */
+  files_sent?: Array<{ id: string; msg_id: string; name: string; size: number; to: string; to_name: string; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string; at: number; live?: true; session?: string; csize?: number }>;
   /** Invites this identity created: token hash -> the saved contact it is for (new keys; else null), the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
   invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** Taken back by its owner: whoever uses it is not connected. */ cancelled?: boolean; /** A helper connects the person now (time). */ claimed?: number; /** The session that used it. */ used_by?: string }>;

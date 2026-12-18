@@ -6,6 +6,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   CONTROL_SESSION,
+  FILE_PIECE_BYTES,
+  ULID_RE,
   OUTSIDE_FILE_EXTRA,
   CHALLENGE_TTL_MS,
   CLOSE,
@@ -136,6 +138,10 @@ type InviteOwner = Keys & { payload: string; username?: string | null };
 type UsernameAnswer = { username: string | null };
 
 const MAX_INVITE_HOURS = 24 * 7;
+/** A file between two sessions, in pieces through the open connections (fileWant). */
+const PIECE_B64 = Math.ceil(FILE_PIECE_BYTES / 3) * 4;
+const MAX_PIECES = 64;
+const OLD_FILES = "update peerlink: files go straight between the two sessions now, and this server keeps none. Run in a terminal: npx -y peerlink-cli setup";
 /** The small marks of one person (see mark): how many at most, how many a login works on, and how long one lives. */
 const MAX_MARKS = 200;
 const MARKS_AT_LOGIN = 50;
@@ -206,9 +212,9 @@ const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort(
 
 
 /** What one code may do in one UTC day (limits.ts): one row in this mailbox. */
-type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks" | "calls";
+type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks" | "calls" | "file_bytes";
 const DAY_WORDS: Record<DayKind, string> = {
-  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events", calls: "requests to other people",
+  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events", calls: "requests to other people", file_bytes: "data in files",
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
@@ -675,7 +681,8 @@ export class MailboxBase extends DurableObject<Env> {
   private async onMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return ws.close(CLOSE.PROTOCOL, "text frames only");
     // Hard cap per frame. Envelopes over the limit get a "too_large" reply instead.
-    if (message.length > Math.max(this.limits.maxEnvelopeBytes * 4, 256 * 1024)) return ws.close(CLOSE.PROTOCOL, "frame too large");
+    // (A piece of a file between two sessions is the largest frame: fileWant.)
+    if (message.length > Math.max(this.limits.maxEnvelopeBytes * 4, 256 * 1024, PIECE_B64 + 64 * 1024)) return ws.close(CLOSE.PROTOCOL, "frame too large");
     let f: Record<string, unknown>;
     try {
       f = JSON.parse(message) as Record<string, unknown>;
@@ -795,6 +802,8 @@ export class MailboxBase extends DurableObject<Env> {
         share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
         // The number of the list "what other people share with me" (presence.ts): a helper with an older number asks for the list.
         shared_rev: Number(this.getMeta("shared_rev") ?? 0),
+        // A file between two sessions goes live, through the open connections, and this server keeps none (fileWant).
+        files: "live",
         // Absent: this relay has no usernames. null: this person has none yet.
         ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
         // For the next connection (the Worker then knows that this code is registered). None without the relay's secret.
@@ -1071,7 +1080,9 @@ export class MailboxBase extends DurableObject<Env> {
     const bucket = this.bucket();
     // A file for the person of a chat app ("mcp:<app>"), from one session: no other mailbox is asked.
     const app = typeof args.to === "string" && /^mcp:[A-Za-z0-9_-]{16,64}$/.test(args.to) ? args.to.slice(4) : null;
-    const to = app ? `mcp:${app}` : codeArg(args.to);
+    // A file for a person goes through the open connections now (fileWanted, filePiece): this server keeps none.
+    if (!app) throw new RelayError(409, "old_helper", OLD_FILES);
+    const to = `mcp:${app}`;
     const toSession = str(args.to_session, "to_session", 64);
     if (app) this.mcp.appOf(app, toSession);
     const size = Number(args.size);
@@ -1399,6 +1410,121 @@ export class MailboxBase extends DurableObject<Env> {
     }
   }
 
+  // ---------------------------------------------------------------- a file between two sessions, live
+  //
+  // The sender's helper keeps its file (encrypted with a key that only the message carries) on its own computer. The
+  // receiver's helper asks for it; this server passes the question to the sender's open session, and each piece from there
+  // to the receiver's open session. Nothing is written here: no row, no object in a bucket. A closed sender: "closed".
+  // Cost of one piece (2 MiB): one incoming frame at each end (a twentieth of a request each) and one call between the two
+  // objects (one request); the objects only pass it on, so they are awake for milliseconds.
+
+  /** The sender's helper sends files with a message: the files of one day are counted first (the server keeps none of them). */
+  private async fileOffer(args: Record<string, unknown>): Promise<{ sent_today: number; per_day: number } | { left: number; resets: string }> {
+    await this.month(FILES, "new files");
+    const n = Number(args.n);
+    const bytes = Number(args.bytes ?? 0);
+    if (!Number.isInteger(n) || n < 1 || n > 50 || !Number.isFinite(bytes) || bytes < 0 || bytes > n * this.limits.maxFileBytes) throw new RelayError(400, "bad_request", "n or bytes is not valid");
+    const dayKey = `files:${utcDay()}`;
+    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
+    // (Before anything is read or sent: how many are left today. Nothing is counted.)
+    if (args.dry === true) return { left: Math.max(0, this.limits.filesPerPersonDay - today), resets: MailboxBase.nextUtcMidnight() };
+    if (today + n > this.limits.filesPerPersonDay)
+      throw new RelayError(429, "files_limit", `you already sent ${today} files today, the most for one day; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
+    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = n + ?", dayKey, n, Date.now() + 2 * 24 * 3600 * 1000, n);
+    return { sent_today: today + n, per_day: this.limits.filesPerPersonDay };
+  }
+
+  /** The receiver asks for the pieces of a file, from piece `at` on. */
+  private async fileWant(args: Record<string, unknown>, att: Attachment | null): Promise<{ status: string }> {
+    if (!att) throw new RelayError(400, "bad_request", "a file is asked for from an open session");
+    const me = this.requireKeys();
+    const from = codeArg(args.from);
+    const id = str(args.id, "id", 26);
+    const session = str(args.session, "session", 64);
+    const at = Number(args.at ?? 0);
+    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(at) || at < 0 || at > MAX_PIECES) throw new RelayError(400, "bad_request", "id, session or at is not valid");
+    if (from === me.code || this.contactState(from) !== "allowed") return { status: "gone" };
+    return again(async () => this.other(from).fileWanted(me.code, att.session, id, session, at));
+  }
+
+  /** RPC from the receiver's mailbox: ask the sender's session that sent the file (its helper has it). */
+  async fileWanted(by: string, bySession: string, id: string, session: string, at: number): Promise<{ status: string }> {
+    this.req();
+    if (!this.keys() || !isCode(by) || this.contactState(by) !== "allowed") return { status: "gone" };
+    const name = splitTarget(session).name;
+    const sock = newestOf(this.sockets().filter((s) => s.a.session === name));
+    if (!sock) return { status: this.notThere({ v: 1, id, kind: "peer", from: by, to: this.keys()!.code, session: name, hop: 0, ts: Date.now(), ciphertext: "" } as Envelope, name).status };
+    try {
+      sock.ws.send(JSON.stringify({ t: "file_want", code: by, session: bySession, id, at }));
+    } catch {
+      return { status: "offline" };
+    }
+    return { status: "asked" };
+  }
+
+  /** The sender's helper passes one piece on, to the session that asked. */
+  private async filePieceOut(args: Record<string, unknown>, att: Attachment | null): Promise<{ passed: boolean }> {
+    if (!att) throw new RelayError(400, "bad_request", "a piece comes from an open session");
+    const me = this.requireKeys();
+    const to = codeArg(args.to);
+    const id = str(args.id, "id", 26);
+    const session = str(args.session, "session", 64);
+    // (The sender's helper does not have the file any more: the receiver hears it at once.)
+    if (args.gone === true) {
+      if (!ULID_RE.test(id) || !isSessionTarget(session) || to === me.code || this.contactState(to) !== "allowed") return { passed: false };
+      return again(async () => this.other(to).filePiece(me.code, session, id, 0, 0, "", true));
+    }
+    const [i, n] = [Number(args.i), Number(args.n)];
+    const data = typeof args.data === "string" ? args.data : "";
+    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(n) || n < 1 || n > MAX_PIECES || !Number.isInteger(i) || i < 0 || i >= n) throw new RelayError(400, "bad_request", "id, session, i or n is not valid");
+    if (data.length > PIECE_B64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new RelayError(413, "too_large", `a piece is at most ${FILE_PIECE_BYTES} bytes`);
+    if (to === me.code || this.contactState(to) !== "allowed") return { passed: false };
+    // (The bytes of files that one person passes on in a day: as many as the files of a day can have.)
+    this.spend("file_bytes", Math.floor((data.length * 3) / 4), this.limits.maxFileBytes * this.limits.filesPerPersonDay);
+    return again(async () => this.other(to).filePiece(me.code, session, id, i, n, data));
+  }
+
+  /** RPC from the sender's mailbox: one piece for a session of this person that asked for it. */
+  async filePiece(from: string, session: string, id: string, i: number, n: number, data: string, gone = false): Promise<{ passed: boolean }> {
+    this.req();
+    if (!this.keys() || !isCode(from) || this.contactState(from) !== "allowed") return { passed: false };
+    const sock = newestOf(this.sockets().filter((s) => s.a.session === splitTarget(session).name));
+    if (!sock) return { passed: false };
+    try {
+      sock.ws.send(JSON.stringify(gone ? { t: "file_piece", code: from, id, gone: 1 } : { t: "file_piece", code: from, id, i, n, data }));
+      return { passed: true };
+    } catch {
+      return { passed: false };
+    }
+  }
+
+  /** The receiver says what happened to a file (it took it, or it refused it): to the sender's open helpers, kept nowhere. */
+  private async fileNewsOut(args: Record<string, unknown>): Promise<{ ok: true }> {
+    const me = this.requireKeys();
+    const to = codeArg(args.to);
+    const ids = (Array.isArray(args.ids) ? args.ids : [args.id]).slice(0, MAX_REJECT).map((x) => str(x, "id", 26));
+    const outcome = args.outcome === "downloaded" ? "downloaded" : "refused";
+    const reason = typeof args.reason === "string" ? args.reason.replace(/[ -]+/g, " ").slice(0, 200) : "";
+    if (!ids.every((x) => ULID_RE.test(x))) throw new RelayError(400, "bad_request", "ids are not valid");
+    if (to === me.code || this.contactState(to) === null) return { ok: true };
+    await again(async () => this.other(to).fileNews(me.code, ids, outcome, reason)).catch(() => {});
+    return { ok: true };
+  }
+
+  /** RPC from the receiver's mailbox. A closed sender hears nothing: its copy ends with its session anyway. */
+  async fileNews(from: string, ids: string[], outcome: string, reason: string): Promise<void> {
+    this.req();
+    if (!this.keys() || !isCode(from) || this.contactState(from) === null) return;
+    const frame = JSON.stringify({ t: "file_news", code: from, ids: ids.slice(0, MAX_REJECT), outcome, reason: reason.slice(0, 200) });
+    for (const s of this.sockets()) {
+      try {
+        s.ws.send(frame);
+      } catch {
+        /* closed under us */
+      }
+    }
+  }
+
   /** Ops added by later phases. */
   protected async extraOp(op: string, args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
     switch (op) {
@@ -1412,6 +1538,14 @@ export class MailboxBase extends DurableObject<Env> {
         return this.filePutAbort(str(args.id, "id", 64));
       case "file_get":
         return this.fileGet(str(args.id, "id", 64));
+      case "file_offer":
+        return this.fileOffer(args);
+      case "file_want":
+        return this.fileWant(args, att);
+      case "file_piece":
+        return this.filePieceOut(args, att);
+      case "file_news":
+        return this.fileNewsOut(args);
       case "file_done":
         return this.fileFinish(str(args.id, "id", 64), "downloaded");
       case "file_reject":

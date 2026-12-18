@@ -1,6 +1,6 @@
 // Antigravity CLI: the start of a helper that slept (antigravity-sleep.ts).
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { input } from "./keep.ts";
+import { LINE_MAX, input } from "./keep.ts";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 
 /** agy said hello to the sleeping server and has its answer. The real server hears the same hello, and its own answer goes nowhere. */
@@ -12,7 +12,7 @@ export class WokenTransport extends StdioServerTransport {
     private swallow = true,
     private initialized = true,
   ) {
-    super(input());
+    super(input(), process.stdout, { maxBufferSize: LINE_MAX });
     this.hello = JSON.parse(line) as { id?: unknown };
   }
   override async start(): Promise<void> {

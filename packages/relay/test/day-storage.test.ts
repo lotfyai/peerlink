@@ -18,7 +18,7 @@ import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, rec
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
 const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
 /** Words that only the people of this day know: none of them may be readable anywhere at the server. */
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-NOTICE-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY"];
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-NOTICE-TEXT", "DAY-FILE-BYTES", "DAY-HOOK-TITLE", "DAY-HOOK-BODY"];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -214,6 +214,14 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const oc = await connect(omar, "main", { auto: true });
   await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
   expect((await sc.next((f) => f.t === "env" && f.request === 1)).env).toMatchObject({ from: omar.code });
+  // A file between the two open sessions: Sara's helper asks, Ali's gives it in pieces, Sara says she has it.
+  const fileId = ulid();
+  await sc.req("file_want", { from: ali.code, id: fileId, session: "main", at: 0 });
+  await ac.next((f) => f.t === "file_want");
+  await ok(ac, "file_offer", { n: 1, bytes: 3000 });
+  expect((await ac.req("file_piece", { to: sara.code, session: "main", id: fileId, i: 0, n: 1, data: toB64(utf8("DAY-FILE-BYTES".padEnd(3000, "-"))) })).data).toEqual({ passed: true });
+  await sc.next((f) => f.t === "file_piece");
+  await sc.req("file_news", { to: ali.code, ids: [fileId], outcome: "downloaded" });
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
   await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
   // A webhook of Sara.
@@ -230,14 +238,9 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await ac.req("send", { env: receiptEnvelope(ali, sara, ulid(), "done", "main") });
   // The stranger again, now that nobody is there: lost, with the same answer.
   expect((await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) })).data).toMatchObject({ status: "request_sent" });
-  // A file for the closed session (the helper encrypts it; here its bytes stand for that).
-  const data = randomBytes(3000);
-  const put = await ac.req("file_put_start", { to: sara.code, to_session: "main", size: data.length });
-  if (put.ok) {
-    const { id, upload } = put.data as { id: string; upload: string };
-    expect((await call(`${upload}?part=1`, { method: "PUT", body: data, headers: { "content-length": String(data.length) } })).status).toBe(200);
-    await ac.req("file_put_done", { id });
-  }
+  // A file for the closed session: the old way through the bucket is refused ("update peerlink"), and the new way asks the
+  // sender's open session, which only an open receiver can do.
+  expect((await ac.req("file_put_start", { to: sara.code, to_session: "main", size: 3000 })).ok).toBe(false);
   // A GitHub event for the closed session.
   const body = JSON.stringify({ action: "opened", repository: { full_name: "acme/shop", html_url: "https://github.com/acme/shop" }, sender: { login: "someone" }, pull_request: { number: 7, title: "DAY-HOOK-TITLE", body: "DAY-HOOK-BODY", author_association: "OWNER", html_url: "https://github.com/acme/shop/pull/7", head: { ref: "f" }, base: { ref: "main" } } });
   await call(hook, { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": crypto.randomUUID(), "x-hub-signature-256": `sha256=${await hmac(SECRET, body)}`, "user-agent": "GitHub-Hookshot/abc" } });
@@ -251,9 +254,6 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
   "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a receipt and a notice between two helpers are not kept any more (the small mark stands for the last two). Still kept: 'accepted your invite' (step 8), a webhook event (nd-hooks), a chat question (nd-chat)",
-  "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
-  "mailbox.files_in": "step 4",
-  "bucket.object": "step 4: the bucket and its code go away",
   "mailbox.hooks.signing_secret": "step 6: the service's signing secret moves to the person's computer",
   "mailbox.hooks.secret_sealed": "step 6: the address stays on the person's computer only",
   "mailbox.hook_dedupe": "step 6: the helper knows which events came",

@@ -246,3 +246,51 @@ describe("the signature binds sender, recipient, session, message and file", () 
 });
 
 void FileRefused;
+
+describe("the files audit (2026-12-18)", () => {
+  it("a secret in a picture's text chunk, a JPEG comment or a PDF's author is refused like in a text file; the same picture without it goes, unchanged", async () => {
+    const png = (chunks: Array<[string, Buffer]>) => {
+      const chunk = ([kind, data]: [string, Buffer]) => {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length);
+        return Buffer.concat([len, Buffer.from(kind, "latin1"), data, Buffer.alloc(4)]);
+      };
+      return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ...chunks.map(chunk), chunk(["IEND", Buffer.alloc(0)])]);
+    };
+    const key = ["sk", "live", "51Hc0nfidential0Secret0Key0Abcdefghijk"].join("_");
+    const cases: Array<[string, Buffer]> = [
+      ["text.png", png([["tEXt", Buffer.from(`Comment\0${key}`)]])],
+      ["ztext.png", png([["zTXt", Buffer.concat([Buffer.from("Comment\0\0"), deflateSync(Buffer.from(key))])]])],
+      ["comment.jpg", Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0x00, key.length + 2]), Buffer.from(key), Buffer.from([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])])],
+      ["author.pdf", Buffer.from(`%PDF-1.4\n1 0 obj << /Author (${key}) >> endobj\ntrailer << /Info 1 0 R >>\n%%EOF\n`, "latin1")],
+    ];
+    for (const [name, bytes] of cases) {
+      await fs.writeFile(path.join(dir, name), bytes);
+      await expect(prepareFile(path.join(dir, name), MAX), name).rejects.toThrow(/looks like a secret .* in its hidden data/);
+    }
+    const clean = png([["tEXt", Buffer.from("Comment\0a sunny day")]]);
+    await fs.writeFile(path.join(dir, "clean.png"), clean);
+    expect(Buffer.from((await prepareFile(path.join(dir, "clean.png"), MAX)).bytes).equals(clean)).toBe(true);
+  });
+
+  it("HEIC, TIFF, a video and a notebook are refused with the next step; common code files are text", () => {
+    expect(() => classify("IMG_0001.HEIC", new Uint8Array(20).fill(1), MAX)).toThrow(/iPhone photo \(HEIC\).*sips -s format jpeg "IMG_0001.HEIC" --out "IMG_0001.jpg"/);
+    expect(() => classify("scan.tiff", new Uint8Array(20).fill(1), MAX)).toThrow(/TIFF image.*sips -s format png/);
+    expect(() => classify("clip.mov", new Uint8Array(20).fill(1), MAX)).toThrow(/a video, and peerlink sends no video/);
+    expect(() => classify("data.bin", new Uint8Array(20).fill(1), MAX)).toThrow(/Put it into one of these forms first/);
+    for (const n of ["app.mjs", "x.cjs", "App.vue", "a.svelte", "s.scss", "t.tsv", "c.ini", "p.lock", "f.diff", "g.patch", "Makefile", "Dockerfile"])
+      expect(classify(n, new TextEncoder().encode("all: build\n"), MAX).kind, n).toBe("text");
+    // A CSV that starts with "MZ" and a note that starts with "Rar!" are still text.
+    expect(classify("data.csv", new TextEncoder().encode("MZ,intensity\n1,2\n"), MAX).kind).toBe("text");
+    expect(classify("note.txt", new TextEncoder().encode("Rar! is a word here\n"), MAX).kind).toBe("text");
+    // A real Windows program named .csv is still refused.
+    expect(() => classify("data.csv", new Uint8Array([0x4d, 0x5a, 0x90, 0, 3, 0, 0, 0]), MAX)).toThrow(/a program \(Windows\)/);
+  });
+
+  it("a long name is cut by whole characters: an emoji is never cut in half", () => {
+    const n = safeName(`${"😀".repeat(70)}.png`);
+    expect(n.endsWith(".png")).toBe(true);
+    expect(n.length).toBeLessThanOrEqual(120);
+    expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(n)).toBe(false);
+  });
+});

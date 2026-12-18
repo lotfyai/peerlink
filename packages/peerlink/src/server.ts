@@ -227,10 +227,12 @@ export function createServer(getApp: () => SessionApp): McpServer {
       description:
         'peerlink actions, in one call. args is one of: "invite" (an invite link; it takes no name), "accept <link>", "username <name>" (the user\'s own username), "message <name>: <text>" or "message <name>/<session>: <text>" (send the user\'s words), "task <name>: <text>" or "task <name>/<session>: <text>" (send a task: the receiver\'s session may run it; only when the user asks for a task), "tasks" (the tasks sent and got), "tasks on <name>" / "tasks off <name>" (may that contact send tasks here), "allow <name> to run: <command>" / "disallow <name> to run: <command>" (one exact command that contact\'s tasks may run), "reply <name>: <text>" (answer the last message from that person), "share <name>", "unshare <name>", "rename <new name>" (this session), "block <name>", "unblock <name>", "remove <name>" (delete a contact), "ask <name>" (ask for access), "requests", "allow <name>", "deny <name>", "accept <code> as <name>" / "deny <code>" (a contact request), "status" (also for "what happened to my message"), "doctor", "webhook <name>", "file <name>: <path>, <path>" (send files; the paths as the user typed them, peerlink checks them), "get <file>" (download a received file), "read <file>", "files", "files off <name>" (stop files from that person), "files on <name>", "help". Show the "say" text exactly and nothing else. "ask": ask that question. "choose": let the user pick, then call command with the option\'s "then". status "needs_confirmation": show "say" exactly and stop; when the user answers yes, call command with "yes". What opens something (accept, share, allow, tasks on, files on, webhook, unblock, username) asks like this, except when the user\'s own prompt asks for exactly that ("share this session with sara"): then it happens at once, so call it without asking the user yourself.',
       inputSchema: {
-        // Up to one file of text (10 MB): over 64 KB a message goes as one file (any agent, also from the model).
-        args: z.string().max(11_000_000).optional().describe('For example "invite" or "message sara: are the tests green?"'),
+        // Up to one file of text (10 MB): over 64 KB a message goes as one file (any agent, also from the model). A longer
+        // text is refused by peerlink itself, with the sentence that says the size (no limit here: a limit of the schema
+        // gave the agent no answer at all).
+        args: z.string().optional().describe('For example "invite" or "message sara: are the tests green?"'),
         // Some models name the parameter after the tool; the same text works there.
-        command: z.string().max(11_000_000).optional().describe("Same as args."),
+        command: z.string().optional().describe("Same as args."),
       },
     },
     wrap(async (a: { args?: string; command?: string }, extra?: ToolExtra) => {
