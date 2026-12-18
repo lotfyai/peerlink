@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal } from "../../../plugin/hooks/guard.mjs";
+import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
 import { readApproval, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -606,7 +606,10 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     const tcode = owner ? taskOf.get(owner) : undefined;
     const onlyTask = Boolean(tcode) && (sourcesOf.get(owner!) ?? []).every((s) => s.kind === "peer" && (s as { code?: string }).code === tcode);
     const taskCmds = tcode && onlyTask && !(owner && wrote.has(owner)) ? taskCommandsOf(readApproval(home), tcode) : [];
-    const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : taskCmds;
+    const listed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : taskCmds;
+    // (Files of this project that a turn from outside wrote: no allowed command runs with no question until the person looked.)
+    const outside = listed.length ? outsideWrites(dir, home) : [];
+    const allowed = outside.length ? [] : listed;
     // A received file in a turn with the rights of a strong row or of a yes: from now on the data guard, until the helper
     // says by the file's sender that the turn keeps them (it tells the plugin its word: M-B).
     const acc = owner ? (accessOf.get(owner)?.access ?? null) : null;
@@ -617,9 +620,14 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         send({ event: "UntrustedRead", from: "a received file", ...(file ? { path: real(path.resolve(dir, file)) } : {}) });
       }
     }
-    const d = guardDecision(e.action, e.resources, from, dir, allowed, Boolean(tcode), owner ? (accessOf.get(owner)?.access ?? null) : null);
-    // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
+    let d = guardDecision(e.action, e.resources, from, dir, allowed, Boolean(tcode), owner ? (accessOf.get(owner)?.access ?? null) : null);
+    const cmd = e.action === "shell" && e.resources.length === 1 ? String(e.resources[0]).trim() : "";
+    if (outside.length && cmd && listed.includes(cmd)) d = { effect: "deny", message: outsideReason(cmd, from, outside) };
+    // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn; a turn with the data guard
+    // marks the project until the person looked.
     if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);
+    const strongNow = ["allowed", "me", "yes"].includes(String(owner ? (accessOf.get(owner)?.access ?? null) : null));
+    if (d?.effect !== "deny" && e.action === "edit" && owner && !strongNow) noteOutsideWrite(dir, e.resources.map((r) => r.replace(/[\\/]\*+$/, "")), hook ? `webhook ${hook}` : from, home);
     if (d?.effect !== "deny" && exposesAction(e.action) && !exposed.has(e.sessionID)) {
       exposed.add(e.sessionID);
       send({ event: "Exposed" });

@@ -27,7 +27,7 @@
 //     that change contacts, invites or hooks.
 // It fails closed: in a guarded turn, a tool call it cannot read or a crash is denied.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -858,6 +858,73 @@ export function hookCommands(name, homeDir = home()) {
   }
 }
 
+/**
+ * Files that turns with the data guard wrote, per project (the owner's rule after the fifth review: the mark belongs to
+ * the project, not to the turn, and only the person ends it, with a typed `peerlink webhook resume`). It lives in
+ * peerlink's own folder, never in the project. While a project has one, no allowed command of a webhook or of a task runs
+ * there with no question, in any turn: a planted package.json script must not run as the owner's own "npm test".
+ */
+const outsideFile = (homeDir) => path.join(homeDir, "outside-writes.json");
+const projectRoot = (cwd) => {
+  const real = realPath(".", cwd);
+  return repoOf(real) ?? real;
+};
+function readOutside(homeDir) {
+  try {
+    const j = JSON.parse(readFileSync(outsideFile(homeDir), "utf8"));
+    return j && typeof j === "object" && j.projects && typeof j.projects === "object" ? j : { projects: {} };
+  } catch {
+    return { projects: {} };
+  }
+}
+function writeOutside(j, homeDir) {
+  mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  const tmp = `${outsideFile(homeDir)}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(j), { mode: 0o600 });
+  renameSync(tmp, outsideFile(homeDir));
+}
+/** The files that turns from outside wrote in this project (or a folder of it, or above it): [{ path, at, from }]. */
+export function outsideWrites(cwd, homeDir = home()) {
+  const r = projectRoot(cwd);
+  return Object.entries(readOutside(homeDir).projects)
+    .filter(([k]) => under(r, k) || under(k, r))
+    .flatMap(([, v]) => (Array.isArray(v) ? v.filter((x) => x && typeof x.path === "string") : []));
+}
+/** A turn with the data guard wrote these files (paths as the tool named them). */
+export function noteOutsideWrite(cwd, files, from, homeDir = home()) {
+  const r = projectRoot(cwd);
+  const j = readOutside(homeDir);
+  const list = Array.isArray(j.projects[r]) ? j.projects[r] : [];
+  for (const f of files) {
+    if (typeof f !== "string" || !f) continue;
+    // (path: for matching, folded; shown: as the tool named it, for the person.)
+    const e = { path: realPath(f, cwd), shown: path.resolve(cwd, f), at: Date.now(), from: String(from ?? "a message").slice(0, 80) };
+    const i = list.findIndex((x) => x?.path === e.path);
+    if (i >= 0) list.splice(i, 1);
+    list.push(e);
+  }
+  j.projects[r] = list.slice(-200);
+  writeOutside(j, homeDir);
+}
+/** The person looked (their typed `peerlink webhook resume`): the list of this project ends. */
+export function clearOutsideWrites(cwd, homeDir = home()) {
+  const r = projectRoot(cwd);
+  const j = readOutside(homeDir);
+  let n = 0;
+  for (const k of Object.keys(j.projects))
+    if (under(r, k) || under(k, r)) {
+      n += Array.isArray(j.projects[k]) ? j.projects[k].length : 0;
+      delete j.projects[k];
+    }
+  writeOutside(j, homeDir);
+  return n;
+}
+/** The refusal of an allowed command while the project has such files. */
+export function outsideReason(cmd, from, list) {
+  const first = list.at(-1) ? path.basename(list.at(-1).shown ?? list.at(-1).path) : "a file";
+  return `peerlink guard: ${from}'s allowed command \`${cmd}\` did not run: files in this project were changed by a message from outside (${first}${list.length > 1 ? `, +${list.length - 1}` : ""}). The owner must look first, then type: peerlink webhook resume. Say this in your answer.`;
+}
+
 /** Shell commands that publish (push, release, deploy): never from a peer's task. */
 const PUBLISH =
   /(^|[;&|(`\s])(git\s+(?:(?:-[Cc]\s+\S+|--?[A-Za-z][\w-]*(?:=\S*)?)\s+)*push|(?:npm|pnpm|bun)\s+publish|yarn\s+(?:npm\s+)?publish|gh\s+(?:release|pr\s+create|pr\s+merge|repo\s+create)|wrangler\s+(?:deploy|publish|pages\s+deploy)|docker\s+push|cargo\s+publish|twine\s+upload|vercel\s+(?:deploy|--prod)|fly(?:ctl)?\s+deploy|firebase\s+deploy|netlify\s+deploy)\b/;
@@ -1315,11 +1382,18 @@ async function main() {
     // the command runs (a test file, a package.json script).
     // A task the main thread does itself: its sender's allowed commands (until a file edit), no publishing.
     const task = taint.task === true;
-    const allowed =
-      taint.wrote === true ? [] : typeof taint.hook === "string" ? hookCommands(taint.hook) : task && Array.isArray(taint.allow) ? taint.allow.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()) : [];
+    const listed = typeof taint.hook === "string" ? hookCommands(taint.hook) : task && Array.isArray(taint.allow) ? taint.allow.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()) : [];
+    // (Files of this project that a turn from outside wrote: no allowed command runs with no question until the person looked.)
+    const outside = listed.length ? outsideWrites(cwd) : [];
+    const allowed = taint.wrote === true || outside.length ? [] : listed;
     const turn = { exposed: taint.exposed === true, allowed, task, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
-    const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
+    let d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
+    const cmd = typeof input.tool_input?.command === "string" ? input.tool_input.command.trim() : "";
+    if (outside.length && (tool === "Bash" || tool === "PowerShell") && listed.includes(cmd)) d = { permissionDecision: "deny", permissionDecisionReason: outsideReason(cmd, from, outside) };
+    // A turn with the data guard wrote a project file: the project keeps the mark until the person looked.
+    if (d?.permissionDecision !== "deny" && (WRITES.has(tool) || tool === "apply_patch") && !["allowed", "me", "yes"].includes(taint.access))
+      noteOutsideWrite(cwd, tool === "apply_patch" ? patchPaths(input.tool_input) : [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], typeof taint.hook === "string" ? `webhook ${taint.hook}` : from);
     if (!told) await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "ToolSeen", ...(typeof input.turn_id === "string" && input.turn_id && typeof input.agent_id !== "string" ? { turn_id: input.turn_id.slice(0, 200) } : {}) }, 300)));
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
       taint = { ...taint, exposed: true };
@@ -1366,6 +1440,7 @@ async function taskSubagentCall(input) {
       await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "UntrustedRead", from: "a received file", agent_id: input.agent_id, ...(file ? { path: file } : {}) }, 1500)));
     }
     const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [] });
+    if (!d && WRITES.has(tool)) noteOutsideWrite(cwd, [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], typeof r.from === "string" && r.from ? r.from : "a peer");
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;
   }
@@ -1377,6 +1452,7 @@ async function taskSubagentCall(input) {
   const d = decide(tool, input.tool_input, from, cwd, turn);
   if (d?.permissionDecision !== "deny" && (exposes(tool) || WRITES.has(tool)))
     await request(helper, { event: "TaskUsed", agent_id: input.agent_id, exposed: exposes(tool), wrote: WRITES.has(tool) }, 500);
+  if (d?.permissionDecision !== "deny" && WRITES.has(tool)) noteOutsideWrite(cwd, [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], from);
   if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
   return true;
 }

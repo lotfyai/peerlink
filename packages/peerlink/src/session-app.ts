@@ -16,7 +16,7 @@ function sourceOfMeta(meta: Record<string, string>): Source {
   if (meta.kind === "peer" && meta.from_code) return { kind: "peer", code: meta.from_code };
   return { kind: "unknown" };
 }
-import { decide } from "../../../plugin/hooks/guard.mjs";
+import { clearOutsideWrites, decide, outsideWrites } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
@@ -2812,18 +2812,20 @@ export class SessionApp extends PeerApp {
         const turn = this.updateTurn(s, midTurn, named, false, over);
         if (this.turn !== before) this.turnNo++;
         if (this.turn.tainted && typeof s.turn_id === "string") this.turnIds().add(s.turn_id.slice(0, 200));
+        // Files of this project that turns from outside wrote: the person's own typed turn shows them, once per change.
+        const outsideLine = s.user_typed && !this.turn.tainted ? this.outsideNotice() : null;
         // The person's own prompt that stays in a guarded turn: they read it, never a silent refusal later.
         const stays = s.user_typed && s.tainted !== true && guardedBefore && this.turn.tainted && this.turn.access !== "wait" ? this.guardStays() : null;
         // Once per stop: tell the user, at their next prompt, that messages cannot wake this session.
         const problem = this.monitorNoticeShown ? null : this.monitorProblem();
         if (problem) {
           this.monitorNoticeShown = true;
-          return { ...(turn as object), notice: [`peerlink: ${problem}`, unanswered, stays].filter(Boolean).join("\n") };
+          return { ...(turn as object), notice: [`peerlink: ${problem}`, unanswered, stays, outsideLine].filter(Boolean).join("\n") };
         }
         const rules = this.rulesOnce();
         const state = turn;
         const answer = (context: string | null, screen: string | null = null): unknown => {
-          const notice = [unanswered, screen, stays].filter(Boolean).join("\n\n");
+          const notice = [unanswered, screen, stays, outsideLine].filter(Boolean).join("\n\n");
           return notice || context ? { ...(state as object), ...(notice ? { notice } : {}), ...(context ? { context } : {}) } : state;
         };
         // A turn that a sender's message started: the model hears, through the hook, what its user decided for this sender.
@@ -3065,6 +3067,42 @@ export class SessionApp extends PeerApp {
   /** The number of the turn that runs (one more at each prompt that starts a new turn): for other modules, and in the guard file. */
   turnNumber(): number {
     return this.turnNo;
+  }
+  /** The files that turns from outside wrote in this project, as the person last saw them (outsideNotice). */
+  private outsideShown = "";
+  /**
+   * The notice of the files that turns from outside wrote in this project (guard.mjs outsideWrites): once per change, at the
+   * person's own typed turn. A new conversation, a restart or the keeper do not end the list: only `webhook resume`.
+   */
+  private outsideNotice(): string | null {
+    const root = projectDir();
+    const list = outsideWrites(root);
+    const sig = list.map((x) => `${x.path}@${x.at}`).join("|");
+    if (!list.length || sig === this.outsideShown) return null;
+    this.outsideShown = sig;
+    let real = root;
+    try {
+      real = realpathSync(root);
+    } catch {
+      /* the name as it is */
+    }
+    const name = (x: { path: string; shown?: string }) => {
+      const p = x.shown ?? x.path;
+      return p.startsWith(root + path.sep) ? path.relative(root, p) : p.startsWith(real + path.sep) ? path.relative(real, p) : path.basename(p);
+    };
+    const rows = list.slice(-5).map((x) => `${name(x)} (${x.from}, ${new Date(x.at).toTimeString().slice(0, 5)})`);
+    return `peerlink: messages from outside changed these files while you were away: ${rows.join(", ")}${list.length > 5 ? `, +${list.length - 5}` : ""}. The commands of your webhooks wait. When you have looked, type: peerlink webhook resume`;
+  }
+  /** The files that turns from outside wrote here, for status (none: null). */
+  outsideStatus(): string | null {
+    const n = outsideWrites(projectDir()).length;
+    return n ? `${n} file${n === 1 ? "" : "s"} changed by messages from outside; your webhooks' commands wait (peerlink webhook resume, after you looked)` : null;
+  }
+  /** "webhook resume", the person's own typed line: they looked at the files; the webhooks' commands run again here. */
+  resumeOutside(): string {
+    const n = clearOutsideWrites(projectDir());
+    this.outsideShown = "";
+    return n ? answer(done("Your webhooks' commands run again in this project"), { notes: [`You looked at the ${n} file${n === 1 ? "" : "s"} that messages from outside changed.`] }) : "No file here was changed by a message from outside";
   }
   /** The person's prompt runs in a turn whose end no proof showed: one line says so, and how to give it as their own. */
   private guardStays(): string {
