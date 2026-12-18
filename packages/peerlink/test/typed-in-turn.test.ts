@@ -188,6 +188,10 @@ describe("the person's own turn", () => {
     await ownTurn();
     const r = (await hooks["command.run"]!($, { command: "peer", args: "reply nogli: from the screen", origin: { kind: "composer" } }, same)) as { text: string };
     expect(r.text).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    // A private line in the same turn: answered by peerlink (form audit, probe-midturn), never "did not answer".
+    const mail = (await hooks["command.run"]!($, { command: "peer", args: "email omar4@example.com", origin: { kind: "composer" } }, same)) as { text: string };
+    expect(mail.text).not.toMatch(/did not answer|doctor|Nothing done/);
+    expect(mail.text).toMatch(/mail/);
     await none("from the screen");
     await stop();
     await got("from the screen");
@@ -371,4 +375,64 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     await new Promise((r) => setTimeout(r, 600));
     for (const p of [s["session-codex"]!, s.nogli!]) expect(p.events.some((e) => e.content === "not this one")).toBe(false);
   }, 120_000);
+});
+
+describe("a private line typed while the agent works never reaches the model (form audit, probe-midturn)", () => {
+  /** The prompt stopped, and the private words are in no text for the model. */
+  const stopped = (out: Record<string, any> | null, secret: string) => {
+    expect(out?.decision === "block" || out?.continue === false, JSON.stringify(out)).toBe(true);
+    expect(JSON.stringify(out?.hookSpecificOutput?.additionalContext ?? "")).not.toContain(secret);
+    expect(String(out?.reason ?? out?.stopReason)).not.toMatch(/did not answer|doctor/);
+  };
+  const codeOpen = () => fs.writeFile(path.join(ali.home, "run", "code-open"), String(Date.now() + 600_000));
+
+  it("in the person's own turn: an address, a code after the root, and the 8 digits alone while a code waits", async () => {
+    await ownTurn();
+    stopped(await hook("UserPromptSubmit", { prompt: "/peer email omar5@example.com" }), "omar5@example.com");
+    stopped(await hook("UserPromptSubmit", { prompt: "peerlink email omar7@example.com" }), "omar7@example.com");
+    await codeOpen();
+    stopped(await hook("UserPromptSubmit", { prompt: "/peer 2326 6969" }), "2326 6969");
+    // (A wrong code ends the wait: a new mail again.)
+    await codeOpen();
+    stopped(await hook("UserPromptSubmit", { prompt: "2326 6969" }), "2326 6969");
+    await stop();
+  }, 60_000);
+
+  it("in a turn that a text from outside started: the same", async () => {
+    await ali.userSays("x");
+    await ali.signal({ event: "Stop" });
+    await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Sara", sources: [{ kind: "unknown" }], hook: null, msg_ids: [], exact: true });
+    expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true });
+    stopped(await hook("UserPromptSubmit", { prompt: "/peer email omar8@example.com" }), "omar8@example.com");
+    await codeOpen();
+    stopped(await hook("UserPromptSubmit", { prompt: "/peer 2326 6970" }), "2326 6970");
+    await codeOpen();
+    stopped(await hook("UserPromptSubmit", { prompt: "2326 6970" }), "2326 6970");
+    await stop();
+  }, 60_000);
+
+  it("the hook's own net: with no helper that takes the line, the prompt still stops", async () => {
+    const empty = await fs.mkdtemp(path.join(os.tmpdir(), "pl-no-helper-"));
+    try {
+      await fs.mkdir(path.join(empty, "run"), { recursive: true });
+      await fs.writeFile(path.join(empty, "run", "code-open"), String(Date.now() + 600_000));
+      const bare = async (prompt: string) =>
+        new Promise<Record<string, any> | null>((res) => {
+          const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: empty, CLAUDE_PID: "1", PEERLINK_TEST_CLAUDE_ARGS: "" }, stdio: ["pipe", "pipe", "ignore"] });
+          let o = "";
+          child.stdout.on("data", (d) => (o += d));
+          child.stdin.end(JSON.stringify({ session_id: "conv-none", hook_event_name: "UserPromptSubmit", prompt }));
+          child.on("exit", () => res(o.trim() ? JSON.parse(o) : null));
+        });
+      for (const [prompt, secret] of [["/peer email omar9@example.com", "omar9@example.com"], ["peerlink email omar9@example.com", "omar9@example.com"], ["2326 6971", "2326 6971"]]) {
+        const out = await bare(prompt!);
+        expect(out?.decision, prompt).toBe("block");
+        expect(String(out?.reason), prompt).toBe("✗ Nothing done\n\n  peerlink could not take this line now. Nothing was sent to your agent.\n  Type it again in a moment.");
+        expect(JSON.stringify(out), prompt).not.toContain("additionalContext");
+        expect(secret).toBeTruthy();
+      }
+    } finally {
+      await fs.rm(empty, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

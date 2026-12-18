@@ -2478,7 +2478,11 @@ export class SessionApp extends PeerApp {
     // hook blocked): M1. A line that waited for the end of a turn (queued) is the person's own, and runs as such below.
     const guarded = this.turn.tainted && this.turn.access !== "wait";
     const midTurn = !opts.queued && (this.turnRuns() || (guarded && opts.proof !== true));
-    if (midTurn && !closing) {
+    // A private line (a mail address, an org line with an address, the 8 digits of a code) never reaches the model, in any
+    // state of the turn: it runs now. It changes no session and sends nothing to a person. (In a turn whose programs can
+    // type, the fence above held it back already: there a line cannot be told from a program's.)
+    const privateLine = opts.prefixed === true && (/^email$/i.test(a) || PRIVATE_LINE.test(a));
+    if (midTurn && !closing && !privateLine) {
       if (opts.prefixed && /^inbox$/i.test(a)) return { handled: true, say: (await this.askScreen(true)) ?? "No message waits for your yes" };
       // (With its id the line names the message. A bare yes or no beside an open question of peerlink is for neither.)
       const word = opts.prefixed && this.asks.size > 0 ? /^(yes|no)(?:\s+(#[0-9A-Za-z]{6,26}))?$/i.exec(a) : null;
@@ -2653,7 +2657,9 @@ export class SessionApp extends PeerApp {
       // at the same moment is judged by the turn as before.
       // A line that waited for the end of a turn: the person's own, in a clean view of its own (app.ts inOwnLine), and the
       // turn's state stays as it is: the turn may go on (a Stop that another hook blocked).
-      r = closing ? await inClosingLine(() => runCommand(this, args!, true)) : opts.queued ? await inOwnLine(() => runCommand(this, args!, true)) : await runCommand(this, args, true);
+      // (A private line in a turn that a text from outside started: the person's own, in a clean view of its own, as a
+      // line that waited for the end of a turn. The turn keeps its state.)
+      r = closing ? await inClosingLine(() => runCommand(this, args!, true)) : opts.queued || (privateLine && midTurn && guarded) ? await inOwnLine(() => runCommand(this, args!, true)) : await runCommand(this, args, true);
     } catch (e) {
       if (!(e instanceof UserError)) this.log(`fast path: ${(e as Error).stack ?? String(e)}`);
       return { handled: true, say: (e as Error).message };
@@ -3040,7 +3046,7 @@ export class SessionApp extends PeerApp {
         // The person's own terminal (cli.ts, a real terminal and no agent around it): only the message that waits for a yes.
         if (s.terminal === true) return this.askFromTerminal(hookArgs(s));
         // A prompt that an agent scheduled looks typed: it goes to the model like any prompt, and peerlink does nothing for it.
-        if (this.isScheduled(s)) return { handled: false };
+        if (this.isScheduled(s)) return { handled: false, scheduled: true };
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
         if (typeof s.screen === "string") this.noteScreen(s.screen);
