@@ -173,7 +173,7 @@ describe("peerlink hook send, from a script", () => {
   it("a closed session: the command says that nothing was sent, and exits with 1; with --wait it tries again, with the same event id", async () => {
     const one = await run(["send", "--data", "{}"], ENV(), closed);
     expect([one.code, one.out, one.seen.length]).toEqual([1, [], 1]);
-    expect(one.err).toEqual(["Not sent: the session of this webhook is closed. Nothing was saved. Send it again when the session is open."]);
+    expect(one.err).toEqual(["Not sent: the session of this webhook is closed. Nothing was saved."]);
     // The session opens after half a minute.
     const waited = await run(["send", "--data", "{}", "--wait", "300"], ENV(), (_req, n) => (n < 3 ? closed() : ok()));
     expect([waited.code, waited.out, waited.seen.length, waited.slept]).toEqual([0, ["Sent: the session has the event."], 3, [15_000, 15_000]]);
@@ -189,10 +189,10 @@ describe("peerlink hook send, from a script", () => {
     const h = helper("deploy");
     const wrong = await through(h, ["send", "--data", "{}", "--wait", "300"], { ...ENV(), PEERLINK_HOOK_SECRET: "another-secret-0123456789" });
     expect([wrong.code, wrong.seen.length, h.answers]).toEqual([1, 1, ["false"]]);
-    expect(wrong.err).toEqual(["Not sent: the session did not accept the proof of the sender (bad signature). Check the secret, the key and the address: they must be the ones that peerlink showed for this webhook."]);
+    expect(wrong.err).toEqual(["Not sent: the session refused the proof (bad signature).\n  Use the secret, key and URL that peerlink showed for this webhook."]);
     expect(h.given).toEqual([]);
     const gone = await run(["send", "--data", "{}", "--wait", "300"], ENV(), () => ({ status: 404, body: { ok: false, error: "not_found" } }));
-    expect([gone.code, gone.seen.length, gone.err]).toEqual([1, 1, ["Not sent: no webhook has this address (it was stopped, or the address is not complete)."]]);
+    expect([gone.code, gone.seen.length, gone.err]).toEqual([1, 1, ["Not sent: no webhook has this address (stopped, or not complete)."]]);
     const down = await run(["send", "--data", "{}"], ENV(), () => new Error("fetch failed"));
     expect([down.code, down.err]).toEqual([1, ["Not sent: the peerlink server cannot be reached (relay.test)."]]);
     const dup = await run(["send", "--data", "{}"], ENV(), () => ({ status: 200, body: { ok: true, duplicate: true } }));
@@ -210,7 +210,7 @@ describe("peerlink hook send, from a script", () => {
       [["send"], { ...ENV(), PEERLINK_HOOK_URL: "https://relay.test/h/short" }, /the address of the webhook is not complete/],
       [["send"], { ...ENV(), PEERLINK_HOOK_URL: URL.replace("https:", "http:") }, /the address of the webhook is not complete/],
       [["send"], { ...ENV(), PEERLINK_HOOK_KEY: "abc" }, /the public key of the webhook's owner is missing or not complete \(PEERLINK_HOOK_KEY\)/],
-      [["send"], { ...ENV(), PEERLINK_HOOK_SECRET: "" }, /no proof of who sends\. In a script: put the signing secret of the webhook into PEERLINK_HOOK_SECRET/],
+      [["send"], { ...ENV(), PEERLINK_HOOK_SECRET: "" }, /no proof of who sends\.\n {2}Set PEERLINK_HOOK_SECRET, or in GitHub Actions: permissions: id-token: write/],
       [["send", "--file", path.join(home, "not-there.md")], ENV(), /cannot be read/],
       [["send", "--secret", "x"], ENV(), /does not know "--secret"/],
       [["send", "--wait", "5000"], ENV(), /--wait takes a number of seconds, at most 900/],
@@ -256,6 +256,6 @@ describe("peerlink hook send, in a step of GitHub Actions", () => {
       fetch: (async () => new Response("{}", { status: 403 })) as typeof fetch,
     });
     expect([code, out]).toEqual([1, []]);
-    expect(err).toEqual(["Not sent: GitHub gave no identity token for this run. The job needs `permissions: id-token: write`, and a pull request from a fork gets none."]);
+    expect(err).toEqual(["Not sent: GitHub gave no identity token for this run.\n  Needs `permissions: id-token: write`. A pull request from a fork gets none."]);
   });
 });

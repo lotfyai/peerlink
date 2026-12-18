@@ -158,7 +158,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     expect(long).not.toMatch(/\bpeer (?:doctor|uninstall|setup|status)\b/);
     expect(help.split("\n").length).toBe(long.split("\n").length);
     // An unknown word, and a word that needs a session: the next step has the form of the place it is typed in.
-    expect((await start(path.join(bin, "peer"), ["nothing"], env)).err).toBe('peerlink: there is no command "nothing". To see every command: peer help\n');
+    expect((await start(path.join(bin, "peer"), ["nothing"], env)).err).toBe('peerlink: there is no command "nothing"\n\n  To see every command: peer help\n');
     const share = await start(path.join(bin, "peer"), ["share", "with", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
     // (The head that names the session ends with the colon, so the line under it keeps the long word: root.mjs.)
     expect(`${share.out}${share.err}`).toMatch(/in the session that you mean:\n {4}peerlink share sara/);
@@ -554,7 +554,7 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
     // A script with no person and no session: nothing is done under the short name either.
     const script = await start(path.join(env.PEERLINK_BIN_DIR, "peer"), words, env);
     expect(script.code).toBe(2);
-    expect(script.err).toContain("Nothing was done: this command belongs to one session, and no session runs it here.");
+    expect(script.err).toContain("Not done: this command belongs to one session");
     expect(script.err).toMatch(/type: peerlink share with eve ask first\n$/);
   }, 180_000);
 });

@@ -53,7 +53,7 @@ const end = (text: string, privately = false): void =>
   say({ injectSteps: [shown(clearLines(text)), ...(privately ? [] : [forModel(DONE)])], terminationBehavior: "terminate" });
 
 /** org.ts CODE_NOT_HERE, for a line of only digits: a typed line stays in an Antigravity conversation. */
-const CODE_ELSEWHERE = "peerlink did not take this line: here the agent reads every typed line.\nType the code in the terminal where you asked for it (or alone in a Claude Code or Codex session).";
+const CODE_ELSEWHERE = "✗ Not taken: the agent here reads every typed line\n\n  To use the code: type it in the terminal where you asked for it";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rec = (v: unknown): Rec => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {});
@@ -145,7 +145,7 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   if (form.say && helper) return end(form.say);
   if (!helper && (form.say || (run && /^peerlink/i.test(line)))) {
     helper = await wakeHelper(agy.pid, { cwd: str(input.cwd), conversation, data_dir: dataDir });
-    if (!helper) return end("peerlink did not start in this window, so nothing was done.\nClose this window with /exit, and open it again: agy -c\nIf it happens again, run in a terminal: peerlink doctor");
+    if (!helper) return end("✗ Nothing done: peerlink did not start in this window\n\n  To fix it: close it with /exit, then type: agy -c");
     if (form.say) return end(form.say);
   }
   // A conversation that somebody can reach is open again: its session is there from this prompt on.
@@ -163,9 +163,9 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
     }
     const a = rec(r);
     if (a.handled === true && typeof a.say === "string") return end(a.say, PRIVATE_LINE.test(run.args));
-    if (a.handled !== false && /^(?:message|reply|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check: peerlink status");
+    if (a.handled !== false && /^(?:message|reply|send|file)\b/i.test(run.args)) return end("○ peerlink did not answer: not sure that it was sent\n\n  To check: peerlink status");
     // A private line (a mail address, an org line with an address, a code) never goes to the model (signal.mjs the same).
-    if (PRIVATE_LINE.test(run.args)) return end("peerlink could not take this line now. Nothing was sent to your agent.\nType it again in a moment.", true);
+    if (PRIVATE_LINE.test(run.args)) return end("✗ Nothing done: peerlink could not take this line now\n\n  Nothing went to your agent. Type it again in a moment.", true);
   }
   // (The guard file that is there: a helper that started again in a guarded turn adopts it.)
   const file = readTaint() as { tainted?: unknown; from?: unknown } | null;
@@ -319,7 +319,7 @@ async function main(): Promise<void> {
   if (!agy) {
     // The Antigravity app and the editors load the same plugin. peerlink works in the terminal program only.
     if (event === "PreInvocation" && input.invocationNum === 0 && typedTurn(lastSteps(input.transcriptPath)) && /^peerlink(?:\s|$)/i.test(typedCommand(plainSlash(str(input.lastUserInput)), "antigravity").text))
-      end("peerlink works in Antigravity CLI (agy in a terminal), not in this window yet. Nothing was done.");
+      end("✗ Nothing done: peerlink works in agy in a terminal, not here");
     return;
   }
   // lib.mjs finds the helper and the guard's file of this window by this id. (Never a Claude Code around this terminal.)

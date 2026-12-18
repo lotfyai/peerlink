@@ -117,7 +117,7 @@ describe("each row gives the line that its words say", () => {
       ["a webhook", "webhook start"],
     ]);
     // Its about text says what happens.
-    expect(complete("peerlink share a", names([]))!.rows.map((r: Row) => r.about)).toEqual(["Claude, ChatGPT: connect it first, then share with it", "GitHub, Stripe, a script wakes this session"]);
+    expect(complete("peerlink share a", names([]))!.rows.map((r: Row) => r.about)).toEqual(["Claude, ChatGPT: connect it, then share", "GitHub, Stripe, a script wakes this session"]);
   });
 
   it('"message": each shared session and my own; a contact with no session asks for access, and its row says so', () => {

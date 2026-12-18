@@ -6,6 +6,7 @@
 // It prints nothing else (no errors, no status), because every line starts a turn.
 import net from "node:net";
 import { findHelper } from "./lib.mjs";
+import { screenLine } from "./screen-rule.mjs";
 
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID ?? null;
 let wait = 500;
@@ -42,7 +43,7 @@ function attach() {
       if (msg?.type !== "inject" || typeof msg.text !== "string") continue;
       // One line, no control characters: the helper builds it from fixed templates and clean names.
       const text = msg.text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 600);
-      if (text) process.stdout.write(`${text}\n`);
+      if (text) process.stdout.write(`${screenLine(text, "monitor")}\n`);
       c.write(`${JSON.stringify({ event: "InjectResult", id: msg.id, ok: Boolean(text) })}\n`);
     }
   });

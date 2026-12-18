@@ -320,20 +320,20 @@ describe("wake: the whole way with real helpers", () => {
     expect(runIn(conv)).toMatchObject({ for: "Alice" });
     // The window opens: Claude Code runs the start hook, and starts peerlink's helper.
     const start = await hook("SessionStart", { session_id: conv, source: "resume" });
-    expect(JSON.parse(start).systemMessage).toMatch(/^peerlink works in this conversation for Alice right now, since \d\d:\d\d\. It ends by itself; to end it now: peerlink stop work$/);
+    expect(JSON.parse(start).systemMessage).toMatch(/^peerlink works here for Alice since \d\d:\d\d\n  To end it now: peerlink stop work$/);
     const win = await startPeer(homeB, "", env({ CLAUDE_CODE_SESSION_ID: conv }), { waitOnline: false });
     await sleep(1500);
     // No second helper for the session while the run works.
     expect(await fs.access(path.join(homeB, "run", `h-${win.pid}.json`)).then(() => true, () => false)).toBe(false);
     const held = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "go on with my work" }));
     expect(held.decision).toBe("block");
-    expect(held.reason).toMatch(/^peerlink works in this conversation for Alice right now, since \d\d:\d\d, so your prompt did not start\./);
+    expect(held.reason).toMatch(/^✗ Not started: peerlink works here for Alice\n/);
     expect(held.reason).toContain("To end the work now: peerlink stop work");
     // Codex: the run goes through Codex's own background program, which serves the window too: its prompt is held the same way.
     const heldCodex = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "go on with my work" }, true));
     // (Codex: a stopped prompt, "Hook stopped": Codex keeps a stopped prompt out of the turn as it does a blocked one. FORM-009.)
     expect(heldCodex.continue).toBe(false);
-    expect(heldCodex.stopReason).toMatch(/^peerlink works in this conversation for Alice right now/);
+    expect(heldCodex.stopReason).toMatch(/^✗ Not started: peerlink works here for Alice/);
     // (The run's own prompt is never held: it is peerlink's fixed line.)
     expect(await hook("UserPromptSubmit", { session_id: conv, prompt: HOOK_PROMPT }, true)).not.toContain('"block"');
     release();
@@ -345,7 +345,7 @@ describe("wake: the whole way with real helpers", () => {
     // The window read the conversation before the run's end: the hook asks the person to read it again first.
     const old = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "go on with my work" }));
     expect(old.decision).toBe("block");
-    expect(old.reason).toMatch(/^peerlink finished its work for Alice in this conversation\. This window opened before that/);
+    expect(old.reason).toMatch(/^✗ Not started: peerlink worked here for Alice\n\n  This window does not show it yet\./);
     await hook("SessionStart", { session_id: conv, source: "resume" });
     expect(await hook("UserPromptSubmit", { session_id: conv, prompt: "go on with my work" })).not.toContain('"block"');
     await win.signal({ event: "Stop", session_id: conv });
@@ -361,7 +361,7 @@ describe("wake: the whole way with real helpers", () => {
     await until(() => runs.length === 5);
     await until(() => runsNow().length === 1);
     const said = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "peerlink stop work" }));
-    expect(said.stopReason ?? said.reason).toMatch(/^Stopped the work for Alice/);
+    expect(said.stopReason ?? said.reason).toMatch(/^✓ Stopped the work for Alice/);
     await until(async () => (await states(id)).some((x) => /Bob stopped the work/.test(x)));
     expect((await until(async () => (await runLines())[4]))?.end).toBe("stopped");
     expect(runsNow()).toEqual([]);
@@ -377,7 +377,7 @@ describe("wake: the whole way with real helpers", () => {
     const id = String(r.data.msg_id);
     await until(() => runsNow().length === 1);
     const said = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "$peerlink stop work" }, true));
-    expect(said.stopReason ?? said.reason).toMatch(/^Stopped the work for Alice/);
+    expect(said.stopReason ?? said.reason).toMatch(/^✓ Stopped the work for Alice/);
     expect(said.stopReason ?? said.reason).not.toContain("/resume");
     await until(async () => (await states(id)).some((x) => /Bob stopped the work/.test(x)));
     expect(runsNow()).toEqual([]);

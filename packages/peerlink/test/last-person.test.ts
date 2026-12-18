@@ -72,10 +72,10 @@ describe("a typed message with no name", () => {
   it("typed while the agent works: it waits, and goes out by itself when the turn ends", async () => {
     await ali.userSays("work on the page");
     const say = await typed(ali, "message now add a footer");
-    expect(say).toBe("✓ Kept: it goes to sara/payments when this turn ends\n\n  Nothing more to do.");
-    expect(await typed(ali, "message now add a footer")).toBe("✓ Already kept: it goes to sara/payments when this turn ends\n\n  Nothing more to do.");
+    expect(say).toBe("✓ Kept: it goes to sara/payments when this turn ends");
+    expect(await typed(ali, "message now add a footer")).toBe("✓ Already kept: it goes to sara/payments when this turn ends");
     // With a name too.
-    expect(await typed(ali, "message sara/payments: and a title")).toBe("✓ Kept: it goes to sara/payments when this turn ends\n\n  Nothing more to do.");
+    expect(await typed(ali, "message sara/payments: and a title")).toBe("✓ Kept: it goes to sara/payments when this turn ends");
     await new Promise((r) => setTimeout(r, 400));
     expect(sara.events.some((e) => /footer|title/.test(e.content))).toBe(false);
     await ali.signal({ event: "Stop" });
@@ -94,7 +94,7 @@ describe("a typed message with no name", () => {
     // Also after a permission prompt: the turn still runs.
     await ali.signal({ event: "Notification", notification_type: "permission_prompt" });
     // A turn that can start programs: a typed line can be keys of a program, so it is not kept for the end (fence.ts).
-    expect(await typed(ali, "message one more thing: use port 8080")).toBe("✗ Not done\n\n  Your agent works on a message from Sara, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: peerlink message one more thing: use port 8080");
+    expect(await typed(ali, "message one more thing: use port 8080")).toBe("✗ Not done\n\n  Your agent works on a message from Sara. Its programs can type too.\n  To do it when that turn ends: peerlink message one more thing: use port 8080");
     await new Promise((r) => setTimeout(r, 400));
     expect(sara.events.some((e) => e.content.includes("use port 8080"))).toBe(false);
     expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: before.access, from: before.from });

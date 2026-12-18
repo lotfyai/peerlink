@@ -237,7 +237,7 @@ exit 1
     expect(launcher).not.toMatch(/opencode\)|--standalone|OPENCODE_CONFIG_CONTENT/);
     expect(existsSync(path.join(app, "agent-config.mjs"))).toBe(false);
     const alias = await cli(["opencode"], env);
-    expect([alias.code, alias.out]).toEqual([0, "Start opencode as usual: peerlink is in every OpenCode session after setup. In the session, type: /peer status\n"]);
+    expect([alias.code, alias.out]).toEqual([0, "Start opencode as usual: peerlink is in every session\n\n  In the session, type: /peer status\n"]);
     expect((await cli(["opencode", "run", "hi"], env)).code).toBe(2);
     const rec = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "install.json"), "utf8"));
     expect(rec.agents).toEqual(["opencode"]);
@@ -295,8 +295,8 @@ describe("Gemini CLI (an older version of peerlink worked in it)", () => {
     expect(JSON.parse(await fs.readFile(path.join(ext, "extension-enablement.json"), "utf8"))).toEqual({ mine: { overrides: ["!/x/*"] } });
     const rec = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "install.json"), "utf8"));
     expect(rec).toMatchObject({ agents: ["claude-code"], gemini_extension: null });
-    expect((await cli(["gemini"], env)).out).toContain("Antigravity CLI took its place");
-    expect((await cli(["setup", "--agent", "gemini"], env)).out).toContain("Antigravity CLI (agy) took its place");
+    expect((await cli(["gemini"], env)).out).toContain("peerlink works in Antigravity CLI now, not in Gemini CLI");
+    expect((await cli(["setup", "--agent", "gemini"], env)).out).toContain("peerlink does not work in Gemini CLI any more. Use Antigravity CLI");
     // It came back (an old version ran again): uninstall takes it too. Somebody else's extension of that name stays.
     await old("peerlink");
     expect((await cli(["uninstall", "--yes", "--local"], env)).code).toBe(0);
@@ -335,7 +335,7 @@ describe("setup for Codex", () => {
       c.on("close", (code) => resolve({ code, out }));
     });
     expect(said.code).toBe(0);
-    expect(said.out).toContain("Start codex as usual. In a session, type: $peerlink invite or $peerlink accept <link>;");
+    expect(said.out).toContain("Start codex as usual\n\n  In a session, type: $peerlink invite   or   $peerlink accept <link>");
     expect((await cli(["doctor"], env)).out).toMatch(/Codex trusts peerlink's hooks: Start Codex\. When it says "Hooks need review"/);
     // A file of the user's own at that path is never removed.
     await fs.writeFile(prof, "# mine\n");

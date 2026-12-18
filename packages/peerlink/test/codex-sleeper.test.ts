@@ -237,7 +237,7 @@ it("the real prompt filter: a typed command wakes the helper and gets its answer
     return r.stdout ? (JSON.parse(r.stdout) as Record<string, any>) : null;
   };
   // Not trusted: the command works, the helper sleeps, and the answer says the step.
-  expect(type("peerlink status")?.stopReason).toMatch(/To get messages in this window:\n {2}1\. Type: \/quit\n {2}2\. Run: codex resume 01a2837a/);
+  expect(type("peerlink status")?.stopReason).toMatch(/To get messages in this window:\n {2}1 {2}Type: \/quit\n {2}2 {2}Run: codex resume 01a2837a/);
   expect(await names(/^[ht]-/)).toEqual([]);
   await trust();
   // A normal prompt goes to the model, and nothing starts.

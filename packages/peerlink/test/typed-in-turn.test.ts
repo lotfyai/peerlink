@@ -137,11 +137,11 @@ describe("the person's own turn", () => {
     const r = await hook("UserPromptSubmit", { prompt: "/peer reply nogli: here is the page" });
     // (While a turn runs: the form that rejects only this prompt, never "continue": false, which would end the turn.)
     expect(r?.decision).toBe("block");
-    expect(r?.reason).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    expect(r?.reason).toBe("✓ Kept: it goes to nogli when this turn ends");
     expect(r?.reason).not.toMatch(/Nothing done|working now|Type it again/);
-    expect(await typed("peerlink message nogli: and the second line")).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    expect(await typed("peerlink message nogli: and the second line")).toBe("✓ Kept: it goes to nogli when this turn ends");
     // The same line again (Enter on the prompt that came back): kept one time.
-    expect(await typed("/peer reply nogli: here is the page")).toBe("✓ Already kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    expect(await typed("/peer reply nogli: here is the page")).toBe("✓ Already kept: it goes to nogli when this turn ends");
     await none("here is the page");
     await stop();
     await got("here is the page");
@@ -187,7 +187,7 @@ describe("the person's own turn", () => {
     await hooks["session.start"]!($, {}, same);
     await ownTurn();
     const r = (await hooks["command.run"]!($, { command: "peer", args: "reply nogli: from the screen", origin: { kind: "composer" } }, same)) as { text: string };
-    expect(r.text).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    expect(r.text).toBe("✓ Kept: it goes to nogli when this turn ends");
     // A private line in the same turn: answered by peerlink (form audit, probe-midturn), never "did not answer".
     const mail = (await hooks["command.run"]!($, { command: "peer", args: "email omar4@example.com", origin: { kind: "composer" } }, same)) as { text: string };
     expect(mail.text).not.toMatch(/did not answer|doctor|Nothing done/);
@@ -201,7 +201,7 @@ describe("the person's own turn", () => {
     await ownTurn();
     const prompt = "/peer reply nogli: the screen [Image #1]";
     await record(prompt, png(30, 20, 9));
-    expect(await typed(prompt)).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  Nothing more to do.");
+    expect(await typed(prompt)).toBe("✓ Kept: it goes to nogli when this turn ends");
     await none("picture-1.png");
     await stop();
     await got("picture-1.png");
@@ -215,7 +215,7 @@ describe("the person's own turn", () => {
     expect(await typed("/peer status")).toMatch(/You can write to: +nogli\/desk/);
     // "message" with no name shows the list; its row is a send, so it waits for the end like a typed one.
     await typed("/peer message");
-    expect(await typed("/peer 1: from the list")).toBe("✓ Kept: it goes to nogli/desk when this turn ends\n\n  Nothing more to do.");
+    expect(await typed("/peer 1: from the list")).toBe("✓ Kept: it goes to nogli/desk when this turn ends");
     await none("from the list");
     await stop();
     await got("from the list");
@@ -244,7 +244,7 @@ describe("the person's own turn", () => {
     await stop();
     const next = await until(() => hook("UserPromptSubmit", { prompt: "what now" }).then((r) => String(r?.systemMessage ?? "")), (s) => s.includes("nobody reads this"));
     expect(next).toMatch(/✗ Not sent/);
-    expect(next).toContain("You typed this while your agent worked, and it did not go out:");
+    expect(next).toMatch(/│ .*nobody reads this/);
     await ali.signal({ event: "Stop" });
     await none("nobody reads this", 200);
     await shareBoth(ali, "nogli", nogli, "ali");
@@ -258,9 +258,9 @@ describe("a turn that a text from outside started", () => {
     // A data turn: a received file was read (no programs of the sender's row in it).
     await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Sara", sources: [{ kind: "unknown" }], hook: null, msg_ids: [], exact: true });
     expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: null });
-    expect(await typed("/peer message nogli: after her turn")).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  This turn handles a message from Sara. peerlink\n  sends your text when it sees that the turn has ended.");
+    expect(await typed("/peer message nogli: after her turn")).toBe("✓ Kept: it goes to nogli when this turn ends\n\n  This turn handles a message from Sara.");
     expect(await typed("/peer status")).toMatch(/You can write to: +nogli\/desk/);
-    expect(await typed("/peer invite")).toBe("✗ Not done\n\n  Your agent works on a message from Sara now. This line can send\n  or change access, so it needs your own turn.\n  When this turn has ended, type it again: peerlink invite");
+    expect(await typed("/peer invite")).toBe("✗ Not done\n\n  Your agent works on a message from Sara. This needs your own turn.\n  To do it when this turn ends: peerlink invite");
     // The agent's Stop alone proves nothing (another Stop hook can keep it working): the line waits.
     await hook("Stop", {});
     await none("after her turn", 800);
@@ -274,7 +274,7 @@ describe("a turn that a text from outside started", () => {
     const e = await ali.waitEvent((x) => x.content === "please build it");
     await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: e.meta.from_name, monitor: true, exact: true, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
     expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: "allowed" });
-    const fence = (line: string) => `✗ Not done\n\n  Your agent works on a message from Nogli, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: ${line}`;
+    const fence = (line: string) => `✗ Not done\n\n  Your agent works on a message from Nogli. Its programs can type too.\n  To do it when that turn ends: ${line}`;
     expect(await typed("/peer message nogli: typed in her turn")).toBe(fence("peerlink message nogli: typed in her turn"));
     // A program of that turn writes to the helper's socket as the hook would.
     const reg = JSON.parse(await fs.readFile(path.join(ali.home, "run", `h-${ali.pid}.json`), "utf8")) as { sock: string };
@@ -301,7 +301,7 @@ describe("a notice of another topic", () => {
     // (Notices from before: shown now, so that this test sees only its own.)
     await hook("UserPromptSubmit", { prompt: "start" });
     await ali.signal({ event: "Stop" });
-    await ali.signal({ event: "UserNotice", text: "Your chat apps must connect one time again: peerlink mcp start" });
+    await ali.signal({ event: "UserNotice", text: "Connect your chat apps again: peerlink mcp start" });
     const q = await typed("/peer share nogli");
     expect(q).toMatch(/^How can Nogli use /);
     expect(q.trimEnd().split("\n").at(-1)).toMatch(/^ *Type its number: (?:\/peer|peerlink) 2$/);
@@ -313,7 +313,7 @@ describe("a notice of another topic", () => {
     expect(a).not.toContain("chat apps");
     // The next prompt that is no peerlink line: the notice, as a line of its own.
     const next = await hook("UserPromptSubmit", { prompt: "now fix the footer" });
-    expect(String(next?.systemMessage).split("\n").filter((l) => l.includes("chat apps"))).toEqual(["peerlink: Your chat apps must connect one time again: peerlink mcp start"]);
+    expect(String(next?.systemMessage).split("\n").filter((l) => l.includes("chat apps"))).toEqual(["peerlink: Connect your chat apps again: peerlink mcp start"]);
     await ali.signal({ event: "Stop" });
     const again = await hook("UserPromptSubmit", { prompt: "and the header" });
     expect(String(again?.systemMessage ?? "")).not.toContain("chat apps");
@@ -359,7 +359,7 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     // goes. (After a choice this conversation has a last target, and peerlink sends there by itself: ux-owner item 7.)
     await ownTurn();
     expect(await typed("/peer message nogli: not this one")).toMatch(/^Which of nogli's sessions should get it\?/);
-    expect(await typed("/peer 1")).toBe('✗ Not sent\n\n  You chose "Not now".');
+    expect(await typed("/peer 1")).toBe("✗ Not sent");
     await stop();
     await new Promise((r) => setTimeout(r, 600));
     for (const p of [s["session-codex"]!, s.nogli!]) expect(p.events.some((e) => e.content === "not this one")).toBe(false);
@@ -374,7 +374,7 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     expect(rows.slice(3)).toEqual(["4 | nogli/session"]);
     expect(lines.at(-1)).toMatch(/^ {2}Type its number: (?:\/peer|peerlink) 2$/);
     const pick = rows.findIndex((r) => r.includes("nogli/session-codex")) + 1;
-    expect(await typed(`/peer ${pick}`)).toBe("✓ Kept: it goes to nogli/session-codex when this turn ends\n\n  Nothing more to do.");
+    expect(await typed(`/peer ${pick}`)).toBe("✓ Kept: it goes to nogli/session-codex when this turn ends");
     await stop();
     await s["session-codex"]!.waitEvent((e) => e.content === "which one gets this?", 15_000);
   }, 120_000);
@@ -430,7 +430,7 @@ describe("a private line typed while the agent works never reaches the model (fo
       for (const [prompt, secret] of [["/peer email omar9@example.com", "omar9@example.com"], ["peerlink email omar9@example.com", "omar9@example.com"], ["2326 6971", "2326 6971"]]) {
         const out = await bare(prompt!);
         expect(out?.decision, prompt).toBe("block");
-        expect(String(out?.reason), prompt).toBe("✗ Nothing done\n\n  peerlink could not take this line now. Nothing was sent to your agent.\n  Type it again in a moment.");
+        expect(String(out?.reason), prompt).toBe("✗ Nothing done: peerlink could not take this line now\n\n  Nothing went to your agent. Type it again in a moment.");
         expect(JSON.stringify(out), prompt).not.toContain("additionalContext");
         expect(secret).toBeTruthy();
       }

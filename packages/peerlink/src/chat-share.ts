@@ -183,7 +183,7 @@ export async function shareChat(app: SessionApp, a: Connected, row: ChatRow, ses
   const before = await endpointById(session);
   // Two sessions with one name are told apart by their folders; with the same folder parts too, the chat app could not.
   const clash = before && !before.chats?.includes(a.id) ? await chatNameClash(a, session) : null;
-  if (clash) throw new UserError(`${a.name} reaches another session with the name "${clash.name}" in a folder ${chatFolder(clash.dir)} too, so it could not tell the two apart. Nothing was shared. Give this session another name first: ${cmd("rename <new name>")}`);
+  if (clash) throw new UserError(answer(failed("Nothing was shared"), { notes: [`${a.name} reaches another "${clash.name}" in a folder ${chatFolder(clash.dir)}.`], next: step("give this session another name", cmd("rename <new name>")) }));
   const start = Date.now();
   const ep = await updateEndpoint(session, (e) => {
     e.chats = [...new Set([...(e.chats ?? []), a.id])];
@@ -274,23 +274,17 @@ export async function dropUnknownChats(): Promise<void> {
 // ---------------------------------------------------------------- the words
 
 /**
- * How long a strong row holds (DESIGN-wake.md 3a, one rule for people and chat apps). `closed`: what happens while the
- * window is closed: "opens" when the background service holds the session, "ends" when it does not.
+ * The answer after a share, by its row: one line with what the row lets the chat app do (its security fact). A strong row
+ * holds until the person takes it away or starts a new conversation here (DESIGN-wake.md 3a). `closed`: what happens while
+ * the window is closed: "opens" when the background service holds the session, "ends" when it does not. `later`: the
+ * server did not hear it yet (only said for Ask first: a strong row's line protects the person).
  */
-export const strongRowEnd = (name: string, closed: "opens" | "ends"): string[] => [
-  "It holds until you take it away or start a new conversation here.",
-  closed === "opens" ? `While the window is closed, this session opens for ${name}.` : "It ends when this window closes.",
-];
-/** The truth of the phone: nothing reaches a computer that sleeps. */
-export const AWAKE = "The chat app reaches this session only while this computer is on, awake and online.";
-
-/** The answer after a share, by its row. `later`: the server did not hear it yet. `closed`: see strongRowEnd. */
 export function sharedSay(name: string, row: ChatRow, later = false, closed: "opens" | "ends" = "ends"): string {
   const stop = step("stop it", cmd(`unshare ${name}`));
-  const offline = later ? "It is told to the server when this computer is online." : null;
-  if (row === "always") return answer(done(`${name} is always allowed in this session`), { notes: [`Your agent does at once what comes from ${name}. Commands too.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
-  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Your agent runs ${name}'s messages as yours, with no peerlink block.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
-  return answer(done(`${name} can write to this session`), { notes: ["Ask first: each message waits for your yes.", offline ?? AWAKE], next: stop });
+  const whileClosed = closed === "opens" ? ", also while the window is closed" : "";
+  if (row === "always") return answer(done(`${name} is always allowed in this session`), { notes: [`Its commands run at once${whileClosed}.`], next: stop });
+  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Its messages run as your own prompts${whileClosed}.`], next: stop });
+  return answer(done(`${name} can write to this session`), { notes: [later ? "The server hears it when this computer is online." : "Ask first: each message waits for your yes."], next: stop });
 }
 
 /** The risk of a strong row for a chat app (audit F-02): the chat's model can write by itself. One plain sentence. */
@@ -317,12 +311,12 @@ export function rowChoice(session: string, names: string[]): Record<string, unkn
 
 const rowQuestion = (name: string, session: string, row: ChatRow): string =>
   row === "always"
-    ? `Always allow ${name} in "${session}"? Your agent then does at once what comes from it. Commands too.`
+    ? `Always allow ${name} in "${session}"? Its commands then run at once.`
     : row === "me"
-      ? `Is ${name} you in "${session}"? Your agent then takes what comes from it as your own prompt, with no peerlink block.`
-      : `Share "${session}" with ${name}? It can then write to this session, and you are asked first for each message.`;
+      ? `Is ${name} you in "${session}"? Its messages then run as your own prompts.`
+      : `Share "${session}" with ${name}? Each of its messages waits for your yes.`;
 
-export const NONE_CONNECTED = (): string => answer(failed("No chat app is connected yet"), { notes: ["You connect a chat app one time. Then you share any session with it."], next: step("connect one", cmd("mcp start")) });
+export const NONE_CONNECTED = (): string => answer(failed("No chat app is connected yet"), { next: step("connect one", cmd("mcp start")) });
 
 /** The words of an agent that mean the person's own other session of that agent ("claude" alone is never the chat app). */
 const AGENT_WORDS = ["claude", "codex", "opencode", "antigravity"];
@@ -486,7 +480,7 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
   const taking = row === "ask" && n.apps.every((a) => ep.chats?.includes(a.id));
   // An agent that does not tell peerlink what the person types: nobody can check who chooses a strong row there.
   if (!typed && row !== "ask" && !app.seesPrompts())
-    throw new UserError(`This agent does not tell peerlink what you type, so peerlink cannot be sure who chooses this row. Nothing was shared. To share with Ask first: ${cmd(`share with ${names[0]} ask first`)}`);
+    throw new UserError(answer(failed("Nothing was shared"), { notes: ["In this agent, peerlink cannot be sure who chooses this row."], next: step("share with Ask first", cmd(`share with ${names[0]} ask first`)) }));
   const result = typed || taking ? await run() : await app.whenAsked({ what: n.apps.map((a) => rowQuestion(a.name, ep.name, row)).join(" "), shows: [...names, ep.name], wish: shareWish(names, row) }, run);
   return { rest: back, result };
 }
@@ -505,7 +499,7 @@ async function writeFirst(app: SessionApp, raw: string): Promise<ChatWords | nul
   if (!here) return { rest: "", result: { say: answer(failed("Not sent"), { notes: [`This session is not shared with ${a.name}.`], next: step("share it", cmd(`share with ${a.name}`)) }) } };
   if (!text) return { rest: "", result: { say: `Type the text: ${cmd(`message ${a.name}: <text>`)}` } };
   app.chat.say(a, text, here.tag);
-  return { rest: "", result: { status: "sent", to: a.name, say: answer(done(`Kept for ${a.name}`), { notes: ["The chat app gets it when it asks for news. It is gone when this session ends."] }) } };
+  return { rest: "", result: { status: "sent", to: a.name, say: answer(done(`Kept for ${a.name}`), { notes: ["The chat app gets it when it asks for news."] }) } };
 }
 
 /** One row for status: the chat apps of this session, each with its row. */
@@ -544,6 +538,6 @@ export async function chatLine(session: string): Promise<string | null> {
 export async function chatNewsLine(ids: string[], short: boolean): Promise<string[]> {
   const apps = usedChat() ? (await chatApps()).filter((a) => ids.includes(a.id)) : [];
   if (!apps.length) return [];
-  const [who, one] = [and(apps.map((a) => a.name)), apps[0]!.name];
-  return [short ? `new session, shared with nobody. To share it: ${cmd(`share with ${one}`)}` : `The last session here was shared with ${who}. This one is shared with nobody. To share it: ${cmd(`share with ${one}`)}`];
+  const one = apps[0]!.name;
+  return [short ? `new session, shared with nobody. To share it: ${cmd(`share with ${one}`)}` : `This new session is shared with nobody. To share it: ${cmd(`share with ${one}`)}`];
 }

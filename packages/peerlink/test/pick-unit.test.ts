@@ -25,7 +25,7 @@ describe("a list of the helper", () => {
     const r = await withNumbers(app, { choose: { question: "Which one?", options: rows(23) } }, "Which one?");
     // (Its rows all do something: a first row "Not now" does nothing, and it is the marked one. pick.ts withNotNow)
     // (The row "Not now" takes no place of a row: the list keeps its 20.)
-    expect(r.say).toMatch(/\n {4} 1 {2}Not now\n[\s\S]*\n {4}21 {2}row 20\n {2}3 more are not shown\. For one of them, type its name in the line\.\n\n {2}Type its number: peerlink 2$/);
+    expect(r.say).toMatch(/\n {4} 1 {2}Not now\n[\s\S]*\n {4}21 {2}row 20\n {2}3 more are not shown\. To reach one, type its name\.\n\n {2}Type its number: peerlink 2$/);
     const p = (await picks())["ep-unit"];
     expect(p).toMatchObject({ question: "Which one?", labels: ["Not now", ...rows(20).map((x) => x.label)], then: ["not now", ...rows(20).map((x) => x.then)] });
     expect(p.id).toMatch(/^[\w-]{8}$/);
@@ -39,14 +39,14 @@ describe("a list of the helper", () => {
     expect(await fromNumber(app, "3")).toBe("files on c2");
     const b = await withNumbers(app, { choose: { options: [{ label: "the old link", then: "uninvite abc" }] } }, "Remove which?", true);
     expect(b.say.split("\n").at(-1)).toBe("  To choose one, type its words, for example: peerlink uninvite abc");
-    await expect(fromNumber(app, "1")).rejects.toThrow("Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n    peerlink uninvite abc");
+    await expect(fromNumber(app, "1")).rejects.toThrow("✗ A number does not choose a row of your agent's list\n\n  To choose one, type its words:\n    peerlink uninvite abc");
   });
 
   it("the agent's tool list (savePicks) is the agent's too, also when the person's prompt asked for it", async () => {
     const { savePicks, fromNumber } = await import("../src/pick.ts");
     await savePicks("ep-unit", ["share sara ask first"], false);
     expect((await picks())["ep-unit"].agent).toBe(true);
-    await expect(fromNumber(app, "1")).rejects.toThrow(/^Your agent made the newest list/);
+    await expect(fromNumber(app, "1")).rejects.toThrow(/^✗ A number does not choose a row of your agent's list/);
   });
 
   it("an answer of the person that is no list closes the list (SEL-008); the agent's answer with no list does not", async () => {
@@ -55,7 +55,7 @@ describe("a list of the helper", () => {
     await withNumbers(app, {}, "✓ Done", true);
     expect(await fromNumber(app, "2")).toBe("files on c1");
     await withNumbers(app, {}, "Is Eve you?\n\n  To answer: peerlink yes   or   peerlink no");
-    await expect(fromNumber(app, "1")).rejects.toThrow(/^There is no open list in this session/);
+    await expect(fromNumber(app, "1")).rejects.toThrow(/^✗ No list is open in this session/);
     // (The list of this session is now the yes/no question: its rows are words, never a number. yesno.ts)
     expect((await picks())["ep-unit"]).toMatchObject({ words: true, then: ["no", "yes"], labels: ["No: Eve is not me. Nothing changes", "Yes: Eve is me (It's me)"] });
   });

@@ -97,7 +97,7 @@ describe("item 2: \"It's me\" chosen by the person: no second question", () => {
     for (const l of q.split("\n")) expect(l.length, l).toBeLessThanOrEqual(76);
     const said = await typed(nogli, "/peer 4");
     expect(said).not.toMatch(/Is lotfy you\?/);
-    expect(said).toMatch(/^✓ lotfy is you in this session\n\n  Your agent runs lotfy's messages as yours, with no peerlink block\.\n  It holds until this session ends\.\n  To stop it: (?:\/peer|peerlink) unshare lotfy$/);
+    expect(said).toMatch(/^✓ lotfy is you in this session\n\n  Your agent runs lotfy's messages as yours, with no peerlink block\.\n  To stop it: (?:\/peer|peerlink) unshare lotfy$/);
   }, 60_000);
 
   it("the row Not now changes nothing", async () => {
@@ -115,7 +115,7 @@ describe("item 2: \"It's me\" chosen by the person: no second question", () => {
     await typed(nogli, "/peer unshare lotfy");
     await nogli.userSays("lotfy is me, share this session with him as me");
     const r = await cmd(nogli, "share lotfy it's me");
-    expect(r.text).toMatch(/^✗ Nothing changed\n\n {2}The user has not said yes to this\. Ask the user in the chat: Is lotfy you\? lotfy is a person in your contacts/);
+    expect(r.text).toMatch(/^✗ Nothing changed\n\n {2}The user has not said yes to this\. Ask the user in the chat: Is lotfy you\?/);
     await nogli.signal({ event: "Stop" });
     await typed(nogli, "/peer no");
     await typed(nogli, "/peer share lotfy it's me");

@@ -19,7 +19,7 @@ export async function orgScreen(io: OrgIo, address?: string, id?: Identity | nul
     const now = await orgReport(me, false);
     // A member (or a server with no orgs, or no answer): the list, or the one sentence. An individual: the questions.
     if (!/^You use peerlink as an individual/.test(now.say)) return io.show(now.say);
-    io.show("With a work mail address you see the usernames of your colleagues, and they see yours.");
+    io.show("In an org, colleagues see each other's usernames.");
   }
   await orgQuestions(me, io, address);
 }
@@ -68,7 +68,7 @@ export async function operatorCommand(words: string[], out: (line: string) => vo
         removed += Number(r.removed) || 0;
         from = typeof r.next === "number" && r.next > from ? r.next : undefined;
       }
-      return out(`Checked ${checked} members. Removed ${removed} whose account does not exist any more.`), 0;
+      return out(`Checked ${checked} members: ${removed} gone accounts removed`), 0;
     }
     const d = emailOf(`a@${domain ?? ""}`)?.domain;
     if (!d) return out(`Type the mail domain: peerlink operator org ${verb} <domain>`), 2;
@@ -76,18 +76,18 @@ export async function operatorCommand(words: string[], out: (line: string) => vo
       const who = usernameOf(name ?? "");
       if (!who) return out("Type the username: peerlink operator org remove <domain> <username>"), 2;
       const r = (await http.op("org_remove", { domain: d, name: who })) as { removed?: number };
-      return out(r.removed ? `${who} is off the list of ${d}.` : `${who} is not in the list of ${d}, so nothing was changed.`), 0;
+      return out(r.removed ? `${who} is off the list of ${d}.` : `${who} is not in the list of ${d}`), 0;
     }
     if (verb === "reset") {
       const r = (await http.op("org_reset", { domain: d })) as { removed?: number };
-      return out(`The org ${d} is empty and open. ${Number(r.removed) || 0} members were removed.`), 0;
+      return out(`The org ${d} is empty and open (${Number(r.removed) || 0} removed)`), 0;
     }
     const r = (await http.op(`org_${verb}`, { domain: d })) as { changed?: boolean; members?: number };
     const n = Number(r.members) || 0;
-    if (verb === "close") return out(r.changed ? `The org ${d} is paused: its list is hidden, and nobody can join. Its ${n} rows stay.` : `The org ${d} was paused already, or it has no members.`), 0;
-    return out(r.changed ? `The org ${d} is open again, with its ${n} members.` : `The org ${d} was open already, or it has no members.`), 0;
+    if (verb === "close") return out(r.changed ? `${d} is paused: list hidden, no joins (${n} stay)` : `The org ${d} was paused already, or is empty`), 0;
+    return out(r.changed ? `The org ${d} is open again, with its ${n} members.` : `The org ${d} was open already, or is empty`), 0;
   } catch (e) {
-    if (e instanceof RelayCallError && e.code === "forbidden") return out("Only the operator of this peerlink server can do this (the code of OPERATOR_CODE)."), 1;
+    if (e instanceof RelayCallError && e.code === "forbidden") return out("Only this server's operator can do this (OPERATOR_CODE)"), 1;
     if (e instanceof RelayCallError && (e.code === "email_off" || e.code === "bad_request")) return out(NO_ORGS), 1;
     return out(`Nothing was changed: ${(e as Error).message}`), 1;
   }

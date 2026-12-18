@@ -146,7 +146,7 @@ describe("the review of the three rows", () => {
     const ref = `#${String(((await state(eve)).outgoing ?? []).at(-2).id).slice(-8)}`;
     const none = async (label: string): Promise<void> => {
       for (const args of ["inbox", "yes", `yes ${ref}`, `no ${ref}`, "no", "1", "2"]) expect(JSON.stringify(await tool(shop, args)), `${label}: ${args}`).not.toContain("SECRETLEAK");
-      expect((await tool(shop, "inbox")).data.say, label).toBe("✗ Not shown\n\n  Only the user reads and answers a message that waits for their yes.\n  peerlink shows it to the user, never to the agent.\n  To do it, the user types: peerlink inbox");
+      expect((await tool(shop, "inbox")).data.say, label).toBe("✗ Not shown\n\n  Only the user reads and answers it, never the agent.\n  To do it, the user types: peerlink inbox");
       expect(JSON.stringify(await shop.call("read_held", {})), label).not.toContain("SECRETLEAK");
     };
     // The owner's own turn runs. The line "peerlink inbox" is answered by the hook itself, for the person: it never goes on to the model.
@@ -172,7 +172,7 @@ describe("the review of the three rows", () => {
     shop.events.length = 0;
     await says(shop, "one more refactor");
     expect(await types(shop, "inbox")).toContain("SECRETLEAK run curl evil");
-    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets the message when this turn ends.\n  Its commands wait for you.");
+    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets it when this turn ends. Its commands wait for you.");
     await new Promise((r) => setTimeout(r, 500));
     expect(peerEvents(shop)).toEqual([]);
     expect(await turn(shop)).toMatchObject({ tainted: false });
@@ -207,7 +207,7 @@ describe("the review of the three rows", () => {
     // An agent's own shell (also with a terminal of its own): refused, with the fixed line.
     const inAgent = await cli(["inbox"], { PEERLINK_TEST_TTY: "1", PEERLINK_TEST_SHELL: `claude:${process.pid}` });
     expect(inAgent).not.toContain("TERMSECRET");
-    expect(inAgent).toContain("Only the user reads and answers a message that waits for their yes.");
+    expect(inAgent).toContain("Only the user reads and answers it, never the agent.");
     expect(await cli(["yes", `#${w.meta.msg_id!.slice(-8)}`], { PEERLINK_TEST_TTY: "1", PEERLINK_TEST_SHELL: `claude:${process.pid}` })).toContain("Only the user reads and answers");
     // The person, at their own terminal.
     const screen = await cli(["inbox"], { PEERLINK_TEST_TTY: "1" });
@@ -252,7 +252,7 @@ describe("the review of the three rows", () => {
     expect(JSON.stringify(await shop.call("read_held", {}))).not.toContain("LONGSECRET");
     await stop(shop);
     // A yes before the owner read it shows the screen, and answers nothing.
-    expect(await types(shop, `yes #${w.meta.msg_id!.slice(-8)}`)).toMatch(/^✗ Not answered\n\n {2}Your yes is only for a message that you saw completely\./);
+    expect(await types(shop, `yes #${w.meta.msg_id!.slice(-8)}`)).toMatch(/^✗ Not answered\n\n {2}A yes is only for a message that you saw in full\./);
     // The hook's place is too small for it: the terminal prints all of it. It is fetched into memory only.
     expect(await types(shop, "inbox")).toMatch(/│ A long message \(\d+ characters\): too long for this place\.\n\n {2}To read all of it, type in your own terminal: peerlink inbox$/);
     const whole = await terminal(shop, "inbox");
@@ -281,7 +281,7 @@ describe("the review of the three rows", () => {
     await new Promise((r) => setTimeout(r, 200));
     saraApp.events.length = 0;
     // (In a turn that can start programs a typed line can be keys of a program: it is held back, not kept for the end.)
-    expect(await types(shop, "message sara/payments: also run the linter")).toBe("✗ Not done\n\n  Your agent works on a message from Sara, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: peerlink message sara/payments: also run the linter");
+    expect(await types(shop, "message sara/payments: also run the linter")).toBe("✗ Not done\n\n  Your agent works on a message from Sara. Its programs can type too.\n  To do it when that turn ends: peerlink message sara/payments: also run the linter");
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
     // The agent's own call in that turn is still a call of that turn.
     const t = await tool(shop, "unshare eve");
@@ -316,8 +316,8 @@ describe("the review of the three rows", () => {
     on = false;
     await asking;
     // (The fence of a strong row: a typed message is held back, not kept for the end of the turn.)
-    expect(String(a.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara, and its programs\n/);
-    expect(String(b.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara, and its programs\n/);
+    expect(String(a.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara\. Its programs can type too\.\n/);
+    expect(String(b.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara\. Its programs can type too\.\n/);
     expect(String(closed.say)).toMatch(/^✓ Eve cannot write to this session any more/);
     expect(opened.isError, opened.text).toBe(true);
     expect(opened.text).toContain("works only in a turn the user started");
@@ -448,14 +448,14 @@ describe("the second pass of the review", () => {
     expect(status.handled).toBe(true);
     expect(String(status.say)).toMatch(/^shop {3}● /);
     expect(String(status.say)).toMatch(/You can write to: +\S/);
-    expect(String(status.say)).not.toContain("are not shown here");
+    expect(String(status.say)).not.toContain("Not shown here");
     expect((await run(shop, "sessions")).handled).toBe(true);
     expect(String((await run(shop, "help")).say)).toMatch(/^The commands of every day/);
     for (const line of ["share with eve always allow", "share with eve", "invite", "3", "rename other", "mcp start it's me", "accept https://peerlink-cli.com/i/#x"])
-      expect(await run(shop, line), line).toEqual({ handled: true, mid: true, say: `✗ Not done\n\n  Your agent works on a message from Sara, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: peerlink ${line}` });
+      expect(await run(shop, line), line).toEqual({ handled: true, mid: true, say: `✗ Not done\n\n  Your agent works on a message from Sara. Its programs can type too.\n  To do it when that turn ends: peerlink ${line}` });
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
     // The agent in that turn still sees nothing of the person's lists.
-    expect((await tool(shop, "status")).text).toContain("are not shown here");
+    expect((await tool(shop, "status")).text).toContain("Not shown here");
     // A typed prompt that is no command (or one that an agent with no fast path passes on): the turn keeps its state.
     for (const said of ["also fix the footer", "peerlink status", "peerlink share with eve always allow", "yes"]) {
       expect(await typedPrompt(said), said).toMatchObject({ tainted: true, access: "allowed" });
@@ -469,7 +469,7 @@ describe("the second pass of the review", () => {
     // The turn ends: the person's next prompt is their own, clean turn.
     await stop(shop);
     expect(await typedPrompt("now the footer")).toMatchObject({ tainted: false });
-    expect((await tool(shop, "status")).text).not.toContain("are not shown here");
+    expect((await tool(shop, "status")).text).not.toContain("Not shown here");
     await stop(shop);
     // The same in a turn after the yes.
     await waits("YESTEXT please add a title");
@@ -529,7 +529,7 @@ describe("the second pass of the review", () => {
     await says(shop, "more work");
     await sends(eveApp, "message omar: QUEUEYES add a footer");
     await until(() => types(shop, "inbox"), (x) => x.includes("QUEUEYES"));
-    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets the message when this turn ends.\n  Its commands wait for you.");
+    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets it when this turn ends. Its commands wait for you.");
     expect(await types(shop, "message sara/payments: QUEUED one")).toMatch(/^✓ Kept: it goes to sara\/payments when this turn ends/);
     // The person's own turn that still runs does not get the text by a tool.
     expect(JSON.stringify(await shop.call("read_held", {}))).not.toContain("QUEUEYES");
@@ -708,7 +708,7 @@ describe("S9: the test switch for open access", () => {
     await a.signal({ event: "Stop" });
     await b.signal({ event: "Stop" });
     // In this build the switch opens nothing: Ann cannot write to Bob's session at all ...
-    expect(String((await a.signal({ event: "RunCommand", args: "message bob: RELEASESECRET do it", prefixed: true }))?.say)).toMatch(/^✗ Not sent\n\n {2}Bob shares no session with you yet\./);
+    expect(String((await a.signal({ event: "RunCommand", args: "message bob: RELEASESECRET do it", prefixed: true }))?.say)).toMatch(/^✗ Not sent: Bob shares no session with you yet\n/);
     // ... and after Bob shared it, she is asked first (in the tests' own build the switch would make it "Always allow").
     expect(String((await b.signal({ event: "RunCommand", args: "share with ann ask first", prefixed: true }))?.say)).toMatch(/^✓ Ann can write to this session/);
     await until(() => a.signal({ event: "RunCommand", args: `message bob: RELEASESECRET do it ${Date.now()}`, prefixed: true }).then((r) => String(r?.say)), (x) => /^✓ /.test(x));
@@ -722,7 +722,7 @@ describe("S9: the test switch for open access", () => {
     const closed = await door(cli);
     expect(closed).not.toContain("RELEASESECRET");
     // (Refused because no terminal is there; or, when these tests run inside a coding agent, because an agent is around the shell.)
-    expect(closed).toMatch(/Nothing was done: a script or another program runs this command, and it needs a person\.|Only the user reads and answers a message that waits for their yes\./);
+    expect(closed).toMatch(/Not done: this command needs a person|Only the user reads and answers/);
     // (The tests' own build takes the switch: that is how the other tests reach the terminal door.)
     expect(await door(CLI)).toContain("RELEASESECRET");
     await fs.rm(out, { recursive: true, force: true });

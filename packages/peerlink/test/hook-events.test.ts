@@ -165,14 +165,14 @@ describe("the signature is checked on this computer, before anything else", () =
     // The line of `peerlink status` and `peerlink webhook list`: from the server's numbers, never from a request.
     const now = Date.now();
     const line = hookTrouble({ name: "gh", false_day: 5, refused_day: 0, last_event: null }, now)!;
-    expect(line).toBe("Webhook gh: 5 requests in the last 24 hours had a wrong signature or were refused, and no real event came. If your service sends them, its signing secret is not the one on this computer: peerlink webhook stop gh, then make it again.");
+    expect(line).toBe("gh: 5 false requests in a day, and no real event. Check its signing secret.");
     expect(line).not.toMatch(/Stripe|stripe/);
     // Real events of the service still arrive: the others come from somebody else.
     expect(hookTrouble({ name: "gh", false_day: 5, refused_day: 56, last_event: now - 60_000 }, now)).toBe(
-      "Webhook gh: 61 requests in the last 24 hours had a wrong signature or were refused. Its real events still arrive. If you did not expect the others, give it a new URL: peerlink webhook rotate gh",
+      "gh: 61 false requests in a day. Not yours? peerlink webhook rotate gh",
     );
     expect(hookTrouble({ name: "gh", false_day: 0, refused_day: 0, last_event: now }, now)).toBeNull();
-    expect(hookTrouble({ name: "gh", false_day: 1, refused_day: 0, last_event: null }, now)).toContain("1 request in the last 24 hours");
+    expect(hookTrouble({ name: "gh", false_day: 1, refused_day: 0, last_event: null }, now)).toContain("1 false request in a day");
     expect(w.given).toEqual([]);
   });
 
@@ -190,7 +190,7 @@ describe("the signature is checked on this computer, before anything else", () =
     const w = world();
     await setLocalHook("gh", hook({ provider: "github", only_failures: true }));
     const passed = JSON.stringify({ action: "completed", repository: { full_name: "acme/shop" }, workflow_run: { name: "tests", head_branch: "main", conclusion: "success" } });
-    expect(await githubEvent(w, passed)).toMatchObject({ r: "ignored", message: "this webhook wakes its session only for runs that failed" });
+    expect(await githubEvent(w, passed)).toMatchObject({ r: "ignored", message: "it wakes only for runs that fail" });
     expect((await githubEvent(w, failed())).r).toBe("taken");
     expect(w.given).toHaveLength(1);
     // GitHub's first ping, and a run that only starts: answered, not delivered.
@@ -474,6 +474,6 @@ describe("a server before 0.3.0", () => {
     const w = world();
     expect(w.events.note()).toBeNull();
     w.events.fromOldServer();
-    expect(w.events.note()).toBe("Webhook events were dropped: this peerlink server is older than this peerlink, and this computer cannot check the events that it sends. The person who runs the server must update it.");
+    expect(w.events.note()).toBe("Webhook events were dropped: the peerlink server must be updated.");
   });
 });

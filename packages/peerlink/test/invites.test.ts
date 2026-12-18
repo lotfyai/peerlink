@@ -78,7 +78,7 @@ describe("invite links", () => {
     const eve = await person("eve", "Eve", "x");
     const again = await eve.p.call("accept_invite", { link: inv.data.link });
     expect(again.isError).toBe(true);
-    expect(again.text).toContain("It was used, or it ended after 24 hours");
+    expect(again.text).toContain("It was used, it ended, or it is not complete.");
     // The same person pastes the link again: they are told they are already connected.
     const twice = await ahmed.p.call("accept_invite", { link: inv.data.link });
     expect(twice.isError).toBe(false);
@@ -87,7 +87,7 @@ describe("invite links", () => {
     const broken = String(inv.data.link).replace(/#[A-Za-z0-9_-]{6}/, "#AAAAAA");
     const bad = await ahmed.p.call("accept_invite", { link: broken });
     expect(bad.isError).toBe(true);
-    expect(bad.text).toContain("It was used, or it ended after 24 hours");
+    expect(bad.text).toContain("It was used, it ended, or it is not complete.");
   });
 
   it("accepted while the inviter's sessions are all closed: nothing waits as a notice; the inviter's next start connects the person, by name", async () => {
@@ -155,7 +155,7 @@ describe("invite links", () => {
     // Basma writes; Kamal cannot verify it with the pinned keys and finds that the relay has other keys.
     await b.p.send("Kamal", "are you there");
     const warn = await a.p.waitEvent((e) => e.meta.event === "key_change");
-    expect(warn.content).toContain(`Basma (${b.code}) has new peerlink keys, so a message from Basma could not be opened`);
+    expect(warn.content).toContain(`A message from Basma (${b.code}) could not be opened: Basma has new peerlink keys`);
     expect(warn.content).not.toContain("are you there"); // the unreadable message itself never reaches the session
     const s = await a.p.send("Basma", "hello");
     expect(s.isError).toBe(true);

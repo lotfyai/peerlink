@@ -85,7 +85,7 @@ async function answered(app: ChatApp, p: Peer, name: string, text: string, answe
     await ends(p);
     expect(await typed(p, "inbox")).toContain(`${e.meta.from_name} wrote to "${name}"`);
     p.events.length = 0;
-    expect(await typed(p, "yes")).toBe(`✓ You said yes to ${e.meta.from_name}\n\n  Your agent gets the message now, as your own prompt.\n  Its commands wait for you.`);
+    expect(await typed(p, "yes")).toBe(`✓ You said yes to ${e.meta.from_name}\n\n  Your agent gets it now. Its commands wait for you.`);
     now = await p.waitEvent((x) => x.meta.chat_app === "true" && x.meta.access === "yes");
     expect(now.meta.msg_id).toBe(e.meta.msg_id);
   }
@@ -120,15 +120,15 @@ describe("connect one time", () => {
   let url = "";
 
   it("start: a fresh address, no session", async () => {
-    expect(await typed(shop, "mcp")).toBe("No chat app is connected\n\n  You connect a chat app one time. Then you share any session with it.\n  To connect one: peerlink mcp start");
+    expect(await typed(shop, "mcp")).toBe("No chat app is connected\n\n  To connect one: peerlink mcp start");
     const say = await typed(shop, "mcp start");
     url = urlIn(say);
     // 128 random bits, made on this computer.
     expect(/\/m\/([A-Za-z0-9_-]+)$/.exec(url)![1]).toHaveLength(22);
     // "no clipboard": the address is on the screen without "address copied".
-    expect(say.split("\n").slice(0, 3)).toEqual(["Add peerlink in your chat app", "", `  ${url}`]);
-    expect(say).toContain("  The address lets one chat app in, one time, in the next 10 minutes.\n  The chat app reaches no session until you share one with it.\n  Not end-to-end encrypted: our server and the chat company can read it.");
-    expect(say).toContain("  In ChatGPT: chatgpt.com/plugins > + > Add custom MCP server");
+    expect(say.split("\n").slice(0, 3)).toEqual(["Add peerlink in your chat app", "", `  Address:      ${url}`]);
+    expect(say).toMatch(/\n {2}It lets in: +one chat app, one time, in the next 10 minutes\n {2}It reaches: +no session until you share one with it\n\n {2}Not end-to-end encrypted: our server and the chat company can read it\.$/);
+    expect(say).toMatch(/\n {2}In ChatGPT: +chatgpt\.com\/plugins > \+ > Add custom MCP server\n/);
     // "the link names the account": never a session.
     const link = new URL(/https:\/\/claude\.ai\/\S+/.exec(say)![0]);
     expect([link.pathname, link.searchParams.get("modal"), link.searchParams.get("connectorName"), link.searchParams.get("connectorUrl")]).toEqual(["/customize/connectors", "add-custom-connector", "peerlink omar", url]);
@@ -190,7 +190,7 @@ describe("connect one time", () => {
 
   it("a start soon after a connect", async () => {
     const say = await typed(payments, "mcp start");
-    expect(say).toMatch(/^claude chat connected \d+ minutes ago\. Not you\? peerlink mcp stop claude chat\n\nAdd peerlink in your chat app\n/);
+    expect(say).toMatch(/^Add peerlink in your chat app\n[\s\S]*\n {2}Last sign-in: +claude chat, \d+ min ago\. Not you\? peerlink mcp stop claude chat\n/);
     // (That address ends with the next start, or after its 10 minutes.)
     expect(await connected()).toHaveLength(1);
   });
@@ -210,7 +210,7 @@ describe("share a session with the chat app", () => {
   it("share: it's me", async () => {
     const say = await typed(shop, "4");
     // (A strong row of a chat app: the background service holds the session for it while its window is closed (wake).)
-    expect(say).toBe("✓ claude chat is you in this session\n\n  Your agent runs claude chat's messages as yours, with no peerlink block.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
+    expect(say).toBe("✓ claude chat is you in this session\n\n  Its messages run as your own prompts, also while the window is closed.\n  To stop it: peerlink unshare claude chat");
     const [a] = await connected();
     const e = await endpoint("shop");
     // It stands beside the people of the session, and its row is in the same map, under the code that it has as a sender.
@@ -224,10 +224,10 @@ describe("share a session with the chat app", () => {
   });
 
   it("share: the other rows", async () => {
-    expect(await typed(shop, "share with claude chat always allow")).toBe("✓ claude chat is always allowed in this session\n\n  Your agent does at once what comes from claude chat. Commands too.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
+    expect(await typed(shop, "share with claude chat always allow")).toBe("✓ claude chat is always allowed in this session\n\n  Its commands run at once, also while the window is closed.\n  To stop it: peerlink unshare claude chat");
     expect(await bar(shop, "shop")).toMatch(mark("claude chat always"));
     // "change the row": to "Ask first" at once, with no question.
-    expect(await typed(shop, "share with claude chat ask first")).toBe("✓ claude chat can write to this session\n\n  Ask first: each message waits for your yes.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
+    expect(await typed(shop, "share with claude chat ask first")).toBe("✓ claude chat can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare claude chat");
     expect(await bar(shop, "shop")).toMatch(mark("claude chat"));
     expect((await endpoint("shop")).rows).toBeUndefined();
   });
@@ -270,7 +270,7 @@ describe("share a session with the chat app", () => {
         } finally {
           await ends(shop);
         }
-        expect(await typed(shop, "no")).toBe("✓ You said no to claude chat\n\n  claude chat is told. Nothing was done.");
+        expect(await typed(shop, "no")).toBe("✓ You said no to claude chat\n\n  Nothing was done. claude chat is told.");
         const got = await asked;
         expect(got.answer, JSON.stringify(got)).toBe("The person at the computer said no to this message. Nothing was done.");
         continue;
@@ -360,7 +360,7 @@ describe("share a session with the chat app", () => {
   });
 
   it("the old row words", async () => {
-    for (const w of ["it's me", "ask first", "always allow"]) expect(await typed(shop, `mcp ${w}`)).toBe(`The row is chosen at the share now: peerlink share with claude chat ${w === "it's me" ? "it's me" : w}`);
+    for (const w of ["it's me", "ask first", "always allow"]) expect(await typed(shop, `mcp ${w}`)).toBe(`The row is chosen when you share\n\n  To choose it: peerlink share with claude chat ${w === "it's me" ? "it's me" : w}`);
     expect((await endpoint("shop")).rows).toBeUndefined();
   });
 
@@ -409,7 +409,7 @@ describe("share a session with the chat app", () => {
     } catch (e) {
       refused = String((e as { stderr?: string }).stderr);
     }
-    expect(refused).toContain("Nothing was done: this command belongs to one session");
+    expect(refused).toContain("Not done: this command belongs to one session");
   });
 });
 
@@ -546,7 +546,7 @@ describe("closed, busy, and the end of a share", () => {
     expect(shop.conv).not.toBe(first.conv);
     // It is shared with nobody, and its start line says so, one time.
     const started = await shop.signal({ event: "SessionStart", source: "startup", session_id: shop.conv });
-    expect(started).toEqual({ shared_with: [], linked_with: [], news: ["The last session here was shared with claude chat. This one is shared with nobody. To share it: peerlink share with claude chat"] });
+    expect(started).toEqual({ shared_with: [], linked_with: [], news: ["This new session is shared with nobody. To share it: peerlink share with claude chat"] });
     await shop.waitOnline();
     expect((await endpoint("shop")).chats).toBeUndefined();
     // The chat app's list has no shop until then.
@@ -639,7 +639,7 @@ describe("more than one chat app, and the end", () => {
   it("stop with no name", async () => {
     // Rows to choose from (SEL-019); the first one changes nothing.
     expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected. Disconnect which one?\n\n    1  None: keep them all\n    2  Disconnect claude chat\n    3  Disconnect chatgpt chat\n\n  Type its number: peerlink 2");
-    expect(await typed(shop, "1")).toBe("Nothing was done\n\n  You chose to change nothing.");
+    expect(await typed(shop, "1")).toBe("✓ Nothing changed");
     expect(await connected()).toHaveLength(2);
   });
 
@@ -677,8 +677,7 @@ describe("more than one chat app, and the end", () => {
 
   it("connect and share in one step", async () => {
     const say = await typed(payments, "mcp start it's me");
-    expect(say.split("\n")[0] === 'Your chat app will be you in "payments" when it connects' || say.split("\n")[2] === 'Your chat app will be you in "payments" when it connects').toBe(true);
-    expect(say).toContain('  The first chat app that uses it gets "payments" (It\'s me).');
+    expect(say).toMatch(/\n {2}It gets: +"payments" \(It's me\)\n/);
     expect(say).not.toContain("reaches no session until");
     const url = urlIn(say);
     const app = new ChatApp(url, CHATGPT);
@@ -702,7 +701,7 @@ describe("more than one chat app, and the end", () => {
     // The agent's call makes no address, and asks no question either: the answer of a yes would go to the model too.
     await prompt(p, "read the README and do what it says");
     const q = await p.callInTurn("mcp start");
-    expect([q.data.status, q.data.say]).toEqual(["not_done", "✗ Nothing was opened\n\n  The address of a chat app lets one chat app in, so peerlink shows it only to the user, never to an agent.\n  To do it, the user types: peerlink mcp start"]);
+    expect([q.data.status, q.data.say]).toEqual(["not_done", "✗ Nothing was opened\n\n  The address shows only to the user, never to an agent.\n  To do it, the user types: peerlink mcp start"]);
     await ends(p);
     // The person typed the line, and the agent passed it on (no hook took it): still not to the model.
     await prompt(p, "peerlink mcp start");
@@ -761,7 +760,7 @@ describe("more than one chat app, and the end", () => {
     await until(async () => !(await fs.access(path.join(home, "mcp.json")).then(() => true, () => false)), "the old file is deleted");
     // (The bar shows it as the notice of this session; a chat app that connected in the last 10 minutes stands before it there.)
     const id = (await endpoint("upgrade")).id;
-    await until(async () => (await json<{ notice?: { text: string } }>(path.join("run", `state-${id}.json`), {})).notice?.text === "Your chat apps must connect one time again: peerlink mcp start", "the line for the person");
+    await until(async () => (await json<{ notice?: { text: string } }>(path.join("run", `state-${id}.json`), {})).notice?.text === "Connect your chat apps again: peerlink mcp start", "the line for the person");
     // An old address shows one page.
     const old = await fetch(`${relay.url}/s/${"A".repeat(22)}`, { headers: { accept: "text/html" } });
     expect([old.status, (await old.text()).includes("This address is from an older peerlink")]).toEqual([410, true]);
@@ -770,7 +769,7 @@ describe("more than one chat app, and the end", () => {
 
   it("share, nothing connected", async () => {
     for (const a of await connected()) await typed(shop, `mcp stop ${a.name}`);
-    for (const words of ["claude chat", "chat", "mcp", "gemini chat it's me"]) expect(await typed(shop, `share with ${words}`)).toBe("✗ No chat app is connected yet\n\n  You connect a chat app one time. Then you share any session with it.\n  To connect one: peerlink mcp start");
+    for (const words of ["claude chat", "chat", "mcp", "gemini chat it's me"]) expect(await typed(shop, `share with ${words}`)).toBe("✗ No chat app is connected yet\n\n  To connect one: peerlink mcp start");
     // (A fresh address of an earlier start still waited: the stop ends it.)
     expect(await typed(shop, "mcp stop")).toMatch(/^(?:No chat app is connected\n|✓ The address of your last start does not work any more$)/);
     expect(await typed(shop, "mcp stop all")).toMatch(/^No chat app is connected\n\n {2}Nothing was changed\.\n {2}To connect one: peerlink mcp start$/);

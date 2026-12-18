@@ -101,14 +101,16 @@ export async function fenceInTerminal(words: string): Promise<string | null> {
   return f ? fenceSay(f, words) : null;
 }
 
+/** A name from outside in a line: at most 20 signs. */
+const cut = (s: string): string => (s.length > 20 ? `${s.slice(0, 19)}…` : s);
+
 /** The answer to a line that the fence holds back. `line`: the words after peerlink. */
 export function fenceSay(f: Fence, line: string): string {
   const again = `peerlink ${line.trim().replace(/^peerlink\s+/i, "").replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120)}`;
-  if (f.silent) return answer(failed("Not done"), { notes: ["Another peerlink session did not answer in time.", "peerlink cannot see if it works on another person's message."], next: step("try again in a moment", again) });
-  const where = f.name === null ? "" : ` in "${f.name}"`;
+  if (f.silent) return answer(failed("Not done"), { notes: ["Another peerlink session did not answer in time."], next: step("try again in a moment", again) });
   // (The reason, then the one step. Never "a turn is running" alone: the person must read why, and what to do.)
-  if (f.runs) return `✗ Not done\n\n  ${f.name === null ? "Your agent" : `Your session "${f.name}"`} works on a message from ${f.from}, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: ${again}`;
-  return answer(failed("Not done"), { notes: [`A turn${where} that handled a message from ${f.from} ended just now.`], next: step("do it", again) });
+  if (f.runs) return answer(failed("Not done"), { notes: [`${f.name === null ? "Your agent" : `Your session "${cut(f.name)}"`} works on a message from ${cut(f.from)}. Its programs can type too.`], next: step("do it when that turn ends", again) });
+  return answer(failed("Not done"), { notes: [`A turn${f.name === null ? "" : ` in "${cut(f.name)}"`} that handled a message from ${cut(f.from)} ended just now.`], next: step("do it", again) });
 }
 
 /**
@@ -117,5 +119,5 @@ export function fenceSay(f: Fence, line: string): string {
  */
 export function waitsForOwnTurn(from: string, line: string): string {
   const again = `peerlink ${line.trim().replace(/^peerlink\s+/i, "").replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120)}`;
-  return `✗ Not done\n\n  Your agent works on a message from ${from} now. This line can send\n  or change access, so it needs your own turn.\n  When this turn has ended, type it again: ${again}`;
+  return answer(failed("Not done"), { notes: [`Your agent works on a message from ${cut(from)}. This needs your own turn.`], next: step("do it when this turn ends", again) });
 }

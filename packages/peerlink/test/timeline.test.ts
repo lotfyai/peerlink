@@ -134,7 +134,7 @@ describe("message timeline", () => {
     await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
     // (The goodbye of Bob's helper comes when its process ends: on a busy computer later than on a calm one.)
     const n = await me.p.waitEvent((x) => x.meta.event === "peer_closed", 30_000);
-    expect(n.content).toBe("Your message to Bob was not finished: Bob closed session bob-api while it ran. If no answer comes, send the message again.");
+    expect(n.content).toBe("Your message to Bob was not finished: Bob closed session bob-api. If no answer comes, send it again.");
     const tl = await until(me.p, s.data.msg_id, "closed");
     expect(states(tl)).toEqual(["sent", "delivered", "started", "closed"]);
     expect(inOrder(tl)).toBe(true);
@@ -236,7 +236,7 @@ describe("message timeline", () => {
     // (Bob's agent did not read it: nothing of it is kept on Bob's computer, and the sender hears it, one time.)
     // (The goodbye of Bob's helper comes when its process ends: on a busy computer later than on a calm one.)
     const n = await me.p.waitEvent((x) => x.meta.event === "peer_closed", 30_000);
-    expect(n.content).toMatch(/^Your message to Bob was not read: Bob closed session \S+ before its agent read it\. Nothing of it is kept there\. Send it again when the session is open\.$/);
+    expect(n.content).toMatch(/^Your message to Bob was not read: Bob closed session \S+\. Send it again when it is open\.$/);
     await quiet();
     expect(me.p.events).toHaveLength(0);
     // Bob was in a turn (the reply), so the second message was queued first.

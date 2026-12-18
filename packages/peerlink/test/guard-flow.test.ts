@@ -226,9 +226,9 @@ describe("files that a turn from outside wrote: the owner's rule after the fifth
     stopHere();
     // The person's own turn shows the files once, and does not end the list.
     await quiet(5200);
-    expect(typedHere("hello")).toContain("messages from outside changed these files while you were away: package.json (webhook ci");
+    expect(typedHere("hello")).toContain("package.json changed from outside (webhook ci)");
     stopHere();
-    expect(typedHere("hello again")).not.toContain("messages from outside changed");
+    expect(typedHere("hello again")).not.toContain("changed from outside");
     stopHere();
     prompt(ci.home, event("e3"));
     expect(guard(ci.home, "Bash", { command: "npm test" })?.permissionDecision).toBe("deny");

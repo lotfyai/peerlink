@@ -213,7 +213,7 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
   if (!a) return null;
   const here = `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
   const h = await helperAbove(a);
-  if (h === "several") return { ok: false, say: `Nothing was done: more than one Codex window is open in this folder, and peerlink cannot see which one ran this.\nIn the chat box of the window that you mean, type: ${here}` };
+  if (h === "several") return { ok: false, say: `Nothing was done: more than one Codex window is open in this folder.\nIn the chat box of the window that you mean, type: ${here}` };
   if (!h) {
     if (reads) return null;
     // Asleep (Antigravity: in this window; OpenCode: in this project folder): only a line that the person types in the chat
@@ -231,7 +231,7 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
   const r = await askHelper(h.sock, msg, 100_000);
   if (typeof r?.say === "string") return { say: r.say, ok: r.ok === true };
   // Codex can keep its shell away from everything outside the project.
-  return { ok: false, say: `peerlink did not answer this shell. It is not sure that anything was done.\nIn the chat box, type: ${/^(?:message|reply|send|file)\b/i.test(words) ? "peerlink status" : here}` };
+  return { ok: false, say: `peerlink did not answer this shell. Maybe nothing was done.\nIn the chat box, type: ${/^(?:message|reply|send|file)\b/i.test(words) ? "peerlink status" : here}` };
 }
 
 /**

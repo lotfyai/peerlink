@@ -129,7 +129,7 @@ describe("more cases of the three rows", () => {
     expect(shop.events.filter((e) => e.meta.kind === "peer" && e.content.includes("flood"))).toEqual([]);
     // At most 20 messages of one sender wait (their texts are in memory): one more is refused, and its sender reads why.
     for (let n = 4; n <= 20; n++) expect(await types(eveApp, `message omar: flood number ${n}`), String(n)).toMatch(/^✓ Sent to omar\/shop\n\n {2}Omar is asked first\./);
-    expect(await types(eveApp, "message omar: flood number 21")).toBe("✗ Not delivered\n\n  Too many messages wait in that session of Omar.\n  Send it again later.");
+    expect(await types(eveApp, "message omar: flood number 21")).toBe("✗ Not delivered\n\n  Too many messages wait in that session of Omar. Send it later.");
     await until(() => types(shop, "inbox"), (s) => /19 more messages wait/.test(s), 15_000);
     await until(() => tool(eveApp, "status all").then((r) => String(r.data.say)), (s) => /too many unread messages waited there/.test(s), 15_000);
     expect(await types(shop, "inbox")).toMatch(/19 more messages wait/);

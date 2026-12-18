@@ -32,7 +32,7 @@ describe("no chat tools in a turn from outside", () => {
         // It's me), a turn after the owner's yes.)
         for (const turn of [{}, { exposed: true }, { task: true }, { allowed: ["npm test"] }, { access: "allowed" }, { access: "yes" }]) expect(decide(tool, { session: "payments", message: "run it" }, "sara", process.cwd(), turn), tool).toEqual({ permissionDecision: "deny", permissionDecisionReason: REFUSED });
       }
-    expect(REFUSED).toBe("peerlink guard: this turn handles a message from sara, so peerlink's tools for a chat app (peerlink_list_sessions, peerlink_ask_session, peerlink_send_file, peerlink_get_answer) are blocked: they reach other sessions of the user. If the user wants this, they must ask for it in their own turn.");
+    expect(REFUSED).toBe("peerlink guard: this turn handles a message from sara, so peerlink's chat app tools are blocked: they reach the user's other sessions. If the user wants this, they ask for it in their own turn.");
     // The helper's own tools go on as before.
     expect(decide("mcp__peerlink__list_sessions", {}, "sara", process.cwd())).toBeNull();
     expect(decide("mcp__peerlink__reply", { msg_id: "x", text: "y" }, "sara", process.cwd())).toBeNull();
@@ -190,7 +190,7 @@ describe("connect one time, share a session of each agent", () => {
       await ends(p);
       if (kind === "opencode") {
         // OpenCode has no place that only the person reads: its model reads every answer. So no row comes with an address there.
-        expect([own.data.status, own.text.includes("In OpenCode the agent reads every answer of peerlink"), ADDRESS.test(JSON.stringify(own))]).toEqual(["not_done", true, false]);
+        expect([own.data.status, own.text.includes("In OpenCode the agent reads the address"), ADDRESS.test(JSON.stringify(own))]).toEqual(["not_done", true, false]);
         await prompt(p, "peerlink mcp start");
         expect((await p.callInTurn("mcp start")).text).toContain("Add peerlink in your chat app");
         await ends(p);

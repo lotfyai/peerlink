@@ -105,7 +105,7 @@ describe("wake: the background service on Linux (systemd user unit)", () => {
   it("a Linux with no systemd for the user: one plain sentence, and no file is left", async () => {
     const h: ServiceHost = { ...host("linux"), run: async () => ({ code: 1, out: "Failed to connect to bus" }) };
     const r = await installService(h, prog);
-    expect(r).toEqual({ ok: false, why: "This Linux has no systemd for your user, so peerlink cannot work in the background here." });
+    expect(r).toEqual({ ok: false, why: "This Linux has no systemd for your user." });
     expect(existsSync(path.join(dir, ".config", "systemd", "user", "peerlink.service"))).toBe(false);
   });
 });
@@ -180,7 +180,7 @@ describe("wake: safety of the installer", () => {
   });
 
   it("a system with no service manager that peerlink knows: a plain sentence", async () => {
-    expect(await installService(host("freebsd"), prog)).toEqual({ ok: false, why: "This system has no service manager that peerlink knows (macOS, Linux with systemd, Windows)." });
+    expect(await installService(host("freebsd"), prog)).toEqual({ ok: false, why: "peerlink knows no service manager on this system." });
   });
 
   it("a test label gives its own file and task names, so a test can never meet the real service", () => {

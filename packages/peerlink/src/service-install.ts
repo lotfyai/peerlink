@@ -290,7 +290,7 @@ export async function waitService(ms = 8000, h?: ServiceHost): Promise<boolean> 
 export async function installService(h: ServiceHost = serviceHost(), prog = serviceProgram()): Promise<InstallResult> {
   const kind = serviceKind(h);
   const f = serviceFile(h, prog);
-  if (!f || kind === "none") return { ok: false, why: "This system has no service manager that peerlink knows (macOS, Linux with systemd, Windows)." };
+  if (!f || kind === "none") return { ok: false, why: "peerlink knows no service manager on this system." };
   if (!h.fake && !existsSync(prog.script)) return { ok: false, why: "peerlink's own service file is missing. Run: npx -y peerlink-cli setup" };
   const before = existsSync(f.path) ? await fs.readFile(f.path, f.encoding).catch(() => "") : null;
   const same = before !== null && before.replace(/^\uFEFF/, "") === f.text;
@@ -321,7 +321,7 @@ export async function installService(h: ServiceHost = serviceHost(), prog = serv
       ok: false,
       why:
         kind === "systemd"
-          ? "This Linux has no systemd for your user, so peerlink cannot work in the background here."
+          ? "This Linux has no systemd for your user."
           : `The system did not take peerlink's background service (${r.out.trim().split("\n")[0]?.slice(0, 160) || `code ${r.code}`}).`,
     };
   }

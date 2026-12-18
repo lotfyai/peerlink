@@ -144,7 +144,7 @@ describe("the same words in the terminal", () => {
     for (const args of [["message", "sara:", "hi"], ["invite", "omar"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["share", "with", "sara"]]) {
       const r = await cli(args);
       expect(r.code, args.join(" ")).toBe(2);
-      expect(r.err, args.join(" ")).toMatch(args[0] === "share" ? /belongs to one session[\s\S]*In the chat box of that Claude Code or Codex session, type: peerlink share with sara\n$/ : /it needs a person\.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: peerlink /);
+      expect(r.err, args.join(" ")).toMatch(args[0] === "share" ? /belongs to one session[\s\S]*In the chat box of that Claude Code or Codex session, type: peerlink share with sara\n$/ : /needs a person\n\n {2}A script or another program runs it here\.\n {2}In your own terminal or chat box, type: peerlink /);
     }
     const req = await cli(["requests"]);
     expect(req.code, req.err).toBe(0);
@@ -161,7 +161,7 @@ describe("the same words in the terminal", () => {
     await new Promise((done) => setTimeout(done, 500));
     const r = await cli(["message", "sara/payments:", "are", "you", "there"], { PEERLINK_TEST_TTY: "1" });
     expect(r.out).toContain("Not sent: sara/payments is closed");
-    expect(r.out).toContain("Nothing was sent, and nothing waits anywhere.");
+    expect(r.out).toContain("Nothing waits anywhere.");
     expect(r.code, r.err).toBe(1);
   }, 60_000);
 });

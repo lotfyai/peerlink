@@ -43,19 +43,19 @@ const realIo = (): SendIo => ({
 });
 
 const USE = [
-  "peerlink hook send: send one event to a webhook of a peerlink session. The event is sealed on this computer.",
+  "peerlink hook send: send one sealed event to a webhook of a session.",
   "",
   "  peerlink hook send --data '<text or JSON>' [--file <path>] [--wait <seconds>]",
   "",
   "  It reads from the environment:",
   "    PEERLINK_HOOK_URL      the address of the webhook",
   "    PEERLINK_HOOK_KEY      the public key of its owner",
-  "    PEERLINK_HOOK_SECRET   the signing secret of the webhook (not in GitHub Actions: GitHub's own token is the proof)",
-  "    PEERLINK_HOOK_STATUS, PEERLINK_HOOK_TEXT   a status word and a short text, in place of --data",
+  "    PEERLINK_HOOK_SECRET   its signing secret (not in GitHub Actions)",
+  "    PEERLINK_HOOK_STATUS   a status word, in place of --data",
+  "    PEERLINK_HOOK_TEXT     a short text, in place of --data",
   "",
   "  --data -   reads the event from standard input.",
   "  --wait     when the session is closed: try again for this many seconds (at most 900).",
-  "  The peerlink server stores nothing. A closed session gets nothing, and this command says so.",
 ].join("\n");
 
 class Usage extends Error {}
@@ -90,7 +90,7 @@ export async function hookSendMain(args: string[], io: SendIo = realIo()): Promi
     return await send(parse(args.slice(1)), io);
   } catch (e) {
     if (!(e instanceof Usage)) throw e;
-    io.err(`Nothing was sent: ${e.message}\n\n${USE}`);
+    io.err(`Nothing was sent: ${e.message}\n  To see how: peerlink hook`);
     return 2;
   }
 }
@@ -107,7 +107,7 @@ async function send(a: Record<string, string>, io: SendIo): Promise<number> {
   }
   const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(where.hostname);
   if (!/^\/h\/[A-Za-z0-9_-]{22}\/?$/.test(where.pathname) || where.search || where.hash || (where.protocol !== "https:" && !(where.protocol === "http:" && local)))
-    throw new Usage("the address of the webhook is not complete (PEERLINK_HOOK_URL): it looks like https://<server>/h/<22 characters>.");
+    throw new Usage("the address of the webhook is not complete (PEERLINK_HOOK_URL).\n  It looks like https://<server>/h/<22 characters>.");
   let key: Uint8Array;
   try {
     key = fromB64(keyText);
@@ -121,7 +121,7 @@ async function send(a: Record<string, string>, io: SendIo): Promise<number> {
   const status = a.status ?? io.env.PEERLINK_HOOK_STATUS;
   const note = a.text ?? io.env.PEERLINK_HOOK_TEXT;
   const text = a.data !== undefined ? (a.data === "-" ? await io.stdin() : a.data) : status !== undefined || note !== undefined ? JSON.stringify({ ...(status !== undefined ? { status } : {}), ...(note !== undefined ? { text: note } : {}) }) : "{}";
-  if (Buffer.byteLength(text) > SEALED_TEXT_MAX) throw new Usage(`the event is too long: at most ${SEALED_TEXT_MAX / 1024} KB of text. Send a long text as a file: --file <path>`);
+  if (Buffer.byteLength(text) > SEALED_TEXT_MAX) throw new Usage(`the event is too long: at most ${SEALED_TEXT_MAX / 1024} KB of text.\n  Send a long text as a file: --file <path>`);
 
   let file: { name: string; bytes: Uint8Array } | null = null;
   if (a.file !== undefined) {
@@ -138,7 +138,7 @@ async function send(a: Record<string, string>, io: SendIo): Promise<number> {
 
   const github = !secret && io.env.ACTIONS_ID_TOKEN_REQUEST_URL && io.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ? { url: io.env.ACTIONS_ID_TOKEN_REQUEST_URL, token: io.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN } : null;
   if (!secret && !github)
-    throw new Usage("no proof of who sends. In a script: put the signing secret of the webhook into PEERLINK_HOOK_SECRET. In GitHub Actions: give the job `permissions: id-token: write`.");
+    throw new Usage("no proof of who sends.\n  Set PEERLINK_HOOK_SECRET, or in GitHub Actions: permissions: id-token: write");
 
   // One id for all tries: an event that arrived, and whose answer was lost, arrives one time.
   const id = toB64url(new Uint8Array(randomBytes(16)));
@@ -157,7 +157,7 @@ async function send(a: Record<string, string>, io: SendIo): Promise<number> {
       reply = e instanceof GithubTokenError ? e.message : `the peerlink server cannot be reached (${where.host})`;
     }
     if (typeof reply !== "string" && reply.status === 200 && reply.body.ok === true && reply.body.accepted !== false) {
-      io.out(reply.body.duplicate === true ? "Sent: the session had this event already." : reply.body.ignored === true ? `Sent. The session did not wake up: ${words(reply.body.message) || "it takes no event of this kind"}.` : `Sent: the session has the event${file ? ` and the file ${file.name}` : ""}.`);
+      io.out(reply.body.duplicate === true ? "Sent: the session had this event already." : reply.body.ignored === true ? `Sent. No wake-up: ${words(reply.body.message) || "it takes no event of this kind"}.` : `Sent: the session has the event${file ? ` and the file ${file.name}` : ""}.`);
       return 0;
     }
     // Only "closed" and "no answer" can change by themselves: everything else would fail the same way again.
@@ -174,11 +174,11 @@ async function send(a: Record<string, string>, io: SendIo): Promise<number> {
 function why(reply: Reply | string): string {
   if (typeof reply === "string") return `${reply}.`;
   const said = words(reply.body.message);
-  if (reply.status === 503 && reply.body.error === "session_closed") return "the session of this webhook is closed. Nothing was saved. Send it again when the session is open.";
-  if (reply.status === 503 && reply.body.error === "no_answer") return "the session of this webhook did not answer in time. It is not known if it has the event. If you send it again, it arrives one time.";
-  if (reply.status === 401) return `the session did not accept the proof of the sender (${said || "bad signature"}). Check the secret, the key and the address: they must be the ones that peerlink showed for this webhook.`;
-  if (reply.status === 404) return "no webhook has this address (it was stopped, or the address is not complete).";
-  if (reply.status === 410) return "this webhook was turned off, because it got too many events.";
+  if (reply.status === 503 && reply.body.error === "session_closed") return "the session of this webhook is closed. Nothing was saved.";
+  if (reply.status === 503 && reply.body.error === "no_answer") return "the session did not answer in time.\n  Not known if it has the event. Sending it again is safe.";
+  if (reply.status === 401) return `the session refused the proof (${said || "bad signature"}).\n  Use the secret, key and URL that peerlink showed for this webhook.`;
+  if (reply.status === 404) return "no webhook has this address (stopped, or not complete).";
+  if (reply.status === 410) return "this webhook was turned off: too many events.";
   if (reply.status === 429) return `too many events for now${said ? ` (${said})` : ""}. Try again later.`;
   return `${said || "the peerlink server refused it"} (HTTP ${reply.status}).`;
 }
@@ -194,6 +194,6 @@ async function githubToken(g: { url: string; token: string }, audience: string, 
   } catch {
     value = undefined;
   }
-  if (typeof value !== "string" || !value) throw new GithubTokenError("GitHub gave no identity token for this run. The job needs `permissions: id-token: write`, and a pull request from a fork gets none");
+  if (typeof value !== "string" || !value) throw new GithubTokenError("GitHub gave no identity token for this run.\n  Needs `permissions: id-token: write`. A pull request from a fork gets none");
   return value;
 }

@@ -165,7 +165,7 @@ describe("the relay does not answer, or refuses", () => {
     answer = delivered;
     expect(await app.sendMessage(ids.Sara!.code, "Sara", "x")).toMatchObject({ status: "delivered" });
     const say = (code: string, message: string) => sendProblem(new RelayCallError(0, code, message), { name: "Sara Ali" })?.say;
-    expect(say("rate_limited", "max 300 messages per day to one code")).toContain("The limit ends at midnight UTC");
+    expect(say("rate_limited", "max 300 messages per day to one code")).toContain("It ends at midnight UTC");
     expect(say("rate_limited", "max 30 messages per minute")).toContain("Wait a minute");
     expect(say("rate_limited", "max 5 new contact requests per day")).toContain("peerlink invite");
     expect(say("unknown_code", "this code is not registered")).toContain("not on the peerlink server any more");
@@ -251,7 +251,7 @@ describe("open questions", () => {
     await app.sendMessage(ids.Sara!.code, "Sara", "late");
     for (const p of inner.pending.values()) p.created_at -= 11 * 60_000;
     userTypes();
-    expect((await app.answerOpenQuestion(true)).say).toBe("That question ended after 10 minutes, so nothing was done. If you still want it, type the command again.");
+    expect((await app.answerOpenQuestion(true)).say).toBe("That question ended after 10 minutes, so nothing was done. To do it, type the command again.");
     expect(sends()).toEqual([]);
   });
 
@@ -464,7 +464,7 @@ describe("files", () => {
       if (op === "send") throw new RelayCallError(0, "rate_limited", "max 30 messages per minute");
       return offer(50)(op, a);
     };
-    await expect(app.sendFiles(contact("Sara"), null, ["a.md"], "", dir)).rejects.toThrow(/too many messages in one minute/);
+    await expect(app.sendFiles(contact("Sara"), null, ["a.md"], "", dir)).rejects.toThrow(/too many in one minute/);
     expect((await loadState()).files_sent).toEqual([]);
   });
 
@@ -492,7 +492,7 @@ describe("command words", () => {
     expect((await app.runFromHook("message sara: tell her the plan we discussed")).handled).toBe(false);
     expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✓ Sent to /);
     // (The same send again within 30 seconds: it says first that nothing new went out.)
-    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✗ Not sent again[\s\S]*Nothing new was sent\. To send it once more, wait 30 seconds\.$/);
+    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✗ Not sent again[\s\S]*Nothing new was sent \(a moment ago: [^\n]*\)\. To send again, wait 30 s\.$/);
   });
 
   it("a wrong clock is named once in a tool result and always in status", async () => {
@@ -612,6 +612,6 @@ describe("what an older peerlink still sends as a task, or left behind (tasks ar
     const o = { id: ulid(), to: ids.Sara!.code, name: "Sara", relay: RELAY, session: null, sent_at: Date.now() - 60_000, task: true, timeline: [{ state: "started", at: Date.now() - 60_000 }], session_name: "api" } as unknown as OutgoingRecord;
     await updateState((s) => void (s.outgoing = [o]));
     const r = (await inner.onSystemEvent({ t: "system", id: ulid(), to: me.code, ts: Date.now(), event: "peer_closed", text: "", data: { code: ids.Sara!.code, session: END("a"), ids: o.id } })) as { text: string };
-    expect(r.text).toBe("Your message to Sara was not finished: Sara closed session api while it ran. If no answer comes, send the message again.");
+    expect(r.text).toBe("Your message to Sara was not finished: Sara closed session api. If no answer comes, send it again.");
   });
 });

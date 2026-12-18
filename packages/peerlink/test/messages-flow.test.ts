@@ -75,7 +75,7 @@ it("the relay's daily limit for one person: a plain sentence, and status says wh
   expect((await alice.send("Bob", "six")).data.status).toBe("delivered");
   const r = await alice.send("Bob", "seven");
   expect(r.isError).toBe(true);
-  expect(r.text).toContain("Nothing was sent: you sent Bob the most messages allowed for one day. The limit ends at midnight UTC.");
+  expect(r.text).toContain("Not sent: the limit of today for Bob\n\n  It ends at midnight UTC.");
   expect(String((await alice.call("command", { args: "status" })).data.say)).toContain("refused: the daily limit of messages to one person");
   expect((await alice.call("message_status", { message_id: "01ABCDEFGHJKMNPQRSTVWXYZ00" })).text).toContain("Only the newest messages");
 }, 30_000);

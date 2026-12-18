@@ -30,7 +30,7 @@ import { hooksTrusted, userHooks, withServer, withoutServer } from "./codex-user
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
 import { codexState } from "./codex-state.ts";
 import { helpText } from "./help.ts";
-import { off } from "./say.ts";
+import { answer, off } from "./say.ts";
 import { allEndpoints, carryToNextStart, isConversationId, sessionOf } from "./endpoints.ts";
 import { claudeBin, codexHome, packageRoot, readRecord } from "./install.ts";
 import { confirm, line, red, step, wrap } from "./ui.ts";
@@ -38,6 +38,7 @@ import type { SessionApp } from "./session-app.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { runProgram as run } from "./program.ts";
 import { TEST_BUILD } from "./test-build.ts";
+import { screen } from "./screen-gate.ts";
 import { SETUP_LINE } from "./version.ts";
 
 
@@ -59,7 +60,7 @@ export const RECEIVE_LINE = "To receive messages in this session: /reload-plugin
  * peerlink lines does not count there), so the line names this one; with no id, it is the line that Codex prints itself.
  */
 const codexRestart = (session: unknown, then: string): string =>
-  `1. Type: /quit\n2. Run: ${typeof session === "string" && /^[0-9a-f-]{36}$/i.test(session) ? `codex resume ${session}` : "the line that Codex shows then (codex resume ...)"}\n3. If Codex asks, choose "Trust and continue", then "Trust all and continue".\n4. Type: ${then}`;
+  `1  Type: /quit\n2  Run: ${typeof session === "string" && /^[0-9a-f-]{36}$/i.test(session) ? `codex resume ${session}` : "the line that Codex shows then (codex resume ...)"}\n3  If Codex asks: "Trust and continue", then "Trust all and continue"\n4  Type: ${then}`;
 /** Windows with no terminal (VS Code, the desktop app): there /reload-plugins starts no helper in an open conversation. */
 const noTerminal = (): boolean => !["", "cli"].includes(process.env.CLAUDE_CODE_ENTRYPOINT ?? "");
 /**
@@ -82,8 +83,8 @@ export type Activation = "on" | "already" | "shared" | "bad-settings" | null;
 /** The first peerlink command in a project turned peerlink on there. */
 export const ACTIVATED_LINE = "peerlink is on in this project now.\nTo receive messages in this session: /reload-plugins";
 /** The filter ran this with another Node.js, because the one of setup is gone (filter.sh). */
-const REPAIR_LINE = `peerlink needs a repair: the Node.js that it used is gone (an update or a version switch). In a terminal, run: ${SETUP_LINE}. Then type the command again.`;
-export const STILL_WORKING = "peerlink did not finish in 20 seconds, so it stopped. Check your internet connection, then type the command again. For a message, first type: peerlink status (it shows if the message went out).";
+const REPAIR_LINE = `✗ peerlink needs a repair: its Node.js is gone\n\n  To repair it, in a terminal: ${SETUP_LINE}`;
+export const STILL_WORKING = "✗ peerlink stopped after 20 seconds\n\n  Check your internet connection, then type the command again.\n  To see if a message went out: peerlink status";
 /** The worker of a hook (anywhereHookMain): it may work this long, and the hook waits for it this long. */
 const WORKER_MS = 5 * 60_000;
 // (A little over the 20 s of the plugin's hook, which an awake Codex session answers with (throughHelper), and under the 25 s.)
@@ -133,7 +134,7 @@ const HINTS: Record<string, string> = {
   add: "To make an invite link: peerlink invite",
   connect: "To make an invite link: peerlink invite",
   username: "Type one name: peerlink username <name>",
-  accept: "Type the whole invite link: peerlink accept <link> (it starts with https://peerlink-cli.com/i/)",
+  accept: "Type the whole invite link: peerlink accept <link>",
   message: "Type a name, then a colon, then the text: peerlink message <name>: <text>",
   tell: "Type a name, then a colon, then the text: peerlink message <name>: <text>",
   reply: "Type a name, then a colon, then the text: peerlink reply <name>: <text>",
@@ -146,7 +147,7 @@ function hintFor(words: string): string | null {
     return "One invite link is for one person. For each person, type: peerlink invite";
   if (/^(setup|update|uninstall|backup|restore|whoami|version|stats)$/.test(first)) return `"${first}" works only in a terminal. Run there: ${first === "setup" || first === "update" ? SETUP_LINE : `peerlink ${first}`}`;
   if (/^(mute|off|stop|pause|leave)$/.test(first))
-    return `To stop one person's messages to this session: peerlink unshare <name>. To stop them everywhere: peerlink block <name>. To remove peerlink from this computer, run in a terminal: peerlink uninstall`;
+    return answer("What do you want to stop?", { facts: [["One person, in this session", "peerlink unshare <name>"], ["One person, everywhere", "peerlink block <name>"], ["peerlink, in a terminal", "peerlink uninstall"]] });
   return HINTS[first] ?? null;
 }
 
@@ -326,7 +327,7 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
   // A choice (which of Sara's sessions): nothing was sent; a numbered list.
   say = (await withNumbers(app, r, say)).say;
   if (form.kind === "status") say = plainStatus(say);
-  return say;
+  return screen(say, `typed ${form.kind}`, form.kind === "status" ? "report" : form.kind === "help" ? "help" : undefined);
 }
 
 /** Run the command with a 20 s limit, and always stop the one-shot app. */
@@ -390,9 +391,9 @@ async function takeLater(): Promise<string[]> {
 
 /** A command that needs peerlink loaded in this session (the project is on already): the two steps. */
 function loadFirst(words: string, codex: boolean, session?: unknown): string {
-  if (codex) return `This needs peerlink in this session, and Codex loads it only when it starts:\n${codexRestart(session, `peerlink ${words}`)}`;
-  const load = noReload() ? `${newWindow().charAt(0).toUpperCase()}${newWindow().slice(1)}.` : "Type: /reload-plugins";
-  return `peerlink must load in this session first.\n1. ${load}\n2. Type again: peerlink ${words}`;
+  if (codex) return `Codex loads peerlink only when it starts\n\n${codexRestart(session, `peerlink ${words}`).replace(/^/gm, "  ")}`;
+  const load = noReload() ? `${newWindow().charAt(0).toUpperCase()}${newWindow().slice(1)}` : "Type: /reload-plugins";
+  return `peerlink must load in this session first\n\n  1  ${load}\n  2  Type again: peerlink ${words}`;
 }
 
 /**
@@ -403,15 +404,15 @@ function loadFirst(words: string, codex: boolean, session?: unknown): string {
 async function turnOn(cwd: string | null, codex: boolean, session?: unknown): Promise<{ ready: boolean; next: string }> {
   if (codex) {
     const has = (await readAnywhereRecord())?.codexServer !== undefined;
-    return { ready: true, next: has ? `To get messages in this window:\n${codexRestart(session, "peerlink status")}` : `Messages cannot come into Codex: peerlink is not in its settings file. In a terminal, run: ${SETUP_LINE}` };
+    return { ready: true, next: has ? `To get messages in this window:\n${codexRestart(session, "peerlink status")}` : `To get messages in Codex, in a terminal: ${SETUP_LINE}` };
   }
   const on: Activation = cwd ? await activateClaudeProject(cwd).catch(() => null) : null;
   const next =
     on === "on" ? inWindow(ACTIVATED_LINE)
     : on === "already" ? inWindow(RECEIVE_LINE)
-    : on === "shared" ? "This project shares its .claude/settings.local.json through git, so peerlink did not turn itself on here. You can still send messages from here. To receive messages, use peerlink in Codex or in another folder. (That file is for one person: your team can take it out of git with: git rm --cached .claude/settings.local.json)"
-    : on === "bad-settings" ? "peerlink could not turn itself on in this project: .claude/settings.local.json cannot be read or changed. Check that it is yours and has no mistake, then type the command again."
-    : `peerlink could not turn itself on in this project. In a terminal, run: ${SETUP_LINE}`;
+    : on === "shared" ? "peerlink is off here: .claude/settings.local.json is in git"
+    : on === "bad-settings" ? "peerlink is off here: check .claude/settings.local.json"
+    : `peerlink is off here\n\n  To turn it on, in a terminal: ${SETUP_LINE}`;
   return { ready: on === "on" || on === "already", next };
 }
 
@@ -488,7 +489,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const here = process.env.CLAUDE_PROJECT_DIR || at;
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : here && oneSpelling(here);
   if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && form.kind !== "email" && !/^(?:message|tell|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
-    return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
+    return block("✗ Not done again\n\n  Already done a moment ago. To do it again, wait 30 seconds.");
   // The fence (fence.ts): while another session works on a message that can start programs, a typed line here can be
   // keys of a program of that turn. Nothing opens, answers or sends, and peerlink is not turned on here for it.
   const fenced = form.kind === "help" || form.kind === "status" ? null : await (await import("./fence.ts")).fenceInTerminal(form.words);

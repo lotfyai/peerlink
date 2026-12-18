@@ -220,7 +220,7 @@ export async function handOver(word: "setup" | "update", rest: string[]): Promis
   const [file, args] = newer
     ? [process.execPath, [path.join(newer.root!, "dist", "cli.js"), "setup", ...rest]]
     : [process.env.PEERLINK_NPX || "npx", ["-y", `peerlink-cli@${npmTag()}`, "setup", ...rest]];
-  if (process.stdout.isTTY) process.stdout.write(newer ? `\n  peerlink ${newer.version} is on this computer (${newer.file}): it does the setup.\n` : `\n  Getting the newest peerlink: ${setupLine()}\n`);
+  if (process.stdout.isTTY) process.stdout.write(newer ? `\n  The newer peerlink ${newer.version} on this computer does the setup\n` : `\n  Getting the newest peerlink: ${setupLine()}\n`);
   let start: { file: string; args: string[] };
   try {
     start = newer ? { file, args } : startable(file, args);
@@ -234,7 +234,7 @@ export async function handOver(word: "setup" | "update", rest: string[]): Promis
     process.on("SIGINT", quiet);
     c.on("error", () => {
       process.off("SIGINT", quiet);
-      process.stderr.write(`peerlink: npx was not found. Install Node.js 20 or newer from https://nodejs.org, then run: ${setupLine()}\n`);
+      process.stderr.write("peerlink: npx was not found\n\n  To fix it: install Node.js 20 or newer from https://nodejs.org\n");
       resolve(1);
     });
     c.on("exit", (n, signal) => {

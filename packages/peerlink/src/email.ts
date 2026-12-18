@@ -6,7 +6,8 @@ import { emailOf, emailTypo, emailWork, mailCodeOf, maskEmail, type EmailAddress
 import type { Identity } from "./identity.ts";
 import { MAX_POW_BITS, RelayCallError, RelayHttp, solvePow } from "./relay-client.ts";
 import { updateState } from "./store.ts";
-import { NOT_TYPED, clearCodeOpen, codeOnItsWay, markCodeOpen, mine as orgMine, orgCodeError, orgCodeProblem, orgJoined } from "./org.ts";
+import { answer, done, failed, step } from "./say.ts";
+import { MAIL_BUDGET, MAIL_DOWN, NETWORK_LIMIT, NOT_TYPED, PUBLIC_BOX, clearCodeOpen, codeOnItsWay, codeWait, markCodeOpen, mine as orgMine, noMailThere, orgCodeError, orgCodeProblem, orgJoined, wrongCode } from "./org.ts";
 
 export interface EmailNow {
   email: boolean;
@@ -31,7 +32,7 @@ export interface EmailAnswer {
   typo?: string;
 }
 
-export const NO_MAIL = "This peerlink server sends no mail, so your username works on one computer. To move it, run in a terminal: peerlink backup";
+export const NO_MAIL = answer("This peerlink server sends no mail", { notes: ["Your username works on this computer only."], next: step("move it, in a terminal", "peerlink backup") });
 const USE = "To check an address: peerlink email <your address>";
 const no = (say: string): EmailAnswer => ({ say, ok: false });
 const day = (t: number): string => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
@@ -67,25 +68,27 @@ export async function emailReport(id: Identity, username: string | null | undefi
   const now = await emailNow(id);
   if (!now || (!now.can && !now.email)) return no(NO_MAIL);
   if (!username && !now.email) return no("First choose a username: peerlink username <name>");
-  if (!now.email) return { ok: true, say: `Your email is for one thing: using ${username} on another computer. That comes in a later version; now you can check the address.\npeerlink does not keep the address, and never sends news.\n${USE}` };
+  if (!now.email) return { ok: true, say: answer(`${username} has no checked email yet`, { notes: ["peerlink does not keep the address, and never sends news."], next: USE }) };
   const { hint } = await remember(() => {});
-  const shown = hint ?? "an address that you typed on another installation";
   return {
     ok: true,
-    say: `Email: ${shown}, checked on ${day(now.at)}.${now.off_at ? ` It will be removed on ${day(now.off_at)}. To keep it: peerlink email <the same address>` : ""}\nTo change it: peerlink email <new address> <old address>\nTo remove it: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)`,
+    say: answer(`Your email ${hint ? `${hint} ` : ""}is checked`, {
+      notes: [now.off_at ? `It will be removed on ${day(now.off_at)}.` : `Checked on ${day(now.at)}.`],
+      next: now.off_at ? step("keep it", "peerlink email <the same address>") : step("remove it", "peerlink email off"),
+    }),
   };
 }
 
 const CLEAR: Record<string, string> = {
   email_off: NO_MAIL,
   need_username: "First choose a username: peerlink username <name>",
-  public_mailbox: "Everybody can open this mailbox. Use a mailbox that only you can open.",
-  mail_down: "The mail could not be sent, so nothing was changed. Try again in a few minutes.",
-  mail_budget: "peerlink cannot send more mail today. Try again tomorrow. Everything else works.",
-  no_code: "There is no open code on this computer, so nothing was changed. To get one: peerlink email <your address>",
-  code_old: "The code is older than 15 minutes, so nothing was changed. To get a new one: peerlink email <your address>",
-  code_dead: "Too many wrong codes, so this code does not work any more. To get a new one: peerlink email <your address>",
-  email_taken: "This address belongs to another username, so nothing was changed. Use another address.",
+  public_mailbox: PUBLIC_BOX,
+  mail_down: MAIL_DOWN,
+  mail_budget: MAIL_BUDGET,
+  no_code: answer(failed("No code waits on this computer"), { next: step("get one", "peerlink email <your address>") }),
+  code_old: answer(failed("The code is older than 15 minutes"), { next: step("get a new one", "peerlink email <your address>") }),
+  code_dead: answer(failed("Too many wrong codes: this code is dead"), { next: step("get a new one", "peerlink email <your address>") }),
+  email_taken: answer(failed("This address belongs to another username"), { notes: ["Use another address."] }),
 };
 
 /** What the server said, as one sentence for the person. Never the address. */
@@ -95,14 +98,14 @@ function problem(e: unknown): EmailAnswer {
   const again = (say: string): EmailAnswer => ({ ...no(say), again: true });
   if (e.code === "public_mailbox" || e.code === "email_taken") return again(CLEAR[e.code]!);
   if (CLEAR[e.code]) return no(CLEAR[e.code]!);
-  if (e.code === "code_wrong") return again(`✗ Not the code from the newest mail\n\n  ${Number(m) === 1 ? "1 try is" : `${Number(m) || "Some"} tries are`} left. Type the 8 digits again.`);
-  if (e.code === "code_wait") return no(`A code was sent less than a minute ago. Look in your mail, or try again in ${Number(m) || 60} seconds.`);
+  if (e.code === "code_wrong") return again(wrongCode(Number(m)));
+  if (e.code === "code_wait") return no(codeWait(Number(m)));
   if (e.code === "mail_limit")
-    return no(/network/.test(m) ? "Many codes were asked from this network today. Try again tomorrow." : /wrong/.test(m) ? "You typed a wrong address 5 times today. Try again tomorrow." : "You asked for many codes today. Try again tomorrow.");
-  if (e.code === "no_mail_there") return again(/domain/.test(m) ? "This address cannot get mail: its domain (the part after @) takes none. Check the address." : "Mail to this address does not arrive. Check it, or use another address.");
+    return no(/network/.test(m) ? NETWORK_LIMIT : /wrong/.test(m) ? answer(failed("You typed a wrong address 5 times today"), { notes: ["Try again tomorrow."] }) : "You asked for many codes today. Try again tomorrow.");
+  if (e.code === "no_mail_there") return again(noMailThere(m));
   if (e.code === "bad_address") return again("This is not a mail address, so nothing was sent.");
   if (e.code === "same_email") return { ok: true, say: "This address is checked already. It stays." };
-  if (e.code === "old_wrong") return no("The old address is not right, so nothing was changed. You have 5 tries a day.");
+  if (e.code === "old_wrong") return no(answer(failed("The old address is not right"), { notes: ["You have 5 tries a day."] }));
   return no(`Nothing was changed: ${m}`);
 }
 
@@ -145,17 +148,16 @@ async function opened(hint: string): Promise<void> {
 async function send(id: Identity, a: EmailAddress, bits: number, old?: string): Promise<EmailAnswer> {
   const ts = Date.now();
   const nonce = solvePow(emailWork(id.code, a.exact, ts), bits);
-  const r = (await new RelayHttp(id.relay!, id).op("email_start", { address: a.exact, ts, nonce, ...(old ? { old } : {}) })) as { from?: unknown };
+  await new RelayHttp(id.relay!, id).op("email_start", { address: a.exact, ts, nonce, ...(old ? { old } : {}) });
   // One open code at a time: an org code that waited is replaced by this one.
   await updateState((s) => {
     if (s.org?.open) delete s.org;
   });
-  const from = emailOf(r.from)?.exact;
   return {
     ok: true,
     sent: true,
     // (One answer in peerlink's form: the head, the facts, the next step last. The same as the org's mail, org.ts.)
-    say: codeOnItsWay(from ? ` The sender is ${from}.` : ""),
+    say: codeOnItsWay(maskEmail(a)),
   };
 }
 
@@ -195,17 +197,25 @@ export async function emailOff(id: Identity, typed: string | null, later = false
     if (!now?.email) return { ok: true, say: "Your username has no email, so nothing was changed." };
     if (typed === null && !later) {
       const { hint } = await remember(() => {});
-      return { ok: true, say: `To remove the email now, type it${hint ? ` (${hint})` : ""}: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later` };
+      return {
+        ok: true,
+        say: answer(`To remove your email${hint ? ` ${hint}` : ""}, type it`, {
+          facts: [
+            ["Now", "peerlink email off <address>"],
+            ["Forgot it", "peerlink email off later"],
+          ],
+        }),
+      };
     }
     const a = typed === null ? null : emailOf(typed);
     if (typed !== null && !a) return no("This is not a mail address, so nothing was changed.");
     const r = (await new RelayHttp(id.relay!, id).op("email_off", a ? { address: a.exact } : {})) as { email?: unknown; off_at?: unknown };
-    if (r.email === true) return { ok: true, say: `Your email will be removed on ${day(Number(r.off_at))}. To keep it: peerlink email <the same address>` };
+    if (r.email === true) return { ok: true, say: answer(done(`Your email will be removed on ${day(Number(r.off_at))}`), { next: step("keep it", "peerlink email <the same address>") }) };
     await remember((e) => {
       delete e.hint;
       delete e.open;
     });
-    return { ok: true, say: "Your email is removed, and the server deleted what it kept of it. Your username stays, on this computer only." };
+    return { ok: true, say: answer(done("Your email is removed"), { notes: ["The server deleted it. Your username stays, on this computer only."] }) };
   } catch (e) {
     return problem(e);
   }
@@ -221,7 +231,7 @@ export async function emailCommand(id: Identity, words: string, username: string
   const digits = /^[\d\s٠-٩۰-۹-]+$/.test(w);
   // Never a question with yes or no instead: the agent would have to say the address.
   if (!typed && digits && (await orgMine())?.open) return no(NOT_TYPED);
-  if (!typed) return no(`For your privacy, the agent does not handle your address or its code, and nothing was changed. Type the line yourself: peerlink email ${/^off\b/i.test(w) ? "off" : "<your address>"}`);
+  if (!typed) return no(answer(failed("For your privacy, type this line yourself"), { notes: ["The agent never handles your address or its code."], next: `peerlink email ${/^off\b/i.test(w) ? "off" : "<your address>"}` }));
   if (/^later$/i.test(w)) return no(USE);
   const off = /^off(?:\s*:)?(?:\s+(.*))?$/is.exec(w);
   if (off) {

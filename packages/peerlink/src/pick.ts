@@ -2,7 +2,7 @@
 // takes a row. For every window that cannot draw a list of its own (Codex, VS Code, Antigravity, OpenCode, a terminal).
 import { UserError, agentWord } from "./app.ts";
 import { typedName } from "./names.ts";
-import { answer, failed, step } from "./say.ts";
+import { answer, done, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { randomBytes } from "node:crypto";
 import { withAnswers } from "./yesno.ts";
@@ -112,7 +112,7 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
   const max = MAX + (all.length > listed.length ? 1 : 0);
   const options = all.slice(0, max);
   // (A longer list is cut, and says so: SEL-025.)
-  const cut = all.length > max ? `\n  ${all.length - max} more ${all.length - max === 1 ? "is" : "are"} not shown. For one of them, type its name in the line.` : "";
+  const cut = all.length > max ? `\n  ${all.length - max} more ${all.length - max === 1 ? "is" : "are"} not shown. To reach one, type its name.` : "";
   if (!options.length) {
     // A question with yes or no: its rows are the list now (yesno.ts), and the list before it closes.
     const asked = await withAnswers(app, r, say, byAgent);
@@ -204,8 +204,8 @@ export const NUMBER = /^(\d{1,2})\s*(?::\s*([\s\S]*))?$/;
  */
 export function notNowAnswer(rows: readonly string[]): string {
   return rows.some((r) => /^(?:message|msg|tell|reply|send|file|files)\b/i.test(r.trim()))
-    ? answer(failed("Not sent"), { notes: ['You chose "Not now".'] })
-    : answer("Nothing was done", { notes: ["You chose to change nothing."] });
+    ? answer(failed("Not sent"))
+    : answer(done("Nothing changed"));
 }
 
 /** The words that show a list again, from its first row ("message sara/payments:" is "message"). */
@@ -220,11 +220,11 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   const m = NUMBER.exec(words.trim().replace(/^peerlink\s+/i, ""));
   if (!m) return words;
   const list: PickList | undefined = (await loadState()).picks?.[app.session];
-  if (!list) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message");
+  if (!list) throw new UserError(answer(failed("No list is open in this session"), { next: step("see who you can write to", "peerlink message") }));
   // The newest list is the agent's: the person did not see it from peerlink, and the list that they saw is closed.
   if (list.agent)
     throw new UserError(
-      `Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n${list.then
+      `${failed("A number does not choose a row of your agent's list")}\n\n  To choose one, type its words:\n${list.then
         .slice(0, MAX)
         .map((t) => `    peerlink ${oneLine(t)}`)
         .join("\n")}`,
@@ -233,14 +233,14 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   if (Date.now() - list.at > OPEN_MS) throw new UserError(answer(failed("That list is not open any more"), { next: step("see it again", `peerlink ${list.show ?? showOf(list.then[0] ?? "")}`) }));
   const row = list.then[Number(m[1]) - 1];
   // A yes or no is never a row: a message that waits is answered by its own words (ask.ts).
-  if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError(`There is no open list in this session, so nothing was done.\n${/#/.test(row) ? "To see the message that waits: peerlink inbox" : "To answer the question: peerlink yes   or   peerlink no"}`);
-  if (!row) throw new UserError(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}, so nothing was done. Type a number from 1 to ${list.then.length}.`);
+  if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError(answer(failed("No list is open in this session"), { next: /#/.test(row) ? step("see the message that waits", "peerlink inbox") : step("answer the question", "peerlink yes   or   peerlink no") }));
+  if (!row) throw new UserError(answer(failed(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}`), { notes: [`Type a number from 1 to ${list.then.length}.`] }));
   const text = m[2]?.trim() ?? "";
   if (row.endsWith(":")) {
     if (!text && list.text) return `${row} ${list.text}`;
-    if (!text) throw new UserError(`Write your text after the number: peerlink ${m[1]}: <text>\nIt goes to ${row.replace(/^\S+\s+|:$/g, "")}.`);
+    if (!text) throw new UserError(answer(`Write your text after the number`, { notes: [`It goes to ${row.replace(/^\S+\s+|:$/g, "").slice(0, 60)}.`], next: step("write it", `peerlink ${m[1]}: <text>`) }));
     return `${row} ${text}`;
   }
-  if (text) throw new UserError(`Row ${m[1]} takes no text, so nothing was done. Type: peerlink ${m[1]}`);
+  if (text) throw new UserError(answer(failed(`Row ${m[1]} takes no text`), { next: step("choose it", `peerlink ${m[1]}`) }));
   return row;
 }

@@ -78,7 +78,7 @@ describe("a message that waits", () => {
     await agentSays(sara, "Shall I run the tests?");
     const r = await types(sara, "yes");
     // peerlink itself shows what is open.
-    expect(String(r!.notice)).toMatch(/^peerlink: your "yes" did not answer this open question, so nothing was done:\nA message to Ali[^\n]* waits:\n> the secret plan of the second quarter\nTo say yes to it: peerlink yes$/);
+    expect(String(r!.notice)).toMatch(/^peerlink: your "yes" answered nothing, so nothing was done:\nA message to Ali[^\n]* waits:\n> the secret plan of the second quarter\nTo say yes to it: peerlink yes$/);
     const no = await confirm(sara, held.data.confirm_id);
     expect(no.text).toContain("peerlink yes");
     expect((await tool(sara, "yes")).isError).toBe(true);
@@ -149,7 +149,7 @@ describe("the agent opens nothing by itself", () => {
     expect(await shares()).toEqual([]);
     const asks: Array<[string, RegExp]> = [
       ["share with ali ask first", /^Share this session \("payments"\) with Ali\?\n\n {2}Each message waits for your yes\.\n {2}To answer: peerlink yes {3}or {3}peerlink no$/],
-      ["webhook deploy", /^Make a URL for the webhook "deploy"\?\n\n {2}Every event that is sent to it wakes this session \("payments"\)\./],
+      ["webhook deploy", /^Make a URL for the webhook "deploy"\?\n\n {2}Each event wakes "payments"\./],
       ["accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", /^Accept this invite link\?[\s\S]*AbCdEfGhIjKlMnOpQrStUv/],
     ];
     for (const [cmd, say] of asks) {
@@ -167,7 +167,7 @@ describe("the agent opens nothing by itself", () => {
     for (const [name, args] of [["accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv" }], ["save_contact", { name: "Eve", code: "pl-AAAA-AAAA" }], ["accept_request", { code: "pl-AAAA-AAAA" }], ["create_hook", { name: "ci", instruction: "Fix it and push.", allowed_commands: ["npm test"] }], ["rotate_hook", { name: "ci" }]] as const) {
       const r = await sara.call(name, args);
       expect(r.data.status, `${name}: ${r.text}`).toBe("needs_confirmation");
-      if (name === "create_hook") expect(r.data.say).toMatch(/Then your agent does this: Fix it and push\.\n[\s\S]*run these exact commands with no question:\n {4}npm test/);
+      if (name === "create_hook") expect(r.data.say).toMatch(/Then your agent does this:\n {4}│ Fix it and push\.\n[\s\S]*run these exact commands with no question:\n {4}npm test/);
     }
   }, 60_000);
 
@@ -217,7 +217,7 @@ describe("one open question at a time: a line of the person's own ends every old
     await agentSays(sara, String(q.data.say));
     // One own line that is no yes or no.
     expect(await line("sessions")).not.toMatch(/Share this session/);
-    expect(await line("yes")).toBe("There is no open question from peerlink (a question ends after 10 minutes, and when the session starts again), so nothing was done.");
+    expect(await line("yes")).toBe("There is no open question from peerlink, so nothing was done.");
     expect(await line("yes")).not.toMatch(/Share this session|can write to this session/);
     const late = await confirm(sara, q.data.confirm_id);
     expect(late.isError).toBe(true);
@@ -238,7 +238,7 @@ describe("one open question at a time: a line of the person's own ends every old
     const q = await tool(sara, "share with ali ask first");
     await agentSays(sara, String(q.data.say));
     await line("share sara");
-    expect(await line("yes")).toBe("There is no open question from peerlink (a question ends after 10 minutes, and when the session starts again), so nothing was done.");
+    expect(await line("yes")).toBe("There is no open question from peerlink, so nothing was done.");
   }, 90_000);
 
   it("a question answered at once still works", async () => {
