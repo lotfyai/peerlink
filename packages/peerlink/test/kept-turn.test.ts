@@ -2,7 +2,7 @@
 // notice nothing: the message is read one time, its sender hears it, and the guard of the turn stays.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { NOT_KNOWN } from "../src/keep.ts";
@@ -201,4 +201,84 @@ describe("a call of the agent, and a kill before its answer", () => {
     const also = arrived.filter((n, i) => n === 1 && !sure.includes(i)).length;
     console.log(`30 messages, each call with a kill: ${sure.length} answered "delivered" or "queued" (all arrived one time), ${unknown} answered "not known" (${also} of these arrived, one time), ${refused.length} refused (the question was lost with the helper; none arrived), 0 arrived two times`);
   }, 240_000);
+});
+
+describe("one time, also after a kill (the release gate's group D)", () => {
+  // (People of their own: these tests kill helpers again and again.)
+  let ann: Peer;
+  let ben: Peer;
+  const dHomes: string[] = [];
+  beforeAll(async () => {
+    for (const n of ["dann", "dben"]) dHomes.push(await newHome(n));
+    initIdentity(dHomes[0]!, relay.url, "Ann");
+    initIdentity(dHomes[1]!, relay.url, "Ben");
+    ann = await startPeer(dHomes[0]!, "main");
+    ben = await startPeer(dHomes[1]!, "work", KEPT);
+    await ben.call("accept_invite", { link: (await ann.call("create_invite", { name: "Ben" })).data.link });
+    await ann.waitEvent((e) => /accepted/.test(e.content)).catch(() => {});
+  }, 60_000);
+  afterAll(async () => {
+    for (const p of [ann, ben]) await p?.close().catch(() => {});
+    for (const h of dHomes) await fs.rm(h, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const annStates = async (id: string): Promise<string[]> => ((await ann.call("message_status", { message_id: id })).data.messages[0].timeline as Array<{ state: string }>).map((x) => x.state);
+  it("NODATA-101: the helper is killed after the server handed it the message and before its line: the sender's same id goes again, the next helper gives it, one turn", async () => {
+    const bob2 = await startPeer(dHomes[1]!, "work2", { ...KEPT, PEERLINK_TEST_DIE_BEFORE_LINE: "1" });
+    try {
+      const s = await ann.send("Ben", "saved, then a kill", { session: "work2" });
+      const id = s.data.msg_id as string;
+      // The helper died before the line; the keeper started the next one, and the sender's helper sent the same id again.
+      expect(["delivered", "unknown"], s.text).toContain(s.data.status);
+      await until(async () => existsSync(path.join(dHomes[1]!, "run", "died-before-line")));
+      // The next helper took it (its id is in the list of this window), and shows it one time: as an event at once, or
+      // kept for the agent's next prompt (a helper that just started waits for the channel).
+      const seenIds = () => Object.keys((JSON.parse(readFileSync(path.join(dHomes[1]!, "state.json"), "utf8")) as { sessions?: Record<string, { seen?: Record<string, number> }> }).sessions?.work2?.seen ?? {});
+      await until(async () => seenIds().includes(id), 20_000);
+      const prompt = await hook(bob2, "signal.mjs", ["UserPromptSubmit"], { prompt: "what came?" });
+      const shown = bob2.events.filter((e) => e.content === "saved, then a kill").length + (prompt.out.includes("saved, then a kill") ? 1 : 0);
+      expect(shown).toBeLessThanOrEqual(1);
+      await hook(bob2, "signal.mjs", ["Stop"], {});
+      await hook(bob2, "signal.mjs", ["UserPromptSubmit"], { prompt: line(id, "saved, then a kill") });
+      await hook(bob2, "signal.mjs", ["Stop"], {});
+      await until(async () => (await annStates(id)).includes("done"));
+      expect((await annStates(id)).filter((x) => x === "done")).toHaveLength(1);
+    } finally {
+      await bob2.close().catch(() => {});
+    }
+  }, 90_000);
+
+  it("RETRY-031 (smaller): 40 messages while the receiver's helper is killed every few messages: each arrives at most one time, and each 'delivered' one arrived", async () => {
+    const texts: string[] = [];
+    const answers: string[] = [];
+    const ids: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      const t = `chaos ${i}`;
+      texts.push(t);
+      if (i % 7 === 3)
+        try {
+          process.kill(helperOf(ben), "SIGKILL");
+        } catch {
+          /* the helper of a kill before has not written its file yet */
+        }
+      const r = await ann.send("Ben", t);
+      answers.push(String(r.data.status));
+      ids.push(String(r.data.msg_id ?? ""));
+    }
+    await until(async () => /online/.test(String((await ben.call("command", { args: "status" })).data.say)), 30_000);
+    await new Promise((r) => setTimeout(r, 3000));
+    // (Each id is taken one time by the window's list; a helper that just started keeps a line for the next prompt.)
+    const seen = new Set(Object.values((JSON.parse(readFileSync(path.join(dHomes[1]!, "state.json"), "utf8")) as { sessions?: Record<string, { seen?: Record<string, number> }> }).sessions ?? {}).flatMap((x) => Object.keys(x.seen ?? {})));
+    for (const [i, t] of texts.entries()) {
+      expect(ben.events.filter((e) => e.content === t).length, t).toBeLessThanOrEqual(1);
+      if (answers[i] === "delivered") expect(seen.has(ids[i]!), `${t} was delivered`).toBe(true);
+    }
+  }, 180_000);
+
+  // NODATA-102, 152, 153 need the turn number of access-rows (turnNumber): `SessionApp.turnNumber()` (beside
+  // guardedTurnRuns()), and "turn" in the helper's answer to the prompt hook and in the guard file (run/taint-*.json,
+  // written by signal.mjs); it grows by one at each prompt that starts a new turn. The helper then saves "started by turn
+  // X" before it says "go", and a second line with that id gets "drop". The integrator turns these on after the join.
+  it.skip("NODATA-102 (needs the turn number of access-rows (turnNumber)): killed between 'line written' and 'marked as given', 100 times: one turn for each message", () => {});
+  it.skip("NODATA-152 (needs the turn number of access-rows (turnNumber)): a promise 'I do not know this id' refuses the copy that comes later", () => {});
+  it.skip("NODATA-153 (needs the turn number of access-rows (turnNumber)): a line written two times starts one turn; the second gets 'drop'", () => {});
 });

@@ -22,6 +22,7 @@ import { decide } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
+import { TEST_BUILD } from "./test-build.ts";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
@@ -3341,6 +3342,11 @@ export class SessionApp extends PeerApp {
 
   /** One event goes to the agent now, or it is kept and announced (a turn runs, the agent has no channel, a hook was not ready). */
   private async hand(id: string, kind: Envelope["kind"], from: string, out: Out, who: Origin | null): Promise<void> {
+    // (Tests: the helper dies one time right before the line of a message, after the server handed it over, NODATA-101.)
+    if (TEST_BUILD && process.env.PEERLINK_TEST_DIE_BEFORE_LINE === "1" && kind === "peer" && !existsSync(path.join(runDir(), "died-before-line"))) {
+      writeFileSync(path.join(runDir(), "died-before-line"), "");
+      process.kill(process.pid, "SIGKILL");
+    }
     if (this.notYet(id, out.meta)) return void (await this.keep(id, from, out.meta.from_name ?? from, out));
     if (this.waitsForTurn(out.meta) || !(await this.push(out.content, out.meta))) {
       await this.keep(id, kind === "system" ? "system" : from, out.meta.from_name ?? from, out);
