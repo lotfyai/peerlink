@@ -105,23 +105,23 @@ describe("a row whose line needs one more value never runs: it fills the box and
 });
 
 describe("each row gives the line that its words say", () => {
-  it('"share": a contact, a connected chat app, a new chat app (connect and share), a service', () => {
+  it('"share": a contact, a connected chat app, a new chat app (connect it first, as the hook\'s list), a service', () => {
     expect(table("peerlink share ")).toEqual([
       ["sara", "share sara"],
       ["eve", "share eve"],
       ["claude chat", "share claude chat"],
-      ["another chat app", "mcp start ask first"],
+      ["another chat app", "mcp start"],
       ["a service", "webhook start"],
     ]);
-    // No chat app connected yet: the row names it, and the line both connects and shares.
+    // No chat app connected yet: the row names it, and the line connects one (the same line as the hook's share list).
     expect(table("peerlink share ", names([]))).toEqual([
       ["sara", "share sara"],
       ["eve", "share eve"],
-      ["a chat app", "mcp start ask first"],
+      ["a chat app", "mcp start"],
       ["a service", "webhook start"],
     ]);
     // Its about text says what happens.
-    expect(complete("peerlink share a", names([]))!.rows.map((r: Row) => r.about)).toEqual(["Claude, ChatGPT: connect it, then it can write here (Ask first)", "GitHub, Stripe, a script: a webhook wakes this session"]);
+    expect(complete("peerlink share a", names([]))!.rows.map((r: Row) => r.about)).toEqual(["Claude, ChatGPT: connect it first, then share with it", "GitHub, Stripe, a script: a webhook wakes this session"]);
   });
 
   it('"message": each shared session and my own; a contact with no session asks for access, and its row says so', () => {
