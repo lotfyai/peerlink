@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { decide, decidePatch, folderProblem, isSafeCommand, isSecretPath, mentionsSecret, noProject, opensInbox, persistentKind, shellTouchesSecret, wideFolder } from "../../../plugin/hooks/guard.mjs";
 import { dropOldLevels, readApproval, writeApproval } from "../../../plugin/hooks/approval.mjs";
-import { findHelpers } from "../../../plugin/hooks/lib.mjs";
+import { findHelpers, receivedHome } from "../../../plugin/hooks/lib.mjs";
 import { antigravityGuard } from "../src/antigravity-hook.ts";
 import { guardDecision, setup, setupNode, type OcContext } from "../src/opencode-plugin.ts";
 import { brokenSettings } from "../src/session-app.ts";
@@ -266,12 +266,13 @@ describe("the user's own settings", () => {
 describe("a received file opened by the agent itself", () => {
   it("is seen for read tools and for shell commands, in every spelling of the inbox", () => {
     process.env.PEERLINK_HOME = path.join(tmp, "ph", ".peerlink");
-    const inbox = path.join(process.env.PEERLINK_HOME, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0");
+    // (The folder of received files: lib.mjs receivedHome, outside peerlink's own folder.)
+    const inbox = path.join(receivedHome(), "01JABCDEFGHJKMNPQRSTVWXYZ0");
     expect(opensInbox({ file_path: path.join(inbox, "notes.md") }, cwd)).toBe(true);
     expect(opensInbox({ command: `cat ${inbox}/notes.md` }, cwd)).toBe(true);
     expect(opensInbox({ command: ["cat", `${inbox}/notes.md`] }, cwd)).toBe(true);
     expect(opensInbox({ command: "cat notes.md" }, inbox)).toBe(true);
-    expect(opensInbox({ command: "cat ~/.peerlink/inbox/x/notes.md" }, cwd)).toBe(true);
+    expect(opensInbox({ command: `cd ${path.dirname(inbox)} && ls` }, cwd)).toBe(true);
     expect(opensInbox({ command: "npm test" }, cwd)).toBe(false);
     expect(opensInbox({ command: "grep -n inbox src/mail.ts" }, cwd)).toBe(false);
     expect(opensInbox({ file_path: "src/inbox.ts" }, cwd)).toBe(false);
@@ -393,7 +394,7 @@ describe("the OpenCode plugin with a fake OpenCode", () => {
       for (let i = 0; i < 50 && got.filter((m) => m.event === "Stop").length === stops; i++) await new Promise((r) => setTimeout(r, 20));
       expect(may("child", "shell", ["npm test"])).toBe("allow");
       // The agent opens a received file in the user's own turn: that call runs, the rest of the turn is guarded.
-      expect(may("main", "read", [path.join(home, "inbox", "x", "notes.md")])).toBe("allow");
+      expect(may("main", "read", [path.join(receivedHome(), "x", "notes.md")])).toBe("allow");
       expect(may("main", "shell", ["npm test"])).toBe("deny");
       expect(await has((m) => m.event === "UntrustedRead")).toBe(true);
     } finally {

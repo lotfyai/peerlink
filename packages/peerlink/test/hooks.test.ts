@@ -344,21 +344,9 @@ describe("a file with an event", () => {
     expect(e.meta.file_name).toBe("report.md");
     const saved = /runs: (.+)$/m.exec(e.content)![1]!;
     expect(await fs.readFile(saved, "utf8")).toContain("# 1 failed");
-    // In the turn of this webhook, the session may put it into the project; in a turn of another one it may not.
-    const turn = (name: string) => p.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, exact: true, from: name, hook: name, msg_ids: [e.meta.msg_id], sources: [{ kind: "hook", name }] });
-    const work = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-hookfile-")));
-    p.userTurns = false; // (else each call of this helper is a turn of the person)
-    await turn("report");
-    const ok = await p.call("command", { args: `save report.md as ${work}/reports/` });
-    expect(ok.isError, ok.text).toBeFalsy();
-    expect(await fs.readFile(path.join(work, "reports", "report.md"), "utf8")).toContain("# 1 failed");
-    expect((await p.call("command", { args: `save report.md as ${work}/run.sh` })).isError).toBe(true);
-    await p.signal({ event: "Stop", last: "ok" });
-    await turn("deploy");
-    expect((await p.call("command", { args: `save report.md as ${work}/a.md` })).isError).toBe(true);
-    await p.signal({ event: "Stop", last: "ok" });
-    p.userTurns = true;
-    await fs.rm(work, { recursive: true, force: true });
+    // The event names no step to save it: the agent copies the file with its own tools, within the guard.
+    expect(e.content).toContain("To put it into this folder, copy it from there with your own tools.");
+    expect(e.content).not.toMatch(/command tool with: save/);
   }, 30_000);
 
   it("the line in the session: the name is cleaned, and the turn is still known as one of this webhook", () => {

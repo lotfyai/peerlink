@@ -36,13 +36,13 @@ import { mcpCommand } from "./mcp.ts";
 import { chatHint, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
 import { chatApp, chatApps, usedChat } from "./chat-store.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
-import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
 import { NUMBER, fromNumber, notNowAnswer, recipients } from "./pick.ts";
-import { hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
+import { hasPicture, withoutPictures } from "./pictures.ts";
+import { findAttachments, mayAttach } from "./attach.ts";
 import { helpText } from "./help.ts";
-import { goneAnswer } from "./gone.ts";
+import { goneAnswer, oldFileAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
 import { shareWish, type Wish } from "./wish.ts";
 import { ROW_TEXT, rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
@@ -208,19 +208,6 @@ async function whoList(app: SessionApp, keep: string | null = null, lastOne: str
   return { say: note ? answer(question, { notes: [note] }) : question, choose: { question, options }, ...(keep ? { keep } : {}) };
 }
 
-/** "send a.png" with no name: the people who can get it (no session of my own: a file goes to a person). */
-async function whoGetsFile(app: SessionApp, files: string, lastOne: string | null): Promise<Record<string, unknown>> {
-  const options = (await recipients(app)).filter((o) => !/ {3}yours\b/.test(o.label)).map((o) => ({ label: o.label, then: `file ${o.then.replace(/^message\s+|:$/g, "")}: ${files}` }));
-  const at = lastOne ? options.findIndex((o) => o.label.toLowerCase() === lastOne.toLowerCase() || (!lastOne.includes("/") && o.label.toLowerCase().startsWith(`${lastOne.toLowerCase()}/`))) : -1;
-  if (at >= 0) {
-    const [row] = options.splice(at, 1);
-    options.unshift({ ...row!, label: `${row!.label}   (the last one)` });
-  }
-  if (!options.length) return { say: (await loadContacts()).some((c) => !c.blocked) ? "No contact shared a session with you yet. To ask for one: peerlink ask <name> for access" : "You have no contacts yet. To invite someone: peerlink invite" };
-  const question = `Who gets ${clip(files)}?`;
-  return { say: question, choose: { question, options } };
-}
-
 /** A name of my org list, only looked at: nothing is saved. */
 async function peek(app: SessionApp, words: string): Promise<Contact | null> {
   return colleague(app, words, true).catch(() => null);
@@ -356,9 +343,11 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `${/ 
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
-  // A pasted or dragged picture in a message or a file line ("[Image #1]"): it goes with the line (pictures.ts).
-  if (hasPicture(input)) {
-    const p = await withPictures(app, input, typed);
+  // Files in a message line: a pasted or dragged picture ("[Image #1]", pictures.ts), "@path", a dragged path
+  // (attach.ts). They go with the text, as one message.
+  const own = typed || app.typedCommand(input);
+  if (hasPicture(input) || mayAttach(input, own)) {
+    const p = await withAttachments(app, input, typed, own);
     if (p) return p;
   }
   // The line that takes access away, exactly as the person typed it a moment ago, passed on by an agent that has no
@@ -378,51 +367,75 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
 }
 
 /**
- * "message sara: the logo [Image #1]", "send sara the file [Image #2]", "reply: like this [Image #1]": each picture of the
- * line is found (the person's file first, then the clipboard, then Claude Code's copy) and goes as a file, with the text.
- * The answer says which one went. null: no line of these (the line runs as it is).
+ * "message sara: the logo [Image #1]", "message sara: notes @docs/notes.md", "reply: like this [Image #1]", a dragged
+ * "/Users/sara/Desktop/a b.png": the files of the line go with its text, as one message. A picture is found (the
+ * person's file first, then the clipboard, then Claude Code's copy). The answer names what went. null: no file in the line
+ * (it runs as it is). `own`: the person's own typed line (a dragged path attaches only there).
  */
-async function withPictures(app: SessionApp, input: string, typed: boolean): Promise<Record<string, unknown> | null> {
+async function withAttachments(app: SessionApp, input: string, typed: boolean, own: boolean, later = false): Promise<Record<string, unknown> | null> {
   const line = input.trim().replace(/^peerlink\s+/i, "");
+  if (oldFileAnswer(line)) return null;
   let who: string | null = null;
   let text = "";
-  let others: string[] = [];
+  let replyId: string | null = null;
   let m: RegExpExecArray | null;
-  if ((m = /^send\s+(?!the\s)(.+?)\s+the\s+files?\s+([\s\S]+)$/i.exec(line) ?? /^file\s+([^:\n]{1,80}?)\s*:\s*([\s\S]+)$/i.exec(line))) {
-    who = m[1]!.trim();
-    const [list, ...said] = m[2]!.split(/\s+--\s+/);
-    text = said.join(" -- ").trim();
-    others = withoutPictures(list!).split(",").map((x) => x.trim()).filter(Boolean);
-  } else if ((m = /^send\s+the\s+files?\s+([\s\S]+?)\s+to\s+(\S[^\n]{0,80}?)$/i.exec(line))) {
-    who = m[2]!.trim();
-    others = withoutPictures(m[1]!).split(",").map((x) => x.trim()).filter(Boolean);
-  } else if ((m = /^(?:message|msg|tell)\s+([\s\S]*)$/i.exec(line))) {
+  if ((m = /^(?:message|msg|tell|send)\s+([\s\S]*)$/i.exec(line))) {
     const rest = m[1]!;
-    const head = /^([^:\n]{1,80}?)\s*:\s*([\s\S]*)$/.exec(rest);
+    const head = /^([^:\n]{1,80}?)\s*:(?![\\/])\s*([\s\S]*)$/.exec(rest);
     const name = head?.[1]?.trim() ?? "";
-    const names = name && !hasPicture(name) && (name.includes("/") || ((await app.findContact(name.split("/")[0]!)) as { exact: unknown[] }).exact.length === 1 || (await app.localLink(name).catch(() => null)));
+    // (A name of one or two words before the colon is the name: one that is no contact gets its answer from oneContact.)
+    const names = name && !hasPicture(name) && !/^@|^["']?(?:\/|~[\\/])/.test(name) && (name.includes("/") || name.split(/\s+/).length <= 2 || ((await app.findContact(name.split("/")[0]!)) as { exact: unknown[] }).exact.length === 1 || (await app.localLink(name).catch(() => null)));
     if (names) [who, text] = [name, head![2]!];
     else [who, text] = [await app.lastTarget(), rest];
   } else if ((m = /^reply\b\s*([\s\S]*)$/i.exec(line))) {
-    const head = /^([^:\n]{0,40}?)\s*:\s*([\s\S]*)$/.exec(m[1]!);
+    const head = /^([^:\n]{0,40}?)\s*:(?![\\/])\s*([\s\S]*)$/.exec(m[1]!);
     const named = head && head[1]!.trim() && !hasPicture(head[1]!) ? head[1]!.trim() : "";
-    const id = await app.replyTarget(named, true).catch(() => null);
-    const from = id ? (await loadState()).sessions[app.session]?.inbox[id]?.from : undefined;
+    replyId = await app.replyTarget(named, true).catch(() => null);
+    text = head ? head[2]! : m[1]!;
+    // (The name of the one who gets the answer, for the lines of the answer.)
+    const from = replyId ? (await loadState()).sessions[app.session]?.inbox[replyId]?.from : undefined;
     const c = from ? (await loadContacts()).find((x) => isPerson(x, from) && !x.blocked) : undefined;
-    who = c ? short(c) : null;
-    text = head && named ? head[2]! : head ? head[2]! : m[1]!;
-    if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["No message from a person waits for an answer here, so the picture has nobody to go to."], next: step("send it to a person", "peerlink message <name>: <text> [Image #1]") }) };
+    who = c ? short(c) : named || null;
+    if (!replyId) return hasPicture(text) || findAttachments(text, projectDir(), { dragged: own }).files.length ? { status: "not_done", say: answer(failed("Not sent"), { notes: ["No message waits for an answer here."], next: step("send it to a person", "peerlink message <name>: <text> @<path>") }) } : null;
   } else return null;
-  if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["Nobody is chosen for this picture yet."], next: step("send it", "peerlink message <name>: <text> [Image #1]") }) };
-  const { found, missing } = await app.picturesFor(line, typed);
-  if (!found.length)
-    return { status: "not_done", say: answer(failed("Not sent"), { notes: [`peerlink cannot find the picture${missing.length > 1 ? "s" : ""} that you pasted.`], next: step("send it by its path", `peerlink send ${who.split("/")[0]} the file <path>`) }) };
-  const files = [...found.map((p) => p.path), ...others];
-  const words = withoutPictures(text);
-  const r = await runCommand(app, `file ${who}: ${files.join(", ")}${words ? ` -- ${words}` : ""}`, typed);
+  const att = findAttachments(withoutPictures(text), projectDir(), { dragged: own });
+  const pictures = hasPicture(text);
+  // A path with no mark that names a secret file stays words: the message goes as it is, and the answer says so.
+  const secretNotes = att.secret.map((p) => `${path.basename(p)} was not attached: it looks like a secret file. To send it: @${p}`);
+  const withSecretNotes = (r: Record<string, unknown>): Record<string, unknown> => (secretNotes.length && typeof r.say === "string" ? { ...r, say: `${r.say}\n${secretNotes.map((x) => `  ${x}`).join("\n")}` } : r);
+  if (!att.files.length && !att.missing.length && !pictures) return secretNotes.length ? withSecretNotes(await run(app, input, typed, typed)) : null;
+  if (att.missing.length) return { status: "not_done", say: answer(failed("Not sent"), { notes: [`${att.missing[0]!.slice(1)} is not a file here.`], next: step("send it", `peerlink message ${who ?? "<name>"}: <text> @<full path>`) }) };
+  if (!who && !replyId) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["Nobody is chosen for this file yet."], next: step("send it", "peerlink message <name>: <text> @<path>") }) };
+  const { found, missing } = pictures ? await app.picturesFor(line, typed) : { found: [], missing: [] as number[] };
+  if (pictures && missing.length) {
+    // (Claude Code's module runs a slash command before Claude Code writes the picture into its record: the line waits.)
+    if (typed && !later && app.canWaitForPictures()) {
+      app.pictureLater(line, async () => (await withAttachments(app, input, typed, own, true)) ?? { say: "✗ Not sent" });
+      return { status: "waiting", say: answer(waits("Sending with the picture"), { notes: ["The result shows at your next prompt."] }) };
+    }
+    // Nothing goes when one picture of the line is not there: a line taken back from the history of another session, or
+    // a picture that Claude Code never saved. The person pastes it again.
+    const marks = missing.map((n) => `[Image #${n}]`);
+    return { status: "not_done", say: answer(failed("Not sent"), { notes: [`${and(marks)} ${marks.length === 1 ? "is" : "are"} not in this session. Paste the picture${marks.length === 1 ? "" : "s"} again.`] }) };
+  }
+  const files = [...found.map((p) => p.path), ...att.files];
+  const words = att.text.trim() ? att.text : "";
+  let r: Record<string, unknown>;
+  const opts = { ownMarked: own ? att.marked : [], pictures: found.map((p) => p.path) };
+  if (replyId) r = await app.reply(replyId, words, files, opts);
+  else {
+    const slashed = /^([^/]+)\/(.+)$/.exec(who!.trim());
+    if (!slashed && (await ownSession(app, who!.trim()))) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["A file goes only to a contact's session.", "Your other session can open the file itself: write its full path."] }) };
+    const c = await oneContact(app, slashed ? slashed[1]! : who!.trim());
+    r = await app.sendFiles(c, slashed ? slashed[2]! : null, files, words, projectDir(), {}, opts);
+    if (typed && SENT.test(String(r.status ?? ""))) await app.rememberTarget(who!.trim());
+  }
   if (typeof r.say !== "string" || !/^(?:✓ )?\S/.test(r.say) || r.status === "not_done") return r;
-  const lost = missing.length ? [`Not found: picture ${missing.join(", ")}. To send it, use its path.`] : [];
-  return { ...r, say: `${r.say}\n${[...pictureNotes(found, who.split("/")[0]!), ...lost].map((x) => `  ${x}`).join("\n")}`, pictures: found.map((p) => ({ n: p.n, how: p.how, name: p.name })) };
+  if (!found.length) return withSecretNotes(r);
+  // (Only what the person must know: a picture that went as Claude Code's smaller copy.)
+  const copies = found.filter((p) => p.how === "copy").length;
+  const notes = [copies ? `${copies === found.length ? "The" : copies === 1 ? "One" : `${copies} of the`} ${copies === 1 && found.length === 1 ? "picture" : "pictures"} went as Claude Code's copy: it can be smaller.` : null, ...secretNotes].filter((x): x is string => x !== null);
+  return { ...r, ...(notes.length ? { say: `${r.say}\n${notes.map((x) => `  ${x}`).join("\n")}` } : {}), pictures: found.map((p) => ({ n: p.n, how: p.how, name: p.name })) };
 }
 
 const writeIt = (who: string, name: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -447,10 +460,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   const ownLine = typed || app.typedCommand(input);
   // Only the person's own line (or their yes) makes a colleague of the org list a contact; before that a name is only looked at.
   ownsLine(app, agreed || ownLine);
-  // (`picked`: a row of a list, not the words that the person typed.)
-  const before0 = input;
   if (ownLine) input = await fromNumber(app, input);
-  const picked = input !== before0;
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
   const words = args.split(/\s+/).filter(Boolean);
@@ -474,39 +484,17 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     // (Only when it is the same text: a line that was changed on its way here keeps the trimmed form.)
     return t.trim() === text.trim() ? t : text.trim();
   };
-  // Plain file forms (the help teaches them): "send sara the file a.png", "send the files a.png, b.md to
-  // sara", "stop files from sara", "allow files from sara".
-  let fm: RegExpExecArray | null;
-  // (The colon of a Windows path, "C:\a.png", is not the colon of a message.)
-  const colon = /:(?![\\/])/.test(rest1);
-  // Spaces inside a file name stay as typed.
-  const rawOne = rawRest.includes("\n") ? rest1 : rawRest;
-  if (first === "send" && (fm = /^(\S.*?)\s+the\s+files?\s+(.+)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[1]}: ${fm[2]}`];
-  // The same with fewer words: "send a.png to sara", "send sara a.png" (a contact, and words that read as file names).
-  // ("send the files a.png, b.md to sara" has its own form, below.)
-  else if (first === "send" && !colon && rawOne && !/^(?:the\s+)?files?\b/i.test(rawOne)) {
-    const fileLike = (w: string) => w.split(/\s*,\s*/).every((x) => /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(x.trim()));
-    const to = /^(\S.*?)\s+to\s+(\S{1,40})$/i.exec(rawOne);
-    const from = /^(\S{1,40})\s+(\S.*)$/.exec(rawOne);
-    if (to && fileLike(to[1]!) && (await isContact(app, to[2]!))) [first, rest1] = ["file", `${to[2]}: ${to[1]}`];
-    else if (from && fileLike(from[2]!) && (await isContact(app, from[1]!))) [first, rest1] = ["file", `${from[1]}: ${from[2]}`];
-  }
-  if (first === "send" && !rawOne) return { say: answer("Send which file?", { next: step("send one", "peerlink send <name> <path>") }) };
-  else if (first === "send" && (fm = /^the\s+files?\s+(.+)\s+to\s+(\S.*?)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[2]}: ${fm[1]}`];
-  else if (first === "stop" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `off ${fm[1]}`];
-  else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
+  // The file commands of an earlier version: a file is part of a message now. The one answer, nothing is done.
+  const oldFile = oldFileAnswer(args);
+  if (oldFile) return { status: "not_done", say: oldFile };
+  // ("send sara: hi" is a message.)
+  if (first === "send") first = "message";
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
   // turn the user typed, never in a turn that a message, a file or a webhook started.
   const gated: Record<string, string> = { add: "add", invite: "add", uninvite: "uninvite", connect: "add", accept: "accept", share: "share", unshare: "unshare", allow: "allow", deny: "deny", rename: "rename", name: "rename", ask: "ask", block: "block", unblock: "unblock", remove: "remove" };
   // (A line that takes access away, typed by the person while such a turn runs, works at once: app.ts typedClosing.)
   if (gated[first] && !(first === "name" && !rest1) && !app.isTypedClosing(args)) app.assertUserTurn(gated[first]!);
   if ((first === "webhook" || first === "webhooks") && rest1 && !/^list$/i.test(rest1)) app.assertUserTurn("webhook");
-  if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
-  // "send the file to sara: a.png", "send sara the file: a.png". Other words before the colon ("send sara the
-  // file notes: hi") can be a message or a file: peerlink asks below.
-  const before = first === "send" ? (rest1.split(":")[0] ?? "").trim() : "";
-  const sendsFile = first === "file" || first === "files-send" || (first === "send" && (/^(?:the\s+)?files?\s+to\s+\S/i.test(before) || /^\S+\s+(?:the\s+)?files?$/i.test(before)));
-  if (sendsFile) app.assertUserTurn("sending a file");
   // A message that waits for the owner's yes (ask.ts). It is shown and answered only where the person alone reads the
   // answer: the hook's own output for a line that the person typed (app.promptRun), or their terminal. Never here for
   // the agent's tool call, also when the agent passes on exactly what the person typed: the result of a tool call is
@@ -609,51 +597,6 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     // (Words are not a name: the contact gets the username of the person who accepts.)
     return known ? r2 : { ...r2, say: `${String(r2.say)}\n  "${rest1}" is not saved: each person has their own username.` };
   }
-  // Files (0.2.0): "file sara: a.png, notes.md", "get a.png", "read a.md [fully]", "files", "files off [name]", "files on [name]".
-  if (first === "send" && !sendsFile && /\sfiles?\b/i.test(` ${before}`) && rest1.includes(":"))
-    return { ask: `Is this a message or a file? For a message, type: peerlink message <name>: <text>. For a file, type: peerlink file <name>: <path>` };
-  if (sendsFile) {
-    const m = /^(?:the\s+files?\s+to\s+|files?\s+to\s+)?([^:]+?)(?:\s+(?:the\s+)?files?)?\s*:\s*([\s\S]+)$/i.exec(rest1);
-    // "send sara the file" with no path: the line to type, with only the path missing.
-    const bare = !m ? /^(\S+)\s+(?:the\s+)?files?$/i.exec(rest1) : null;
-    if (bare) return { say: answer(`Send which file to ${bare[1]}?`, { next: step("send it", `peerlink send ${bare[1]} the file <path>`) }), ask: `Which file should go to ${bare[1]}?`, next: `Then call the command tool with: file ${bare[1]}: <file path>` };
-    if (!m) return { ask: "Which file, and to whom?", next: "Then call the command tool with: file <name>: <file path>" };
-    const [, who, list] = m as unknown as [string, string, string];
-    const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
-    const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
-    const [pathsPart, ...textParts] = list.split(/\s+--\s+/);
-    const paths = splitPaths(pathsPart!, projectDir());
-    const r = await app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
-    // A typed path that is not in the project folder: the answer says which file peerlink took.
-    const away = paths.filter((p) => path.isAbsolute(p) && !path.resolve(p).startsWith(projectDir() + path.sep) && !pathsPart!.includes(p));
-    return away.length && typeof r.say === "string" && /^✓/.test(r.say) ? { ...r, say: `${r.say}\n${away.map((p) => `  Not in the project folder: peerlink took ${p}`).join("\n")}` } : r;
-  }
-  // "get" is a row of "files" now: typed, it still works, and names the new word.
-  if (first === "get") {
-    if (!rest1) return newName(await app.listFiles(), "peerlink files", typed);
-    return newName(await app.getFile(rest1.replace(/^the\s+file\s+/i, "")), "peerlink files", typed && !picked);
-  }
-  if (first === "save") {
-    // "save a.png over a.png": the row "Replace a.png" of "save a.png" (only a line of the person).
-    const over = /^(?:the\s+file\s+)?(.+)\s+over\s+(.+)$/i.exec(rawOne);
-    if (over && typed) return app.saveFile(over[1]!, over[2]!, undefined, true);
-    const m = /^(?:the\s+file\s+)?(.+)\s+as\s+(.+)$/i.exec(rawOne) ?? /^(?:the\s+file\s+)?(.+?)\s+(?:to|in|into)\s+(.+)$/i.exec(rawOne);
-    if (!m) return rest1 ? app.saveHere(rest1.replace(/^the\s+file\s+/i, "")) : app.savePick();
-    return app.saveFile(m[1]!, m[2]!);
-  }
-  if (first === "read") {
-    if (!rest1) return { say: "Type the file's name: read <file name>" };
-    const full = /\s+(fully|all|in full)$/i.test(rest1);
-    return app.readFile(rest1.replace(/\s+(fully|all|in full)$/i, "").replace(/^the\s+file\s+/i, ""), full);
-  }
-  if (first === "files") {
-    const w = rest1.split(/\s+/).filter(Boolean);
-    if (!w.length) return app.listFiles();
-    if (w[0] === "off" || w[0] === "on") {
-      const who = w.slice(1).join(" ").replace(/^(from|for)\s+/i, "");
-      return app.setFiles(w[0] === "on", who ? await oneContact(app, who) : null);
-    }
-  }
   if (first === "message" || first === "send" || first === "tell") {
     // ("message claude: ..." is the own Claude Code session: one line says where the chat app is.)
     const to = /^([^:\n]+?)\s*:(?!\/\/)/.exec(rawRest)?.[1];
@@ -678,21 +621,6 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       if (!m) {
         // "tell sara the build is fixed": a contact and a text, with no colon between them.
         const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
-        // "send": a file, never a text, and never on a guess.
-        if (typed && first === "send") {
-          const to = await splitName(app, words.slice(1), true);
-          const cname = to.contactId ? ((await loadContacts()).find((x) => isPerson(x, to.contactId)) ?? null) : null;
-          // "send sara": which file.
-          if (cname && !to.rest) return { say: answer(`Send which file to ${cname.name}?`, { next: step("send it", `peerlink send ${to.name} the file <path>`) }) };
-          const rest = cname ? rawRest.slice(rawRest.toLowerCase().indexOf(to.name.toLowerCase()) + to.name.length).trim() : rawRest;
-          const here = splitPaths(rest, projectDir());
-          // "send sara hello there": no such file here. A text is a message.
-          if (cname && !(here.length && here.every((p) => existsSync(path.resolve(projectDir(), p)))))
-            return { status: "not_done", say: answer(failed("Not sent"), { notes: [`"${clip(rest)}" is not a file here.`], next: step("send a text", `peerlink message ${to.name}: ${rest}`) }) };
-          // "send a.png": who gets it, the one this conversation wrote to last first.
-          if (!cname && here.length && here.every((p) => existsSync(path.resolve(projectDir(), p)))) return whoGetsFile(app, rest, await app.lastTarget());
-          if (!cname && /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(rest)) return { status: "not_done", say: answer(failed("Not sent"), { notes: [`"${clip(rest)}" is not a file here.`] }) };
-        }
         if (typed && first !== "send") {
           // A name alone ("message sara"): what to write, and the line to type.
           const alone = words.length === 2 ? await splitName(app, words.slice(1), true) : null;
@@ -924,11 +852,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
 }
 
-/** "not now [save <file> | inbox]": the row of a list that does nothing. What waits, waits. */
+/** "not now [inbox]": the row of a list that does nothing. What waits, waits. */
 function notNow(what: string): Record<string, unknown> {
   if (/^share$/i.test(what)) return { say: answer(done("Nothing changed")) };
-  const save = /^save\s+(.+)$/i.exec(what);
-  if (save) return { say: answer("Nothing was saved", { notes: ["The file waits in your received files."], next: step("save it later", `peerlink save ${save[1]}`) }) };
   if (/^inbox$/i.test(what)) return { say: answer("Nothing was changed", { notes: ["The request still waits for your answer."], next: step("answer it later", "peerlink inbox") }) };
   // (The row "Not now" of a list whose rows send: pick.ts withNotNow.)
   if (/^send$/i.test(what)) return { say: notNowAnswer(["send"]) };
@@ -994,11 +920,6 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     // The yes to a request for access is a share (answerRequest): with a row it asks as a share does; with none it only
     // lists the three rows.
     return rowWords(rest).row ? rightsQuestion(app, "share", rest, rawRest) : null;
-  }
-  if (first === "files" && /^on$/i.test(w[0] ?? "")) {
-    const name = w.slice(1).join(" ").replace(/^(from|for)\s+/i, "");
-    const c = name ? await known(name) : null;
-    return name && !c ? null : { what: c ? `Take files from ${c.name} again?` : `Take files in ${here} again?`, shows: [c ? c.name : app.sessionLabel, "file"], ...(c ? { wish: { act: "files" as const, who: [c.name] } } : {}) };
   }
   if (first === "unblock" && rest) {
     const c = await anyContact(rest).catch(() => null);

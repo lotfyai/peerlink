@@ -28,7 +28,7 @@ _peerlink() {
   local line="peerlink \${(j: :)words[2,CURRENT-1]} $PREFIX" row
   local -a rows
   case $line in
-    ("peerlink send "*" the file "*|"peerlink send "*" the files "*|"peerlink restore "*|"peerlink backup "*) _files; return ;;
+    ("peerlink restore "*|"peerlink backup "*) _files; return ;;
   esac
   # A word in quotes is the person's own text.
   [[ -z $compstate[quote] ]] || return 1
@@ -56,7 +56,7 @@ _peerlink() {
   COMPREPLY=()${short ? `
   case "$line" in "peer "*) line="peerlink \${line#peer }" ;; esac` : ""}
   case "$line" in
-    *"peerlink send "*" the file "*|*"peerlink send "*" the files "*|*"peerlink restore "*|*"peerlink backup "*)
+    *"peerlink restore "*|*"peerlink backup "*)
       # bash 3 (macOS) has no compopt.
       compopt -o default +o nospace 2>/dev/null || while IFS= read -r row; do COMPREPLY+=("$row"); done < <(compgen -f -- "$cur")
       return ;;
@@ -78,7 +78,7 @@ complete -o nospace -F _peerlink ${names}
 function __peerlink_complete
     set -l line (commandline -cp)${short ? `
     set line (string replace -r '^peer ' 'peerlink ' -- "$line")` : ""}
-    if string match -qr 'peerlink (send .* the files?|restore|backup) ' -- "$line"
+    if string match -qr 'peerlink (restore|backup) ' -- "$line"
         __fish_complete_path (commandline -ct)
         return
     end

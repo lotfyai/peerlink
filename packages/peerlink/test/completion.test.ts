@@ -65,7 +65,8 @@ describe("the candidates for the current shell word", () => {
     expect(words("peerlink message sara/web a")).toEqual(["app: "]);
     expect(words("peerlink message nobody/")).toEqual([]);
     expect(words("~/bin/peerlink message om")).toEqual(["omar: "]);
-    expect(words("peerlink send om")).toEqual(["omar the file "]);
+    // ("send" sends no file any more: a file goes with a message, so it has no rows of its own.)
+    expect(words("peerlink send om")).toEqual([]);
   });
 
   it("nothing after the colon: that is the person's own text", () => {

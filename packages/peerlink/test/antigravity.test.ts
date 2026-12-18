@@ -1,5 +1,6 @@
 // Antigravity CLI (agy): the sleeping server, the hooks, waking an idle window, the guard, and the plugin's files. A
 // stand-in plays agy (the real program was tested by hand with a stand-in model: peerlink-private CASES.md, AGY).
+import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { execFileSync, spawn } from "node:child_process";
@@ -489,7 +490,7 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
 
   it("the agent opens a received file by itself: from then on the turn is guarded; a message over 32 KB comes in whole", async () => {
     await w.type("read the file that Alice sent");
-    const got = path.join(home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0", "notes.md");
+    const got = path.join(path.join(path.dirname(path.resolve(home)), `peerlink-received-${createHash("sha256").update(path.resolve(home)).digest("hex").slice(0, 8)}`), "01JABCDEFGHJKMNPQRSTVWXYZ0", "notes.md");
     await fs.mkdir(path.dirname(got), { recursive: true });
     await fs.writeFile(got, "x");
     expect(await w.tool("read_file", { Path: path.join(w.proj, "a.ts") })).toEqual({});

@@ -16,7 +16,7 @@ export const ROOT = { claude: "/peer", opencode: "/peer", antigravity: "/peer", 
 export const ROOT_TAKEN = "/peerlink";
 
 /** The rows of an agent's own list ("/peer-share", "$peerlink-share"): the words of every day. */
-export const ROWS = ["message", "reply", "send", "share", "unshare", "inbox", "status"];
+export const ROWS = ["message", "reply", "share", "unshare", "inbox", "status"];
 
 /**
  * Every word that a session takes after the root. (The words of a terminal alone are in TERMINAL_WORDS: their line has
@@ -35,7 +35,7 @@ export const GONE = /^(?:tasks?(?=\s|:|$)|disallow(?=\s|$)|allow\s+[^:\n]{1,80}?
 export const TERMINAL_WORDS = ["setup", "uninstall", "backup", "restore", "whoami", "version", "opencode", "hook"];
 
 /** The words that "Did you mean" offers: every word of the table but the old ones that folded, and the answers. */
-const OFFERED = () => WORDS.filter((w) => !["tell", "file", "get", "read", "add", "connect", "uninvite", "requests", "webhooks", "confirm", "yes", "no", "deny", "allow", "sessions"].includes(w));
+const OFFERED = () => WORDS.filter((w) => !["tell", "file", "files", "get", "save", "read", "send", "add", "connect", "uninvite", "requests", "webhooks", "confirm", "yes", "no", "deny", "allow", "sessions"].includes(w));
 
 /** How many letters differ between two words (insert, delete, change one letter). */
 function distance(a, b) {

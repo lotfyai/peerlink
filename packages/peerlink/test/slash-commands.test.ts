@@ -116,7 +116,7 @@ describe("every slash command", () => {
     // lines, "peerlink: new session. ...": it is not part of the answer.)
     const answerOf = (s: string | null) => s?.replace(/(?:\npeerlink: [^\n]*)+$/, "") ?? null;
     expect(await typed(ali, "/peer message")).toMatch(/^Who gets the message\?\n\n +1 {2}sara\/payments/);
-    expect(answerOf(await typed(ali, "/peer send"))).toBe("Send which file?\n\n  To send one: peerlink send <name> <path>");
+    expect(answerOf(await typed(ali, "/peer send"))).toMatch(/^Who gets the message\?\n\n +1 {2}sara\/payments/);
     expect(answerOf(await typed(ali, "/peer ask"))).toBe("Ask whom for access?\n\n  To ask a contact for one of their sessions: peerlink ask <name>");
     expect(await typed(ali, "/peer reply")).toMatch(/^✗ Nothing to answer\n\n {2}This session has no message that waits for an answer\./);
     expect(await typed(ali, "/peer accept")).toMatch(/^Paste the invite link after the word accept/);
@@ -149,9 +149,9 @@ describe("every slash command", () => {
       ["/peer share sara always allow", /^✓ Sara is always allowed in this session/],
       ["/peer inbox", /^Nothing waits for you/],
       ["/peer ask sara", /^✓ Sara is asked for access/],
-      ["/peer send sara the file a.md", /^✓ a\.md sent to sara\/payments/],
-      ["/peer send a.md to sara", /^✓ a\.md sent to sara\/payments/],
-      ["/peer send sara a.md", /^✓ a\.md sent to sara\/payments/],
+      ["/peer send sara the file a.md", /^Files go with a message now\n\n {2}To send one: peerlink message sara: here it is @a\.md$/],
+      ["/peer send a.md to sara", /^Files go with a message now\n\n {2}To send one: peerlink message sara: here it is @a\.md$/],
+      ["/peer message sara: the notes @a.md", /^✓ Sent to sara\/payments\n\n {2}With a\.md \(/],
       ["/peer message sara/payments: hi", /^✓ Sent to sara\/payments/],
       // No name: the one this conversation wrote to last, also for a long text.
       ["/peer message good, please serve it to a local port for me and tell me the address", /^✓ Sent to sara\/payments/],
@@ -395,7 +395,7 @@ describe("every slash command", () => {
       const first = where.codex ? "$peerlink" : "/peer";
       // A list with numbers, a next step, a help head and an unknown word.
       expect(await typed(ali, `${first} share`, where), root).toContain(`Type its number: ${root} 2`);
-      expect(await typed(ali, `${first} send`, where), root).toContain(`To send one: ${root} send <name> <path>`);
+      expect(await typed(ali, `${first} send sara the file a.md`, where), root).toContain(`To send one: ${root} message sara: here it is @a.md`);
       expect(await typed(ali, `${first} help all`, where), root).toMatch(root === "peerlink" ? /^All commands, with the word peerlink before them/ : new RegExp(`^All commands, with ${root.replace("$", "\\$")} before them`));
       // What is for a terminal stays the program's own line, in every place. (Codex: its own list in that place.)
       expect(await typed(ali, `${first} help all`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peerlink" : "To remove peerlink, in a terminal: peerlink uninstall");

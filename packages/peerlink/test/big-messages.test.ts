@@ -117,23 +117,18 @@ describe("big messages through the fast path", () => {
     expect(sha(e.content)).toBe(sha(text));
   }, 30_000);
 
-  it("1,028 lines (80 KB): one file that is the message, at once; Sara reads it with no file question", async () => {
+  it("1,028 lines (80 KB): one file that is the message, at once; Sara's agent reads it with the message", async () => {
     const text = lines(1028);
     const r = await fast(ali, `message sara/payments: ${wrap(text)}`);
     expect(r.handled).toBe(true);
     expect(r.say).toMatch(/^✓ Sent to sara\/\S+, 80 KB\n\n {2}It is long, so it went as one file\./);
-    const e = await payments.waitEvent((x) => /long-message-[a-z0-9]{6}\.txt/.test(x.content));
-    const name = /long-message-[a-z0-9]{6}\.txt/.exec(e.content)![0];
-    expect(e.content).toBe(`Ali sent a long message (80 KB), as the file ${name}. To read it: peerlink read ${name}`);
-    // It downloads at once (no "get", no first-file question), and reads like a message.
-    const summary = await cmd(payments, `read ${name}`);
-    expect(summary.data.say).toContain("It is longer than 64 KB, so code made a summary first");
-    expect(String(summary.data.content)).toContain("1028 lines");
-    const read = await cmd(payments, `read ${name} fully`);
-    expect(read.isError).toBe(false);
-    const content = String(read.data.content);
-    expect(content).toContain("line 0001: the payment tests are green");
-    expect(content).toContain("line 1028: the payment tests are green");
+    const e = await payments.waitEvent((x) => x.content === "Ali sent a long message (80 KB).");
+    // It is taken at once (no "get", no file question), and it reads like a message: its first 60 KB as text, and the place
+    // of all of it.
+    const read = (await payments.client.callTool({ name: "read_held", arguments: { id: e.meta.msg_id } })) as { content: Array<{ type: string; text?: string }> };
+    const body = read.content.find((x) => String(x.text).startsWith("Long message (80 KB), its first 60 KB"));
+    expect(String(body?.text)).toContain("line 0001: the payment tests are green");
+    const name = /^(long-message-[a-z0-9]{6}\.txt) \(80 KB\) is at /m.exec(read.content.map((x) => x.text).join("\n"))![1]!;
     const state = JSON.parse(await fs.readFile(path.join(homes[1]!, "state.json"), "utf8")) as { files_in: Array<{ name: string; path: string; long_text?: boolean }> };
     const f = state.files_in.find((x) => x.name === name)!;
     expect(f.long_text).toBe(true);

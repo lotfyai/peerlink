@@ -11,7 +11,7 @@ import { askMissing, withNumbers } from "./pick.ts";
 import { questionRows } from "./yesno.ts";
 import { ANSWER_WORDS, answer, done, failed, step as nextStep, type Entry } from "./say.ts";
 import { peerName } from "./app.ts";
-import { clearLines } from "../../../plugin/hooks/lib.mjs";
+import { clearLines, receivedHome } from "../../../plugin/hooks/lib.mjs";
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity, loginName } from "./identity.ts";
@@ -382,7 +382,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
     const username = saved?.username;
     const email = Boolean(saved?.email?.hint);
     for (const l of wrap(
-      `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
+      `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${receivedHome()}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
         args.includes("--local")
           ? `Your peerlink account stays on the server (--local): peerlink does not contact the server.${saved?.org && !saved.org.open ? ` ${localStays(username)}` : ""}`
           : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""} A backup cannot bring this account back.${email && !args.includes("--forget") ? " The server keeps a coded form of your checked mail address; to delete that too, run: peerlink uninstall --forget" : ""}`

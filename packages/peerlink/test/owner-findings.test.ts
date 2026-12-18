@@ -132,6 +132,8 @@ async function shareWithLotfy(p: Peer): Promise<void> {
   await p.signal({ event: "Stop" });
 }
 const AVATAR = "Avatar · 400×400@2x.png";
+/** His avatar, as a full path with "@" (its name has spaces: in quotes). */
+const atAvatar = (): string => `@"${path.join(`${lotfyHome}-projects`, "Users", "lotfy", "Downloads", AVATAR)}"`;
 const arrived = (p: Peer, name: string) => until(async () => p.events.map((e) => e.content).join("\n"), (t) => t.includes(`lotfy sent ${name}`));
 
 describe("item 7: the session is found by itself", () => {
@@ -145,18 +147,16 @@ describe("item 7: the session is found by itself", () => {
   }, 120_000);
 
   it("nothing tells which session (all three open, no message yet): the list, the open sessions marked", async () => {
-    const say = await typed(lotfy, `/peer send nogli the file lotfy/Downloads/${AVATAR}`);
+    const say = await typed(lotfy, `/peer message nogli: the avatar ${atAvatar()}`);
     expect(say).toMatch(/^Which of nogli's sessions should get it\?\n\n +1 {2}Not now\n +2 {2}nogli\/(session|session-codex|nogli) {3}● open\n +3 {2}nogli\/\S+ {3}● open\n +4 {2}nogli\/\S+ {3}● open/);
   }, 60_000);
 
   it("a session named once: his line with the whole path goes there, and the next line with no session goes there too", async () => {
-    const first = await typed(lotfy, `/peer send nogli/session-codex the file lotfy/Downloads/${AVATAR}`);
-    expect(first).toMatch(new RegExp(`^✓ ${AVATAR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} sent to nogli/session-codex, `));
-    // The path was not in the project folder: the answer names the file that peerlink took.
-    expect(first).toContain(`Not in the project folder: peerlink took ${path.join(`${lotfyHome}-projects`, "Users", "lotfy", "Downloads", AVATAR)}`);
+    const first = await typed(lotfy, `/peer message nogli/session-codex: the avatar ${atAvatar()}`);
+    expect(first).toBe(`✓ Sent to nogli/session-codex\n\n  With ${AVATAR} (48 bytes).`);
     await arrived(sessionCodex, AVATAR);
-    const again = await typed(lotfy, `/peer send nogli the file lotfy/Downloads/${AVATAR}`);
-    expect(again).toMatch(/ sent to nogli\/session-codex, /);
+    const again = await typed(lotfy, `/peer message nogli: again ${atAvatar()}`);
+    expect(again).toMatch(/^✓ Sent to nogli\/session-codex\n/);
     // A message with no session goes to the same one.
     expect(await typed(lotfy, "/peer message nogli: did the avatar arrive?")).toMatch(/^✓ Sent to nogli\/session-codex/);
     // Another session named: the memory switches.
@@ -170,7 +170,7 @@ describe("item 7: the session is found by itself", () => {
     await shareWithLotfyBack();
     await until(() => typed(session, "/peer message lotfy: the logo is ready"), (s) => /^✓ /.test(s));
     await lotfy.waitEvent((e) => e.content.includes("the logo is ready"), 15_000);
-    expect(await typed(lotfy, `/peer send nogli the file lotfy/Downloads/${AVATAR}`)).toMatch(/ sent to nogli\/session, /);
+    expect(await typed(lotfy, `/peer message nogli: ${atAvatar()}`)).toMatch(/^✓ Sent to nogli\/session\n/);
   }, 90_000);
 
   it("a session of lotfy with no memory and no message yet, and only one of nogli's sessions is open: that one", async () => {
@@ -180,8 +180,8 @@ describe("item 7: the session is found by itself", () => {
     // (A second window of lotfy: the line goes to its own helper, as the hook hands it over.)
     const fresh = await open(lotfyHome, "web2", { HOME: path.join(`${lotfyHome}-projects`, "Users", "lotfy") });
     await fresh.signal({ event: "Stop" });
-    const r = (await fresh.signal({ event: "RunCommand", args: `send nogli the file ~/Downloads/${AVATAR}`, prefixed: true })) as { say?: string };
-    expect(String(r.say)).toMatch(/ sent to nogli\/session-codex, /);
+    const r = (await fresh.signal({ event: "RunCommand", args: `message nogli: @"~/Downloads/${AVATAR}"`, prefixed: true })) as { say?: string };
+    expect(String(r.say)).toMatch(/^✓ Sent to nogli\/session-codex\n/);
   }, 90_000);
 });
 
@@ -199,7 +199,7 @@ describe("FORM-008: a line with one value missing ends with that line to type", 
   it("message with no text, and send with no path: the line as typed, with only the missing part in angle brackets", async () => {
     expect(await typed(lotfy, "/peer message nogli:")).toMatch(/^What should I send to nogli\?\n\n {2}To write it: (?:\/peer|peerlink) message nogli: <your text>$/);
     expect(await typed(lotfy, "/peer message nogli/session-codex:")).toMatch(/^What should I send to nogli · session-codex\?\n\n {2}To write it: (?:\/peer|peerlink) message nogli\/session-codex: <your text>$/);
-    expect(await typed(lotfy, "/peer send nogli the file")).toMatch(/^Send which file to nogli\?\n\n {2}To send it: (?:\/peer|peerlink) send nogli the file <path>$/);
-    expect(await typed(lotfy, "/peer send nogli")).toMatch(/^Send which file to nogli\?\n\n {2}To send it: (?:\/peer|peerlink) send nogli the file <path>$/);
+    // (A file goes with a message: the old form names the line, with only the path missing.)
+    expect(await typed(lotfy, "/peer send nogli the file")).toMatch(/^Files go with a message now\n\n {2}To send one: (?:\/peer|peerlink) message nogli: here it is @<path>$/);
   }, 60_000);
 });

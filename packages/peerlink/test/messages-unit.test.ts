@@ -12,7 +12,7 @@ import { endpointForDir } from "../src/endpoints.ts";
 import { loadOrCreateIdentity, type Identity } from "../src/identity.ts";
 import { RelayCallError } from "../src/relay-client.ts";
 import { SessionApp } from "../src/session-app.ts";
-import { OLD_WAIT_NOTE, addToTimeline, loadState, updateContacts, updateState, type Contact, type FileIn, type OutgoingRecord } from "../src/store.ts";
+import { OLD_WAIT_NOTE, addToTimeline, loadState, updateContacts, updateState, type Contact, type OutgoingRecord } from "../src/store.ts";
 
 const RELAY = "https://relay.test";
 const END = (c: string) => `e${c.repeat(19)}`;
@@ -152,7 +152,7 @@ describe("the relay does not answer, or refuses", () => {
 
   it("a long hash is refused as a possible secret, and the answer names the way for a real hash", async () => {
     const hash = "0123456789abcdef".repeat(4);
-    await expect(app.sendMessage(ids.Sara!.code, "Sara", `the sha is ${hash}`)).rejects.toThrow(/possible key or token.*Is it no secret.*Tell the user: they can put it in a file and send it themselves: peerlink send <name> the file <path>/);
+    await expect(app.sendMessage(ids.Sara!.code, "Sara", `the sha is ${hash}`)).rejects.toThrow(/possible key or token.*Is it no secret.*Tell the user: they can put it in a file and send it themselves: peerlink message <name>: @<path>/);
     expect(sends()).toEqual([]);
   });
 
@@ -449,7 +449,7 @@ describe("files", () => {
 
   it("no question for a file after the first one; the files stay here, encrypted, and the server keeps none", async () => {
     answer = offer(50);
-    expect((await sendAB()).say).toMatch(/✓ a\.md, b\.md sent to \S+\/\S+/);
+    expect((await sendAB()).say).toMatch(/^✓ Sent to \S+\n\n  With a\.md \(7 bytes\), b\.md \(7 bytes\)\./);
     expect(sends()).toHaveLength(1);
     // (No upload: no op of the old way through a bucket.)
     expect(ops.map((o) => o.op).filter((o) => /^file_(put|get|done|reject)/.test(o))).toEqual([]);
@@ -458,7 +458,7 @@ describe("files", () => {
 
   it("the count of the day first: a line over it sends nothing and reads no file; a message that cannot go keeps no copy", async () => {
     answer = offer(1);
-    await expect(sendAB()).rejects.toThrow("Nothing was sent: you can send 1 more file today, and this line has 2.");
+    await expect(sendAB()).rejects.toThrow("Nothing was sent: you can send 1 more file today, and this message has 2.");
     expect(sends()).toHaveLength(0);
     answer = async (op, a) => {
       if (op === "send") throw new RelayCallError(0, "rate_limited", "max 30 messages per minute");
@@ -468,51 +468,18 @@ describe("files", () => {
     expect((await loadState()).files_sent).toEqual([]);
   });
 
-  const file = (name: string, over: Partial<FileIn> = {}): FileIn =>
-    ({ id: ulid(), msg_id: ulid(), from: ids.Sara!.code, from_name: "Sara", session: "main", name, size: 3, type: "text/markdown", manifest: {}, received_at: 1, state: "waiting", ...over }) as FileIn;
-
-  it("get: a part of a name must mean one file; #id names an older file with the same name; another session is named", async () => {
-    const older = file("report.md");
-    await updateState((s) => void (s.files_in = [older, file("report.md"), file("report-2.md"), file("plan.md", { session: "other" })]));
-    await expect(app.getFile("rep")).rejects.toThrow('"rep" is in the name of 2 files: report-2.md, report.md. Nothing was done. Type the full name.');
-    const got: string[] = [];
-    const download = vi.spyOn(inner, "downloadOne").mockImplementation(async (f: unknown) => (got.push((f as FileIn).name, (f as FileIn).id), { say: "saved" }));
-    await app.getFile("report-2"); // at once: the person asked for it
-    // (A number for each file that waits; the older report.md keeps its id in its row, and its number gets that one.)
-    const rows = ((await app.listFiles()) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options;
-    expect(rows.find((o) => o.then === `get #${older.id.slice(-8)}`)?.label).toMatch(new RegExp(`^report\\.md .*, from Sara, #${older.id.slice(-8)}$`));
-    await app.getFile(`#${older.id.slice(-8)}`);
-    expect([got[0], got[3]]).toEqual(["report-2.md", older.id]);
-    download.mockRestore();
-    await expect(app.getFile("plan.md")).rejects.toThrow('No file named "plan.md" was sent to this session. To see the files: peerlink files');
-    const ep = await endpointForDir(path.join(root, "payments"), null);
-    await updateState((s) => void (s.files_in = [file("plan.md", { session: ep.id })]));
-    await expect(app.getFile("plan.md")).rejects.toThrow(`It was sent to your session "${ep.name}": type the same command there.`);
-  });
-
-  it("a saved file that the 24-hour cleaning deleted: said so for get and read, never 'already saved'", async () => {
-    for (const run of [() => app.getFile("gone.md"), () => app.readFile("gone.md")]) {
-      await updateState((s) => void (s.files_in = [file("gone.md", { state: "downloaded", path: path.join(home, "inbox", "x", "gone.md") })]));
-      expect((await run()).say).toBe("gone.md is not on this computer any more. Received files are deleted after 24 hours, or earlier when the folder is full. Ask Sara to send it again.");
-      expect((await loadState()).files_in![0]).toMatchObject({ state: "expired" });
-    }
+  it("one file that is refused stops the whole message: nothing goes, and no copy stays", async () => {
+    answer = offer(50);
+    await expect(app.sendFiles(contact("Sara"), null, ["a.md", "missing.md"], "", dir)).rejects.toThrow(/^Nothing was sent: there is no file missing\.md/);
+    expect(sends()).toEqual([]);
   });
 });
 
 describe("command words", () => {
-  it("send ... the file: a message that has the word file is not a file send; unclear names and forms ask", async () => {
+  it("the file commands of an earlier version answer with the new way and send nothing; unclear names and forms ask", async () => {
     const file = vi.spyOn(app, "sendFiles").mockResolvedValue({ say: "file" });
-    expect((await runCommand(app, "send sara the file a.png")).say).toBe("file");
-    expect((await runCommand(app, "send sara the file: a.png")).say).toBe("file");
-    expect((await runCommand(app, "send the files a.png, b.md to sara")).say).toBe("file");
-    expect((await runCommand(app, "send sara the file C:\\docs\\a.png")).say).toBe("file");
-    expect(file.mock.calls.map((c) => [c[0].name, c[2]])).toEqual([
-      ["Sara", ["a.png"]],
-      ["Sara", ["a.png"]],
-      ["Sara", ["a.png", "b.md"]],
-      ["Sara", ["C:\\docs\\a.png"]],
-    ]);
-    expect((await runCommand(app, "send sara the file notes: hi")).ask).toContain("Is this a message or a file?");
+    for (const line of ["send sara the file a.png", "send sara the file: a.png", "send the files a.png, b.md to sara", "file sara: a.png"]) expect((await runCommand(app, line)).say, line).toMatch(/^Files go with a message now\n\n  To send one: peerlink message sara: here it is @/);
+    expect(file).not.toHaveBeenCalled();
     expect((await runCommand(app, "message her: hi")).ask).toBe('Who is "her"? Type the person\'s name.');
     expect((await runCommand(app, "tell sara the build is fixed")).ask).toBe('Send "the build is fixed" to sara?');
     // The old short form is a question too: it can be a sentence to the agent.

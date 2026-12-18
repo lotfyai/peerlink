@@ -170,7 +170,7 @@ const NOT_DONE = (line: string, where = "") => `✗ Not done\n\n  ${where ? `You
 
 describe("the fence (S1 of the attacker audit)", () => {
   it("what passes it: lines that only read, and lines that take access away; nothing else", () => {
-    for (const l of ["status", "status all", "sessions", "help", "help all", "requests", "files", "doctor", "unshare", "unshare eve", "block eve", "remove eve", "share eve ask", "share with eve ask first", "mcp stop", "peerlink unshare eve"]) expect(passesFence(l), l).toBe(true);
+    for (const l of ["status", "status all", "sessions", "help", "help all", "requests", "doctor", "unshare", "unshare eve", "block eve", "remove eve", "share eve ask", "share with eve ask first", "mcp stop", "peerlink unshare eve"]) expect(passesFence(l), l).toBe(true);
     for (const l of ["yes", "no", "yes #AB12CD34", "inbox", "1", "2: hi", "message eve: hi", "msg eve: hi", "reply: ok", "send eve a.png", "share eve", "share eve always", "share laptop me", "invite", "accept https://peerlink-cli.com/i/#x", "mcp start", "webhook start", "username omar2", "email a@b.c", "allow eve", "rename x", "files on eve"])
       expect(passesFence(l), l).toBe(false);
   });

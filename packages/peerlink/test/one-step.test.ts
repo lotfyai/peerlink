@@ -119,15 +119,12 @@ describe("more actions as scripts", () => {
     expect(f.say).toMatch(/^✓ Sent to sara\/payments/);
   }, 60_000);
 
-  it("send sara the file <file>: the plain form works, and runs with no model only when the file exists", async () => {
+  it("a file goes with a message: @path sends it with no model; a path that names no file sends nothing", async () => {
     await fs.writeFile(path.join(projectOf(ali, "ali-app"), "notes.md"), "# notes\n");
-    const f = await fast(aliApp, "send sara the file notes.md");
+    const f = await fast(aliApp, "message sara: the notes @notes.md");
     expect(f.handled, f.say).toBe(true);
-    expect(f.say).not.toContain("Which file, and to whom?");
-    expect((await fast(aliApp, "send sara the file missing.md")).handled).toBe(false);
-    // stop files from <name>: the plain form of "files off <name>".
-    const off = await cmd(payments, "stop files from ali");
-    expect(off.isError, off.text).toBe(false);
+    expect(f.say).toMatch(/^✓ Sent to sara\/\S+\n\n  With notes\.md \(8 bytes\)\./);
+    expect((await fast(aliApp, "message sara: the notes @missing.md")).say).toBe("✗ Not sent\n\n  missing.md is not a file here.\n  To send it: peerlink message sara: <text> @<full path>");
   }, 60_000);
 
 });

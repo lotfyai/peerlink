@@ -925,8 +925,8 @@ describe("steps that a lost connection must not leave half done", () => {
     expect(ops.filter(([op]) => op === "file_news")).toHaveLength(1);
   });
 
-  it("files off in a terminal changes nothing and says where to type it", async () => {
-    await expect(runCommand(appFor("terminal"), "files off")).rejects.toThrow(/A terminal is not a session, so nothing was changed.*peerlink files off <name>/);
+  it("files off (a word of an earlier version) in a terminal changes nothing and names the new way", async () => {
+    expect(String((await runCommand(appFor("terminal"), "files off")).say)).toMatch(/^Files come with their message now/);
     expect((await loadState()).files_off).toBeUndefined();
   });
 });

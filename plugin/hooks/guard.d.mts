@@ -67,6 +67,7 @@ export function programByPattern(command: unknown): boolean;
 export function reachesPeerlinkPlace(command: unknown, cwd?: string): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
 export function isInboxPath(p: string, cwd?: string): boolean;
+export function writesReceived(cmd: string, cwd?: string): boolean;
 export function startsAgent(command: unknown, cwd?: string, ps?: boolean): boolean;
 /** A turn of "It's me": the reason why this call is refused (only peerlink's own commands and folder), or null. */
 export function meTurnRefuses(tool: string, input: unknown, cwd?: string): string | null;

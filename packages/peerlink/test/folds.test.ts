@@ -166,57 +166,12 @@ describe("message: the rules inside a line (DESIGN-commands 5.4)", () => {
   });
 });
 
-describe("send: a file, never a text and never on a guess (DESIGN-commands 5.1)", () => {
-  it("CMD-049, 094: with no words, with a name and no file, and with words that are no file here", async () => {
-    const plain = (s: string | null) => s?.replace(/^peerlink: .*$/gm, "").trim() ?? null;
-    expect(plain(await typed(ali, "/peer send"))).toBe("Send which file?\n\n  To send one: peerlink send <name> <path>");
-    expect(await typed(ali, "/peer send sara")).toBe("Send which file to Sara?\n\n  To send it: peerlink send sara the file <path>");
-    expect(await typed(ali, "/peer send sara hello there")).toBe('✗ Not sent\n\n  "hello there" is not a file here.\n  To send a text: peerlink message sara: hello there');
-    expect(await typed(ali, "/peer send nothere.png")).toBe('✗ Not sent\n\n  "nothere.png" is not a file here.');
-  });
-
-  it("CMD-050, 051: a file and no name gives the rows, the last one first; the three forms with a name send it", async () => {
+describe("a file goes with a message; the file words of an earlier version name the new way", () => {
+  it("send is a word of a message now; a path with @ attaches; old file forms answer with the new way", async () => {
     await fs.writeFile(path.join(dirs.get(ali)!, "a.md"), "# hello\n");
-    // (The last one of this conversation: eve/notes.)
-    const rows = await typed(ali, "/peer send a.md");
-    expect(rows).toMatch(/^Who gets a\.md\?\n\n {4}1 {2}Not now\n {4}2 {2}eve\/notes {3}\(the last one\)\n {4}3 {2}sara\/payments\n\n {2}Type its number: peerlink 2$/);
-    expect(await typed(ali, "/peer 3")).toMatch(/^✓ a\.md sent to sara\/\S+, /);
-    for (const line of ["/peer send sara a.md", "/peer send a.md to sara", "/peer send sara the file a.md"]) expect(await typed(ali, line), line).toMatch(/^✓ a\.md sent to sara\/\S+, /);
-  });
-});
-
-describe("files: a number for each file that waits; get is a row of it; save into the project (DESIGN-commands 5.2)", () => {
-  it("CMD-069, 064: the list, the number gets the file, save copies it into the project, a name that is there gives two rows", async () => {
-    await fs.writeFile(path.join(dirs.get(sara)!, "b.md"), "# notes from sara\n");
-    expect(await typed(sara, "/peer send ali b.md")).toMatch(/^✓ b\.md sent to ali\/\S+, /);
-    const list = String(await until(() => typed(ali, "/peer files"), (s) => /b\.md/.test(String(s))));
-    expect(list).toMatch(/^Files\n\n[\s\S]*Not downloaded yet: 1 file\.\n\nDownload which file\? It goes to peerlink's folder, not into the project\.\n\n {4}1 {2}Not now\n {4}2 {2}b\.md {3}\S+ \S+, from Sara\n\n {2}Type its number: peerlink 2$/);
-    const got1 = String(await typed(ali, "/peer 2"));
-    expect(got1).toMatch(/^✓ b\.md is saved, /);
-    expect(got1).not.toContain(dirs.get(ali)!);
-    expect(got1).not.toMatch(/New name/);
-    // save: into the project, under the same name.
-    const saved = String(await typed(ali, "/peer save b.md"));
-    expect(saved).toMatch(/^✓ b\.md is saved, /);
-    expect(saved).toContain(path.join(dirs.get(ali)!, "b.md"));
-    expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("# notes from sara\n");
-    // A name that is there already: three rows, and the first one keeps the project's file (SEL-023). (The same line
-    // again within 30 seconds is a second Enter: other spellings.)
-    const three = await typed(ali, "/peer save the file b.md");
-    // (The one order of every list: the row that changes nothing first.)
-    expect(three).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-2.md\n    3  Replace b.md\n\n  Type its number: peerlink 2");
-    expect(String(await typed(ali, "/peer 2"))).toContain(path.join(dirs.get(ali)!, "b-2.md"));
-    await fs.writeFile(path.join(dirs.get(ali)!, "b.md"), "changed\n");
-    // "Not now": nothing is saved, and the line to save it later.
-    expect(await typed(ali, "/peer save B.md")).toMatch(/^b\.md is in this project already\n/);
-    expect(await typed(ali, "/peer 1")).toBe("Nothing was saved\n\n  The file waits in your received files.\n  To save it later: peerlink save B.md");
-    expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("changed\n");
-    expect(await typed(ali, "/peer save b.md")).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-3.md\n    3  Replace b.md\n\n  Type its number: peerlink 2");
-    expect(String(await typed(ali, "/peer 3"))).toMatch(/^✓ b\.md is saved, /);
-    expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("# notes from sara\n");
-    // "save" alone: the rows; "get" typed: it works, and names the new word.
-    expect(await typed(ali, "/peer save")).toMatch(/^Save which file\?\n\n {4}1 {2}Not now\n {4}2 {2}b\.md {3}from Sara\n/);
-    expect(await typed(ali, "/peer get b.md")).toMatch(/^b\.md is already saved: [\s\S]*\n\n {2}New name: peerlink files$/);
+    expect(await typed(ali, "/peer send sara the file a.md")).toBe("Files go with a message now\n\n  To send one: peerlink message sara: here it is @a.md");
+    expect(await typed(ali, "/peer message sara: the notes @a.md")).toMatch(/^✓ Sent to sara\/\S+\n\n  With a\.md \(8 bytes\)\./);
+    for (const line of ["/peer files", "/peer get a.md", "/peer save a.md"]) expect(await typed(ali, line), line).toMatch(/^Files come with their message now/);
   });
 });
 

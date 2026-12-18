@@ -87,10 +87,11 @@ describe("blocked", () => {
     expect(() => classify("notes.txt", new Uint8Array([0x68, 0x69, 0xff, 0xfe, 0x00]), MAX)).toThrow(/not plain UTF-8/);
     expect(() => classify("notes.txt", Buffer.from("caf\xe9", "latin1"), MAX)).toThrow(/not plain UTF-8/);
   });
-  it("the executable bit, folders, links, and secret files (also a .env renamed to .txt)", async () => {
+  it("folders, links, and secret files (also a .env renamed to .txt); a file with the executable bit goes as data", async () => {
     const run = path.join(dir, "run.sh");
     await fs.writeFile(run, "echo hi\n", { mode: 0o755 });
-    await expect(prepareFile(run, MAX, dir)).rejects.toThrow(/executable bit/);
+    // (Every kind of file goes with a message: the receiver keeps it with no executable bit, and nothing runs it.)
+    expect((await prepareFile(run, MAX, dir)).kind).toBe("text");
     await expect(prepareFile(dir, MAX, dir)).rejects.toThrow(/folder/);
     const env = path.join(dir, ".env");
     await fs.writeFile(env, "X=1\n");
@@ -119,13 +120,15 @@ describe("paths as people type them", () => {
     await expect(prepareFile("no.md", MAX, d)).rejects.toThrow(`there is no file no.md in the project folder ${d}; type its full path`);
     expect((await prepareFile("empty.txt", MAX, d)).bytes).toHaveLength(0);
   });
-  it("the executable bit: a document or an image from a USB drive is sent; a script, also one named .txt, is refused with the way out", async () => {
+  it("the executable bit: a document, a script, and a program all go as data (every kind goes with a message)", async () => {
     const d = await fs.mkdtemp(path.join(dir, "bit-"));
     await fs.writeFile(path.join(d, "notes.md"), "# notes\n", { mode: 0o777 });
     await fs.writeFile(path.join(d, "run.txt"), "#!/bin/sh\necho hi\n", { mode: 0o777 });
     await fs.writeFile(path.join(d, "tool.py"), "print(1)\n", { mode: 0o777 });
     expect((await prepareFile("notes.md", MAX, d)).kind).toBe("text");
-    for (const f of ["run.txt", "tool.py"]) await expect(prepareFile(f, MAX, d)).rejects.toThrow(`remove the bit: chmod -x ${f}`);
+    for (const f of ["run.txt", "tool.py"]) expect((await prepareFile(f, MAX, d)).name).toBe(f);
+    await fs.writeFile(path.join(d, "tool"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 1, 2, 3]), { mode: 0o755 });
+    expect((await prepareFile("tool", MAX, d)).kind).toBe("other");
   });
 });
 

@@ -10,6 +10,22 @@ import path from "node:path";
 import { inflateSync } from "node:zlib";
 import { findSecretPattern } from "./safety.ts";
 import { isSecretPath } from "../../../plugin/hooks/guard.mjs";
+import { peerlinkHome } from "./fsutil.ts";
+import { realpathSync } from "node:fs";
+
+/** A file of peerlink's own folder (its keys, settings and state), as written or after links. */
+function inPeerlinkHome(abs: string): boolean {
+  const real = (x: string): string => {
+    try {
+      return realpathSync.native(x);
+    } catch {
+      return path.resolve(x);
+    }
+  };
+  const fold = (x: string): string => (process.platform === "darwin" || process.platform === "win32" ? x.toLowerCase() : x);
+  const h = [path.resolve(peerlinkHome()), real(peerlinkHome())].map(fold);
+  return [path.resolve(abs), real(abs)].map(fold).some((a) => h.some((d) => a === d || a.startsWith(d + path.sep)));
+}
 
 export const TEXT_EXT = [
   "md", "txt", "json", "csv", "yaml", "yml", "toml", "log", "xml", "html", "css",
@@ -29,7 +45,8 @@ const OTHER_KINDS: Array<[RegExp, (name: string) => string]> = [
 export const IMAGE_EXT: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 export const MAX_NAME = 120;
 
-export type FileKind = "text" | "image" | "pdf";
+/** "other": any other kind (an archive, an office file, a video, a program): it travels as it is, and nothing opens it. */
+export type FileKind = "text" | "image" | "pdf" | "other";
 export interface CheckedFile {
   name: string;
   kind: FileKind;
@@ -111,9 +128,20 @@ const TEXT_TYPE: Record<string, string> = { md: "text/markdown", json: "applicat
  * May these bytes be sent as a file with this name? Returns the kind and type, or throws FileRefused
  * with the reason in plain words. `maxBytes` is the relay's setting.
  */
-export function classify(name: string, b: Uint8Array, maxBytes: number): { kind: FileKind; type: string } {
+export function classify(name: string, b: Uint8Array, maxBytes: number, opts: { any?: boolean } = {}): { kind: FileKind; type: string } {
   const ext = path.extname(name).slice(1).toLowerCase();
   if (b.length > maxBytes) throw new FileRefused(`${name} is ${mb(b.length)}; a file can be at most ${mb(maxBytes)}`);
+  // A file of a message: every kind travels (the owner's rule: "the files, imgs, md, everything"). Its real bytes decide
+  // what the receiver's agent gets (received.ts); a kind that is not a picture, a text or a PDF is only kept, never opened.
+  if (opts.any) {
+    try {
+      return classify(name, b, maxBytes);
+    } catch (e) {
+      if (!(e instanceof FileRefused)) throw e;
+      const sn = sniff(b);
+      return { kind: "other", type: sn && !sn.startsWith("blocked:") ? sn : "application/octet-stream" };
+    }
+  }
   const textName = TEXT_EXT.includes(ext) || TEXT_EXT.some((x) => name.toLowerCase().endsWith(`.${x}`)) || TEXT_NAMES.has(name.toLowerCase());
   // (A text that starts with "MZ" or "Rar!" is still text: a program or an archive has bytes that are no UTF-8 text.)
   const sn = textName && isUtf8Text(b) && /^blocked:(a program \(Windows\)|an archive \(rar\))$/.test(sniff(b) ?? "") ? null : sniff(b);
@@ -153,8 +181,6 @@ export function textAsFile(name: string, text: string, maxBytes: number): Checke
   return { name: safeName(name), kind: "text", type: "text/plain", bytes, notes: [] };
 }
 
-/** Text, images and PDFs that no system runs by themselves (the executable bit on them means nothing). */
-const DOCUMENTS = new Set(["md", "txt", "json", "csv", "yaml", "yml", "toml", "log", "xml", "html", "css", "pdf", ...Object.keys(IMAGE_EXT)]);
 
 /** A path as people give it: as it is, dragged into a terminal ("my\ file.png"), with "~", or as an agent's "@file". */
 function typedPath(raw: string, cwd: string): string {
@@ -187,7 +213,12 @@ export function splitPaths(list: string, cwd: string): string[] {
   return out;
 }
 
-export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd()): Promise<CheckedFile> {
+/**
+ * Read and check one file for sending. Throws FileRefused with the reason. `ownMark`: the person's own typed line marks
+ * this file with "@": a file with a secret name goes too (their own choice), but never one of peerlink's own folder. The
+ * check of the content for secrets is the same for every file.
+ */
+export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd(), opts: { ownMark?: boolean } = {}): Promise<CheckedFile> {
   const abs = path.resolve(cwd, p);
   let st;
   try {
@@ -195,21 +226,20 @@ export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd
   } catch {
     throw new FileRefused(path.isAbsolute(p) ? `there is no file ${p}` : `there is no file ${p} in the project folder ${cwd}; type its full path`);
   }
-  if (st.isSymbolicLink()) throw new FileRefused(`${p} is a link to another file; send the file itself`);
-  if (st.isDirectory()) throw new FileRefused(`${p} is a folder; peerlink sends single files`);
-  if (!st.isFile()) throw new FileRefused(`${p} is not a regular file`);
-  if (isSecretPath(abs, cwd)) throw new FileRefused(`${p} is a secret file (keys, tokens or credentials); peerlink never sends those`);
-  if (st.size > maxBytes) throw new FileRefused(`${p} is ${mb(st.size)}; a file can be at most ${mb(maxBytes)}`);
+  if (st.isSymbolicLink()) throw new FileRefused(`${path.basename(abs)} is a link to another file; send the file itself`);
+  if (st.isDirectory()) throw new FileRefused(`${path.basename(abs)} is a folder; peerlink sends single files`);
+  if (!st.isFile()) throw new FileRefused(`${path.basename(abs)} is not a regular file`);
+  if (inPeerlinkHome(abs)) throw new FileRefused(`${path.basename(abs)} is in peerlink's own folder (its keys and settings); peerlink never sends those`);
+  if (isSecretPath(abs, cwd) && !opts.ownMark) throw new FileRefused(`${path.basename(abs)} is a secret file (keys, tokens or credentials); peerlink never sends those`);
+  if (st.size > maxBytes) throw new FileRefused(`${path.basename(abs)} is ${mb(st.size)}; a file can be at most ${mb(maxBytes)}`);
   const name = safeName(path.basename(abs));
   let bytes: Uint8Array = new Uint8Array(await fs.readFile(abs));
-  const { kind, type } = classify(name, bytes, maxBytes);
-  // A USB stick, a FAT drive or a Windows folder in WSL marks every file as executable: a document or an image
-  // with the bit is no program. A script or a code file with it can run, so it stays refused.
-  if (st.mode & 0o111 && (!DOCUMENTS.has(path.extname(name).slice(1).toLowerCase()) || ascii(bytes, "#!")))
-    throw new FileRefused(`${p} can run as a program (it has the executable bit); peerlink does not send programs. If it is no program, copy it into your project and remove the bit: chmod -x ${path.basename(p)}`);
+  const { kind, type } = classify(name, bytes, maxBytes, { any: true });
+  // (A file with the executable bit travels as data: the receiver keeps it with no executable bit, and nothing runs it.)
   const notes: string[] = [];
-  if (kind === "text" || kind === "pdf") {
-    const text = kind === "text" ? new TextDecoder().decode(bytes) : pdfText(bytes);
+  // (A file of another kind that is plain text, as a key file with no extension: the same check as a text file.)
+  if (kind === "text" || kind === "pdf" || (kind === "other" && isUtf8Text(bytes))) {
+    const text = kind === "pdf" ? pdfText(bytes) : new TextDecoder().decode(bytes);
     const hit = findSecretPattern(text);
     if (hit) throw new FileRefused(`${name} contains what looks like a secret (${hit.kind}); nothing was sent`);
   }

@@ -9,6 +9,7 @@ import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } fro
 import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 import { TEST_BUILD } from "./test-build.ts";
+import { receivedHome } from "../../../plugin/hooks/lib.mjs";
 
 export interface Progress {
   (p: { files_done: number; files_total: number; bytes_done: number; bytes_total: number; file: string; phase: "upload" | "download" }): void;
@@ -66,7 +67,7 @@ export async function downloadFileBytes(
   const plain = fileDecrypt(cipher, fromB64(m.key));
   if (!plain || plain.length !== m.size || sha(plain) !== m.sha256) throw new FileCheckError("the file could not be decrypted or was changed");
   // The receiver checks the type again: a changed sender must not get a program through.
-  const { kind } = classify(m.name, plain, o.maxBytes);
+  const { kind } = classify(m.name, plain, o.maxBytes, { any: true });
   return { bytes: plain, kind };
 }
 
@@ -82,6 +83,7 @@ export async function saveOutsideFile(msgId: string, f: { name: string; bytes: U
 
 export async function saveInInbox(msgId: string, name: string, plain: Uint8Array): Promise<string> {
   const dir = inboxFolder(msgId, name);
+  await ownFolder(inboxDir());
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   await cleanInbox(plain.length);
   let file = path.join(dir, name);
@@ -91,6 +93,20 @@ export async function saveInInbox(msgId: string, name: string, plain: Uint8Array
 }
 
 export class FileCheckError extends Error {}
+
+/**
+ * The folder of received files is this user's own, and only theirs (0700): made so when it is new, and refused when
+ * another user owns it (a folder that somebody else made first could hand the files to them).
+ */
+async function ownFolder(dir: string): Promise<void> {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const st = await fs.lstat(dir);
+  if (!st.isDirectory()) throw new FileCheckError(`the folder for received files (${dir}) is not a folder`);
+  if (process.platform !== "win32" && typeof process.getuid === "function") {
+    if (st.uid !== process.getuid()) throw new FileCheckError(`the folder for received files (${dir}) belongs to another user`);
+    if (st.mode & 0o077) await fs.chmod(dir, 0o700);
+  }
+}
 
 /** A path the relay gave, as a URL on the relay's own origin (never another host). */
 export function sameOrigin(origin: string, p: unknown): string {
@@ -112,7 +128,8 @@ export function inboxFolder(msgId: string, name: string): string {
   return dir;
 }
 
-export const inboxDir = () => path.join(peerlinkHome(), "inbox");
+/** The folder of received files (plugin/hooks/lib.mjs receivedHome): outside peerlink's own folder, read-only for a turn. */
+export const inboxDir = () => receivedHome();
 const INBOX_MAX = () => envNumber("PEERLINK_INBOX_MAX_BYTES", 500_000_000);
 const INBOX_TTL = 24 * 3600 * 1000;
 

@@ -366,7 +366,7 @@ describe("a file with an event", () => {
     const saved = new Uint8Array(await fs.readFile(f.path!));
     expect(Buffer.from(saved).equals(Buffer.from(photo))).toBe(true);
     expect(sha(saved)).toBe(sha(photo));
-    expect(f.path!.startsWith(path.join(home, "inbox"))).toBe(true);
+    expect(f.path!.startsWith(path.join(path.dirname(path.resolve(home)), `peerlink-received-${createHash("sha256").update(path.resolve(home)).digest("hex").slice(0, 8)}`))).toBe(true);
     // Not executable (on Windows a file has no such bit).
     if (process.platform !== "win32") expect((await fs.stat(f.path!)).mode & 0o111).toBe(0);
     expect(w.given[0]!.content).toMatch(/--- end of the event data ---\nFile: photo\.jpg \(3\.\d KB|--- end of the event data ---\nFile: photo\.jpg \(3 KB/);
@@ -383,7 +383,7 @@ describe("a file with an event", () => {
     expect((await pass(w, "deploy", SEALED, wrongSize, { name: "sealed" })).r).toBe("refused");
     expect(w.files).toEqual([]);
     expect(w.given).toEqual([]);
-    await expect(fs.readdir(path.join(home, "inbox"))).resolves.not.toContain("photo.jpg");
+    await expect(fs.readdir(path.join(path.dirname(path.resolve(home)), `peerlink-received-${createHash("sha256").update(path.resolve(home)).digest("hex").slice(0, 8)}`), { recursive: true }).catch(() => [])).resolves.not.toContain("photo.jpg");
   });
 
   it("refused before it is saved: a kind that peerlink does not take, content that is not what the name says, files turned off, a file where the sender did not say 'a file'", async () => {
