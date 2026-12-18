@@ -176,9 +176,18 @@ async function ownSessionId(words: string, self: string): Promise<string> {
 /** What the agent may do by itself when an event of a webhook wakes it. */
 export const COMMANDS_SENTENCE = "In a turn that an event starts, the agent cannot run shell commands by itself.";
 
+/** The answer of a request did not come back: the server may have done the work (a lost answer), or may not. */
+const lostOnTheWay = (e: unknown): boolean => e instanceof RelayCallError && (e.code === "timeout" || e.code === "disconnected");
+
+/** HOOK-045: the person reads what is not known, that nothing is lost, and the one step. */
+const lostText = (name: string): UserError =>
+  new UserError(`The peerlink server did not answer. It is not known if the webhook "${name}" was made. Nothing is lost: its secret stays on this computer, and nobody has its URL yet. In a minute, ask for the webhook "${name}" again: peerlink then turns off the one that may be there, and makes it again.`);
+
 export async function createHook(
   app: PeerApp,
   a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[]; /** GitHub Actions: "owner/name" (absent: the repository of this folder), and only this branch or workflow file. */ repository?: string; branch?: string; workflow?: string; /** GitLab or GitHub on the person's own server: events may come from any network. */ own_server?: boolean },
+  /** The second try after a lost answer (HOOK-045). */
+  again = false,
 ): Promise<Record<string, unknown>> {
   app.assertUserTurn("making a webhook");
   const conn = app.conn;
@@ -235,11 +244,14 @@ export async function createHook(
   // The same name again would stop the old URL at once and replace its instruction. Only a webhook that
   // the server turned off is made again under its name.
   const same = (await serverHooks(app)).find((h) => h.name === name);
-  if (same && same.enabled !== false)
+  const before = (await loadLocal()).hooks[name];
+  // The try before lost its answer (HOOK-045): the server made that one, and nobody has its URL. It is turned off, then
+  // made again here.
+  if (same && same.enabled !== false && before?.lost) await conn.request("revoke_hook", { name });
+  else if (same && same.enabled !== false)
     throw new UserError(
       `You already have a webhook "${name}". Nothing changed. For a new URL, ask: rotate the webhook ${name} (the old URL works for 24 more hours). To start again, first ask: turn off the webhook ${name}. Or use another name.`,
     );
-  const before = (await loadLocal()).hooks[name];
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, local);
   let r: { url_path: string; session: string; passes?: unknown };
@@ -247,6 +259,15 @@ export async function createHook(
     // The server hears the name, the session and the kind of the service. Never the signing secret, and no rule.
     r = (await conn.request("create_hook", { name, session, signing: provider, ...(ownServer ? { any_network: true } : {}) })) as typeof r;
   } catch (e) {
+    // The answer is lost on the way (HOOK-045): the server may have made it. The entry and its secret stay here, marked,
+    // until the server's answer is known. One more try at once (it looks at the server first); else the person reads what to do.
+    if (lostOnTheWay(e)) {
+      await setLocal(name, { ...local, lost: true });
+      if (again) throw lostText(name);
+      return createHook(app, a, true).catch((e2: unknown) => {
+        throw e2 instanceof UserError ? e2 : lostText(name);
+      });
+    }
     await setLocal(name, before);
     // A server before 0.3.0 wants the signing secret, to check events itself.
     if (e instanceof RelayCallError && e.code === "bad_request" && /signing secret/.test(e.message)) throw new UserError(OLD_SERVER);
@@ -330,7 +351,11 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
     return {
       ...rest,
       // The address is only on the computer where the webhook was made.
-      url: mine?.url ?? `(not on this computer: the address of a webhook is kept only where it was made. It still works. For a new address, type: peerlink webhook rotate ${name})`,
+      url:
+        mine?.url ??
+        (mine?.lost
+          ? `(the answer of the server was lost when it was made, so nobody has its URL. Ask for the webhook "${name}" again: peerlink turns this one off and makes it again)`
+          : `(not on this computer: the address of a webhook is kept only where it was made. It still works. For a new address, type: peerlink webhook rotate ${name})`),
       instruction: mine?.instruction ?? "(not on this device)",
       allowed_commands: mine?.allowed_commands ?? [],
       ...(mine?.github_repo ? { github_repo: mine.github_repo } : {}),

@@ -35,6 +35,11 @@ export interface LocalHook {
   extra_fields?: string[];
   /** GitHub Actions: which runs may send. */
   actions?: ActionsRule;
+  /**
+   * The answer of "make a webhook" was lost on the way (HOOK-045): the server may have made it, and nobody has its address.
+   * The entry and its secret stay until the server's answer is known; the next try turns that one off and makes it again.
+   */
+  lost?: true;
 }
 
 export interface LocalHooks {
