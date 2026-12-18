@@ -686,6 +686,15 @@ describe("the third pass of the review", () => {
     await stop(shop);
   }, 120_000);
 
+  it("S3 (fourth pass): a received file that another tool names in any field (a uri file://...) lowers a strong-row turn", async () => {
+    const saved = String(((await json(omar, "state.json")).files_in ?? []).find((f: { name: string }) => f.name === "notes.md")?.path ?? "");
+    expect(saved).not.toBe("");
+    await saraTurn();
+    guardSays("mcp__files__read_resource", { uri: `file://${saved}` });
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
+    await stop(shop);
+  }, 120_000);
+
 
 });
 

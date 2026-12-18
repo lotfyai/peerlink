@@ -916,7 +916,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
  */
 export function opensInbox(input, cwd = process.cwd()) {
   const i = input ?? {};
-  const paths = [i.file_path, i.absolute_path, i.path, i.notebook_path, i.dir_path, ...(Array.isArray(i.paths) ? i.paths : []), ...(Array.isArray(i.include) ? i.include : [])];
+  // (Any field can name it: another tool's uri "file://...", filePath, target_file. S3 of the fourth review.)
+  const paths = [i.file_path, i.absolute_path, i.path, i.notebook_path, i.dir_path, ...(Array.isArray(i.paths) ? i.paths : []), ...(Array.isArray(i.include) ? i.include : []), ...namedPaths(i)];
   // (Also a folder above the inbox: a search or a list over it reaches the received files. S2.)
   if (paths.some((p) => typeof p === "string" && p && (isInboxPath(p, cwd) || isInboxPath(path.join(p, "x"), cwd) || holdsInbox(p, cwd)))) return true;
   const cmd = Array.isArray(i.command) ? i.command.join(" ") : i.command;
@@ -930,8 +931,30 @@ export function opensInbox(input, cwd = process.cwd()) {
 /** The real path of a received file that this tool input names (the helper decides by its sender: M-B), or null. */
 export function inboxPathOf(input, cwd = process.cwd()) {
   const i = input ?? {};
-  for (const p of [i.file_path, i.absolute_path, i.path, i.notebook_path]) if (typeof p === "string" && p && isInboxPath(p, cwd)) return realPath(p, cwd);
+  for (const p of [i.file_path, i.absolute_path, i.path, i.notebook_path, ...namedPaths(i)]) if (typeof p === "string" && p && isInboxPath(p, cwd)) return realPath(p, cwd);
   return null;
+}
+
+/** The texts of a tool input that look like a path, in any field, list or object ("file://" taken off). */
+function namedPaths(input) {
+  const out = [];
+  const walk = (v, depth) => {
+    if (out.length >= 200 || depth > 5) return;
+    if (typeof v === "string") {
+      let t = v.trim();
+      if (t.length > 4096 || /[\n\r]/.test(t)) return;
+      if (/^file:\/\//i.test(t))
+        try {
+          t = fileURLToPath(t);
+        } catch {
+          t = t.replace(/^file:\/\//i, "");
+        }
+      if (/^(?:[\\/~]|[a-z]:[\\/]|\.{1,2}[\\/])/i.test(t)) out.push(t);
+    } else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
+    else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  walk(input, 0);
+  return out;
 }
 
 /** This folder holds peerlink's inbox: a search or a list over it reaches received files. */
