@@ -1215,8 +1215,23 @@ export function opensInbox(input, cwd = process.cwd()) {
 /** The real path of a received file that this tool input names (the helper decides by its sender: M-B), or null. */
 export function inboxPathOf(input, cwd = process.cwd()) {
   const i = input ?? {};
-  for (const p of [i.file_path, i.absolute_path, i.path, i.notebook_path, ...namedPaths(i)]) if (typeof p === "string" && p && isInboxPath(p, cwd)) return realPath(p, cwd);
+  for (const p of [i.file_path, i.absolute_path, i.path, i.notebook_path, ...namedPaths(i), ...commandPaths(i)]) if (typeof p === "string" && p && isInboxPath(p, cwd)) return realPath(p, cwd);
   return null;
+}
+
+/**
+ * The words of a shell command that can be paths ("cp "C:/…/peerlink-received/…/a.png" site/"): in quotes or plain. So the
+ * helper learns which received file a shell command opens, and a file of the same "It's me" sender keeps the turn.
+ */
+function commandPaths(input) {
+  const out = [];
+  for (const c of [input?.command, input?.cmd].filter((x) => typeof x === "string" && x.length <= 8192))
+    for (const m of c.matchAll(/"([^"\n]+)"|'([^'\n]+)'|([^\s"';|&<>()]+)/g)) {
+      const t = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+      if (/^(?:[\\/~]|[a-z]:[\\/]|\.{1,2}[\\/])/i.test(t)) out.push(t);
+      if (out.length >= 50) return out;
+    }
+  return out;
 }
 
 /** The texts of a tool input that look like a path, in any field, list or object ("file://" taken off). */

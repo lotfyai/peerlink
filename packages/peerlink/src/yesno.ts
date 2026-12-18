@@ -67,9 +67,12 @@ export function questionRows(question: string): [safe: string, yes: string] {
   return [fit(rows[0]), fit(rows[1])];
 }
 
-/** The three rows of a message that waits for the person's yes (ask.ts). `ref`: the end of its id, "AB12CD34". */
-export function heldRows(name: string, ref: string): { first: { label: string }; rows: Answer[] } {
-  return { first: { label: "Not yet: keep it waiting" }, rows: [{ label: "Yes: let my agent do it", then: `yes #${ref}` }, { label: fit(`No: refuse it, and tell ${nm(name)}`), then: `no #${ref}` }] };
+/**
+ * The two rows of a message that waits for the person's yes (ask.ts): allow or deny, nothing else (the owner's rule).
+ * Esc closes the list, and the message keeps waiting. `ref`: the end of its id, "AB12CD34".
+ */
+export function heldRows(name: string, ref: string): { first?: { label: string }; rows: Answer[] } {
+  return { rows: [{ label: "Allow: let my agent do it", then: `yes #${ref}` }, { label: fit(`Deny: refuse it, and tell ${nm(name)}`), then: `no #${ref}` }] };
 }
 
 /** A short id of a question: never the token itself (the agent can read state.json). */
