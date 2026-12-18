@@ -154,7 +154,7 @@ describe("a picture in a message is sent", () => {
     const copy = png(30, 20, 9);
     await record("/peer message sara: add this image beside the html file [Image #1]", [copy]);
     const say = await typed(ali, "peerlink message sara: add this image beside the html file [Image #1]");
-    expect(say).toMatch(/^✓ picture-1\.png sent to Sara/);
+    expect(say).toMatch(/^✓ picture-1\.png sent to sara\/payments/);
     expect(say).toContain("picture-1.png: the copy that Claude Code keeps. It can be smaller than your file.");
     expect(sha(await arrives("picture-1.png"))).toBe(sha(copy));
     // The text goes with it, without the mark of the picture.
@@ -209,7 +209,7 @@ describe("a picture in a message is sent", () => {
   it("two pictures in one line: both go in one message, each with its line", async () => {
     await record("/peer message sara: the two logos [Image #10] [Image #11]", [png(10, 10, 1), png(12, 10, 2)]);
     const say = await typed(ali, "peerlink message sara: the two logos [Image #10] [Image #11]");
-    expect(say).toMatch(/^✓ picture-10\.png, picture-11\.png sent to Sara/);
+    expect(say).toMatch(/^✓ picture-10\.png, picture-11\.png sent to sara\/payments/);
     expect(say).toContain("picture-10.png: the copy that Claude Code keeps.");
     expect(say).toContain("picture-11.png: the copy that Claude Code keeps.");
   }, 60_000);
@@ -219,7 +219,7 @@ describe("a picture in a message is sent", () => {
     await ali.signal({ event: "Stop", transcript });
     await ali.userSays("send this picture to sara [Image #12]");
     const r = await cmd(ali, "send sara the file [Image #12]");
-    expect(String(r.data.say), r.text).toMatch(/^✓ picture-12\.png sent to Sara/);
+    expect(String(r.data.say), r.text).toMatch(/^✓ picture-12\.png sent to sara\/payments/);
     await ali.signal({ event: "Stop" });
   }, 60_000);
 

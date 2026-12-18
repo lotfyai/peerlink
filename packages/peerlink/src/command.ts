@@ -544,7 +544,10 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     const [pathsPart, ...textParts] = list.split(/\s+--\s+/);
     const paths = splitPaths(pathsPart!, projectDir());
-    return app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
+    const r = await app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
+    // A typed path that is not in the project folder: the answer says which file peerlink took.
+    const away = paths.filter((p) => path.isAbsolute(p) && !path.resolve(p).startsWith(projectDir() + path.sep) && !pathsPart!.includes(p));
+    return away.length && typeof r.say === "string" && /^✓/.test(r.say) ? { ...r, say: `${r.say}\n${away.map((p) => `  Not in the project folder: peerlink took ${p}`).join("\n")}` } : r;
   }
   // "get" is a row of "files" now: typed, it still works, and names the new word.
   if (first === "get") {

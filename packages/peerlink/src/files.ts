@@ -161,6 +161,14 @@ function typedPath(raw: string, cwd: string): string {
   const p = raw.trim().replace(/^(["'])([\s\S]*)\1$/, "$2");
   const home = (x: string) => (/^~[\\/]/.test(x) ? path.join(os.homedir(), x.slice(2)) : x);
   const forms = [p, home(p), home(p.replace(/\\(.)/g, "$1")), p.replace(/^@/, "")];
+  // A path that is not in the project folder: in the home folder ("Downloads/a.png"), or from the folder of all homes
+  // ("lotfy/Downloads/a.png", where the home folder is /Users/lotfy). peerlink's answer names the full path it took.
+  const rel = forms.find((x) => x && !path.isAbsolute(x) && !/^~/.test(x));
+  if (rel !== undefined) {
+    const h = os.homedir();
+    forms.push(path.join(h, rel));
+    if (rel.split(/[\\/]/)[0] === path.basename(h)) forms.push(path.join(path.dirname(h), rel));
+  }
   return forms.find((x) => x && existsSync(path.resolve(cwd, x))) ?? p;
 }
 

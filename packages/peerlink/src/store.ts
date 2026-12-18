@@ -85,6 +85,8 @@ export interface InboxEntry {
   from: string;
   relay: string;
   from_session: string | null;
+  /** The sender's name of that session ("payments"), when the message named it. */
+  from_session_name?: string;
   thread: string;
   hop: number;
   received_at: number;

@@ -16,8 +16,17 @@ const peers: Peer[] = [];
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
-/** What the person types in the session's input box, through the real hook: what the hook shows back. */
+/**
+ * What the person types in the session's input box, through the real hook: what the hook shows back. (nogli's three
+ * sessions run in one test process, where the hook cannot tell their windows apart: there the line goes to the helper of
+ * that session, as the hook hands it over.)
+ */
 async function typed(p: Peer, prompt: string): Promise<string> {
+  if (p !== lotfy) {
+    await p.signal({ event: "Stop" });
+    const r = (await p.signal({ event: "RunCommand", args: prompt.replace(/^\/peer\s+/, ""), prefixed: true })) as { say?: string } | null;
+    return String(r?.say ?? "");
+  }
   await p.signal({ event: "Stop" });
   const out = await new Promise<string>((res) => {
     const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: p.home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "" }, stdio: ["pipe", "pipe", "ignore"] });
@@ -103,3 +112,76 @@ describe("item 2: \"It's me\" chosen by the person: no second question", () => {
     await typed(nogli, "/peer share lotfy it's me");
   }, 60_000);
 });
+
+/** One direction: this session of nogli lets lotfy write to it (Always allow). */
+async function shareWithLotfy(p: Peer): Promise<void> {
+  let r = await cmd(p, "share with lotfy always allow");
+  if (r.data?.opens === true) {
+    await p.userSays();
+    r = await cmd(p, "yes");
+  }
+  await p.signal({ event: "Stop" });
+}
+const AVATAR = "Avatar · 400×400@2x.png";
+const arrived = (p: Peer, name: string) => until(async () => p.events.map((e) => e.content).join("\n"), (t) => t.includes(`lotfy sent ${name}`));
+
+describe("item 7: the session is found by itself", () => {
+  let avatar: Buffer;
+  beforeAll(async () => {
+    for (const p of [session, sessionCodex]) await shareWithLotfy(p);
+    await until(() => cmd(lotfy, "status").then((r) => String(r.data.say)), (s) => /nogli\/session\b/.test(s) && /nogli\/session-codex/.test(s) && /nogli\/nogli/.test(s));
+    // His file, in his Downloads folder, with spaces, "·", "×" and "@2x" in its name.
+    avatar = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 1)]);
+    await fs.writeFile(path.join(`${lotfyHome}-projects`, "Users", "lotfy", "Downloads", AVATAR), avatar);
+  }, 120_000);
+
+  it("nothing tells which session (all three open, no message yet): the list, the open sessions marked", async () => {
+    const say = await typed(lotfy, `/peer send nogli the file lotfy/Downloads/${AVATAR}`);
+    expect(say).toMatch(/^Which of nogli's sessions should get it\?\n\n +1 {2}nogli\/(session|session-codex|nogli) {3}● open\n +2 {2}nogli\/\S+ {3}● open\n +3 {2}nogli\/\S+ {3}● open/);
+  }, 60_000);
+
+  it("a session named once: his line with the whole path goes there, and the next line with no session goes there too", async () => {
+    const first = await typed(lotfy, `/peer send nogli/session-codex the file lotfy/Downloads/${AVATAR}`);
+    expect(first).toMatch(new RegExp(`^✓ ${AVATAR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} sent to nogli/session-codex, `));
+    // The path was not in the project folder: the answer names the file that peerlink took.
+    expect(first).toContain(`Not in the project folder: peerlink took ${path.join(`${lotfyHome}-projects`, "Users", "lotfy", "Downloads", AVATAR)}`);
+    await arrived(sessionCodex, AVATAR);
+    const again = await typed(lotfy, `/peer send nogli the file lotfy/Downloads/${AVATAR}`);
+    expect(again).toMatch(/ sent to nogli\/session-codex, /);
+    // A message with no session goes to the same one.
+    expect(await typed(lotfy, "/peer message nogli: did the avatar arrive?")).toMatch(/^✓ Sent to nogli\/session-codex/);
+    // Another session named: the memory switches.
+    expect(await typed(lotfy, "/peer message nogli/session: and here?")).toMatch(/^✓ Sent to nogli\/session\b/);
+    expect(await typed(lotfy, "/peer message nogli: still here?")).toMatch(/^✓ Sent to nogli\/session\b(?!-)/);
+  }, 90_000);
+
+  it("a new conversation: the session that wrote to this one last gets it", async () => {
+    await lotfy.signal({ event: "SessionStart", source: "clear", session_id: "of-conversation-two" });
+    await lotfy.signal({ event: "Stop" });
+    await shareWithLotfyBack();
+    await until(() => typed(session, "/peer message lotfy: the logo is ready"), (s) => /^✓ /.test(s));
+    await lotfy.waitEvent((e) => e.content.includes("the logo is ready"), 15_000);
+    expect(await typed(lotfy, `/peer send nogli the file lotfy/Downloads/${AVATAR}`)).toMatch(/ sent to nogli\/session, /);
+  }, 90_000);
+
+  it("a session of lotfy with no memory and no message yet, and only one of nogli's sessions is open: that one", async () => {
+    await nogli.close();
+    await session.close();
+    await until(async () => String((await cmd(lotfy, "sessions nogli")).data.say), (s) => /session-codex +● online/.test(s) && !/nogli\/session +● online/.test(s), 30_000);
+    // (A second window of lotfy: the line goes to its own helper, as the hook hands it over.)
+    const fresh = await open(lotfyHome, "web2", { HOME: path.join(`${lotfyHome}-projects`, "Users", "lotfy") });
+    await fresh.signal({ event: "Stop" });
+    const r = (await fresh.signal({ event: "RunCommand", args: `send nogli the file ~/Downloads/${AVATAR}`, prefixed: true })) as { say?: string };
+    expect(String(r.say)).toMatch(/ sent to nogli\/session-codex, /);
+  }, 90_000);
+});
+
+/** lotfy's session lets nogli write back (so nogli/session can write to it). */
+async function shareWithLotfyBack(): Promise<void> {
+  let r = await cmd(lotfy, "share with nogli always allow");
+  if (r.data?.opens === true) {
+    await lotfy.userSays();
+    r = await cmd(lotfy, "yes");
+  }
+  await lotfy.signal({ event: "Stop" });
+}

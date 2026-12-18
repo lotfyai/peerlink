@@ -121,7 +121,7 @@ describe("big messages through the fast path", () => {
     const text = lines(1028);
     const r = await fast(ali, `message sara/payments: ${wrap(text)}`);
     expect(r.handled).toBe(true);
-    expect(r.say).toMatch(/^✓ Sent to Sara, 80 KB\n\n {2}It is long, so it went as one file\./);
+    expect(r.say).toMatch(/^✓ Sent to sara\/\S+, 80 KB\n\n {2}It is long, so it went as one file\./);
     const e = await payments.waitEvent((x) => /long-message-[a-z0-9]{6}\.txt/.test(x.content));
     const name = /long-message-[a-z0-9]{6}\.txt/.exec(e.content)![0];
     expect(e.content).toBe(`Ali sent a long message (80 KB), as the file ${name}. To read it: peerlink read ${name}`);
@@ -188,7 +188,7 @@ describe("big messages through the fast path", () => {
     await ali.signal({ event: "Stop" });
     await ali.signal({ event: "UserPromptSubmit", user_typed: true });
     const r = await cmd(ali, `message sara/payments: ${lines(1028)}`);
-    expect(String(r.data.say), r.text).toMatch(/^✓ Sent to Sara, /);
+    expect(String(r.data.say), r.text).toMatch(/^✓ Sent to sara\/\S+, /);
     await ali.peerTurn("a received file");
     const held = await ali.callInTurn(`message sara/payments: x${lines(1028)}`);
     expect(held.data.status).toBe("needs_confirmation");

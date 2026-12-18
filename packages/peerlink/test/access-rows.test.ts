@@ -905,8 +905,8 @@ describe("three people, one shared session", () => {
     await fs.writeFile(path.join(dir, "notes.md"), "# Notes\nFILESECRET in the file\n");
     const eveFiles = await startPeer(eve.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
     peers.push(eveFiles);
-    const sent = await until(() => eveFiles.call("command", { args: "file omar: notes.md" }), (r) => /sent to Omar/.test(String(r.data?.say ?? r.text)), 15_000);
-    expect(String(sent.data.say)).toContain("sent to Omar, ");
+    const sent = await until(() => eveFiles.call("command", { args: "file omar: notes.md" }), (r) => /sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
+    expect(String(sent.data.say)).toMatch(/sent to omar\/\S+, /);
     const e = await shop.waitEvent((x) => x.meta.kind === "peer");
     expect(e.content).toBe(WAIT_FOR_MODEL);
     expect(e.meta.access).toBe("wait");
@@ -942,7 +942,7 @@ describe("three people, one shared session", () => {
     await stop(shop);
     // A file of a sender who gets a no is refused at the server, and never listed here.
     await fs.writeFile(path.join(dir, "second.md"), "# Second\nFILESECRET again\n");
-    await until(() => eveFiles.call("command", { args: "file omar: second.md" }), (r) => /sent to Omar/.test(String(r.data?.say ?? r.text)), 15_000);
+    await until(() => eveFiles.call("command", { args: "file omar: second.md" }), (r) => /sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
     const e2 = await shop.waitEvent((x) => x.meta.access === "wait");
     await starts(shop, e2);
     await stop(shop);

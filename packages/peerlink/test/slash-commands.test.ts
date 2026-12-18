@@ -149,9 +149,9 @@ describe("every slash command", () => {
       ["/peer share sara always allow", /^✓ Sara is always allowed in this session/],
       ["/peer inbox", /^Nothing waits for you/],
       ["/peer ask sara", /^✓ Sara is asked for access/],
-      ["/peer send sara the file a.md", /^✓ a\.md sent to Sara/],
-      ["/peer send a.md to sara", /^✓ a\.md sent to Sara/],
-      ["/peer send sara a.md", /^✓ a\.md sent to Sara/],
+      ["/peer send sara the file a.md", /^✓ a\.md sent to sara\/payments/],
+      ["/peer send a.md to sara", /^✓ a\.md sent to sara\/payments/],
+      ["/peer send sara a.md", /^✓ a\.md sent to sara\/payments/],
       ["/peer message sara/payments: hi", /^✓ Sent to sara\/payments/],
       // No name: the one this conversation wrote to last, also for a long text.
       ["/peer message good, please serve it to a local port for me and tell me the address", /^✓ Sent to sara\/payments/],

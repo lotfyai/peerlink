@@ -583,7 +583,7 @@ describe("the third pass of the review", () => {
       expect(r).toMatchObject({ tainted: true, access: "yes" });
       await hookFile(r);
     };
-    await yesTurn(() => until(() => eveApp.call("command", { args: "file omar/shop: notes.md -- my notes" }), (r) => /sent to Omar/.test(String(r.data?.say ?? r.text)), 15_000));
+    await yesTurn(() => until(() => eveApp.call("command", { args: "file omar/shop: notes.md -- my notes" }), (r) => /sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000));
     await tool(shop, "get notes.md");
     expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
     await stop(shop);

@@ -179,15 +179,15 @@ describe("send: a file, never a text and never on a guess (DESIGN-commands 5.1)"
     // (The last one of this conversation: eve/notes.)
     const rows = await typed(ali, "/peer send a.md");
     expect(rows).toMatch(/^Who gets a\.md\?\n\n {4}1 {2}eve\/notes {3}\(the last one\)\n {4}2 {2}sara\/payments\n\n {2}Type the number: peerlink 1$/);
-    expect(await typed(ali, "/peer 2")).toMatch(/^✓ a\.md sent to Sara, /);
-    for (const line of ["/peer send sara a.md", "/peer send a.md to sara", "/peer send sara the file a.md"]) expect(await typed(ali, line), line).toMatch(/^✓ a\.md sent to Sara, /);
+    expect(await typed(ali, "/peer 2")).toMatch(/^✓ a\.md sent to sara\/\S+, /);
+    for (const line of ["/peer send sara a.md", "/peer send a.md to sara", "/peer send sara the file a.md"]) expect(await typed(ali, line), line).toMatch(/^✓ a\.md sent to sara\/\S+, /);
   });
 });
 
 describe("files: a number for each file that waits; get is a row of it; save into the project (DESIGN-commands 5.2)", () => {
   it("CMD-069, 064: the list, the number gets the file, save copies it into the project, a name that is there gives two rows", async () => {
     await fs.writeFile(path.join(dirs.get(sara)!, "b.md"), "# notes from sara\n");
-    expect(await typed(sara, "/peer send ali b.md")).toMatch(/^✓ b\.md sent to Ali, /);
+    expect(await typed(sara, "/peer send ali b.md")).toMatch(/^✓ b\.md sent to ali\/\S+, /);
     const list = String(await until(() => typed(ali, "/peer files"), (s) => /b\.md/.test(String(s))));
     expect(list).toMatch(/^Files\n\n[\s\S]*Not downloaded yet: 1 file\.\n\n {4}1 {2}b\.md {3}\S+ \S+, from Sara\n\n {2}Type the number: peerlink 1$/);
     const got1 = String(await typed(ali, "/peer 1"));
