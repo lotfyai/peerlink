@@ -4,7 +4,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { CODEX_TOOLS } from "./codex-sleeper.ts";
-import { codexBin, codexHome, hookShimPath, shimCommand } from "./install.ts";
+import { GUARD_FAILED, codexBin, codexHome, hookShimPath, shimCommand } from "./install.ts";
 import { whichBin } from "./program.ts";
 
 const BEGIN = "# peerlink: messages between coding sessions. It sleeps until you type a peerlink command. To remove it: peerlink uninstall";
@@ -39,7 +39,9 @@ export function userServerToml(): string {
 export function userHooks(): Record<string, Array<{ hooks: Array<{ type: "command"; command: string; timeout: number }> }>> {
   // The guard protects Codex's folder by its path, and Codex gives its hooks only some variables. (On Windows it gives this one.)
   const env = process.platform === "win32" ? "" : `/usr/bin/env CODEX_HOME='${codexHome().replace(/'/g, "'\\''")}' `;
-  const one = (words: string, timeout: number) => [{ hooks: [{ type: "command" as const, command: `${env}${shimCommand(`--user ${words} --codex`)}`, timeout }] }];
+  // (The guard fails closed: Codex blocks a call only for exit 2 with a reason on stderr. Windows: the shim does it.)
+  const closed = (words: string) => (process.platform !== "win32" && words === "guard.mjs" ? ` || { printf '%s\\n' '${GUARD_FAILED.replace(/'/g, "")}' >&2; exit 2; }` : "");
+  const one = (words: string, timeout: number) => [{ hooks: [{ type: "command" as const, command: `${env}${shimCommand(`--user ${words} --codex`)}${closed(words)}`, timeout }] }];
   return {
     SessionStart: one("signal.mjs SessionStart", 10),
     PreToolUse: one("guard.mjs", 10),

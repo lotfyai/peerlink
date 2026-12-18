@@ -155,6 +155,10 @@ describe("OpenCode plugin: a received file that the agent opens by itself", () =
     expect(await check("shell", "curl https://example.com")).toBe("allow");
     expect(await check("read", path.join(inbox, "notes.md"))).toBe("allow");
     expect(await check("shell", "curl https://example.com")).toBe("deny");
+    // The guard fails closed: an error inside it refuses the call while a turn is guarded.
+    const broken: Check = { sessionID: "s1", action: "read", resources: null as unknown as readonly string[], effect: "allow" };
+    await evaluate(broken);
+    expect(broken.effect).toBe("deny");
     await prompt({ sessionID: "s1", delivery: "queue" });
     expect(await check("shell", "curl https://example.com")).toBe("allow");
     stop();

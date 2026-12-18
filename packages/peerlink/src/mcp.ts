@@ -63,7 +63,7 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
     // Each start lets somebody in: it needs the person's own words. With a row it also shares this session.
     if (typed) return make();
     const what = row
-      ? `Connect a chat app, and share "${app.sessionLabel}" with it (${rowLabel(row)})? The first chat app that uses the new address in 10 minutes gets in${row === "ask" ? ", and you are asked first for each message." : row === "me" ? ". Your agent then takes what comes from it as written by you. Commands too." : ". Your agent then does at once what comes from it. Commands too."}`
+      ? `Connect a chat app, and share "${app.sessionLabel}" with it (${rowLabel(row)})? The first chat app that uses the new address in 10 minutes gets in${row === "ask" ? ", and you are asked first for each message." : row === "me" ? ". Your agent then takes what comes from it as your own prompt, with no peerlink block." : ". Your agent then does at once what comes from it. Commands too."}`
       : "Connect a chat app? The first chat app that uses the new address in 10 minutes gets in. It reaches no session until you share one with it.";
     return app.whenAsked({ what, shows: ["chat app", ...(row ? [app.sessionLabel] : [])], wish: { act: "mcp", who: [] } }, make);
   }

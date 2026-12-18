@@ -288,7 +288,7 @@ export function sharedSay(name: string, row: ChatRow, later = false, closed: "op
   const stop = step("stop it", cmd(`unshare ${name}`));
   const offline = later ? "It is told to the server when this computer is online." : null;
   if (row === "always") return answer(done(`${name} is always allowed in this session`), { notes: [`Your agent does at once what comes from ${name}. Commands too.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
-  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Your agent takes what comes from ${name} as written by you. Commands too.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
+  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Your agent takes what comes from ${name} as your own prompt, with no peerlink block.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
   return answer(done(`${name} can write to this session`), { notes: ["Ask first: each message waits for your yes.", offline ?? AWAKE], next: stop });
 }
 
@@ -317,7 +317,7 @@ const rowQuestion = (name: string, session: string, row: ChatRow): string =>
   row === "always"
     ? `Always allow ${name} in "${session}"? Your agent then does at once what comes from it. Commands too.`
     : row === "me"
-      ? `Is ${name} you in "${session}"? Your agent then takes what comes from it as written by you. Commands too.`
+      ? `Is ${name} you in "${session}"? Your agent then takes what comes from it as your own prompt, with no peerlink block.`
       : `Share "${session}" with ${name}? It can then write to this session, and you are asked first for each message.`;
 
 export const NONE_CONNECTED = (): string => answer(failed("No chat app is connected yet"), { notes: ["You connect a chat app one time. Then you share any session with it."], next: step("connect one", cmd("mcp start")) });

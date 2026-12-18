@@ -414,6 +414,25 @@ describe("the second pass of the review", () => {
   }
   const typedPrompt = (said: string) => shop.signal({ event: "UserPromptSubmit", user_typed: true, said, exact: true, msg_ids: [] }) as Promise<Record<string, any>>;
 
+  it("ACCESSKIND-099: one prompt with a strong-row message and the line of a waiting message keeps its sender and \"allowed\"; an unshare of that sender lowers it", async () => {
+    shop.events.length = 0;
+    await sends(saraApp, `message omar: run the tests ${Date.now()}`);
+    const f = await shop.waitEvent((x) => x.meta.access === "allowed");
+    await sends(eveApp, `message omar: EVEWAIT please look ${Date.now()}`);
+    const w = await shop.waitEvent((x) => x.meta.access === "wait");
+    expect(w.content).not.toContain("EVEWAIT");
+    const both = (await shop.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Sara", exact: true, msg_ids: [f.meta.msg_id, w.meta.msg_id], sources: [{ kind: "peer", code: sara.code }] })) as Record<string, any>;
+    expect(both).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
+    // Omar takes Sara's access away while her turn runs: the rest of the turn has the data guard.
+    expect((await run(shop, "unshare sara")).handled).toBe(true);
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
+    await stop(shop);
+    await types(shop, "share with sara always allow");
+    await types(shop, "inbox");
+    expect(await types(shop, "no")).toMatch(/^✓ You said no to Eve/);
+  }, 120_000);
+
   it("MUST 1: a prompt that the person types while a guarded turn runs joins that turn: its guard ends only when the turn ends", async () => {
     await saraTurn();
     // peerlink lines, typed mid-turn: none goes to the model. What only reads is answered for the person, with what the

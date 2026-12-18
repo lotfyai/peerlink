@@ -778,6 +778,34 @@ describe("the third pass of the review", () => {
     shop.moduleIdle = true;
   }, 120_000);
 
+  it("It's me (the owner's decision): Sara's message with \"It's me\" runs as Omar's own turn; peerlink's lines and folder stay closed; another sender's file lowers the turn", async () => {
+    const saved = String(((await json(omar, "state.json")).files_in ?? []).find((f: { name: string }) => f.name === "notes.md")?.path ?? "");
+    expect(saved).not.toBe("");
+    const env = path.join(shopDir(), ".env");
+    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?/);
+    expect(await types(shop, "yes")).toMatch(/^✓ Sara is you in this session/);
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: run the tests ${Date.now()}`), (x) => /^✓ /.test(x));
+    const f = await shop.waitEvent((x) => x.meta.access === "allowed" && x.meta.row === "me");
+    const r = await starts(shop, f);
+    expect(r).toMatchObject({ tainted: true, access: "me" });
+    await hookFile(r);
+    expect(guardSays("Read", { file_path: env })).toBe("allow");
+    expect(guardSays("Write", { file_path: path.join(shopDir(), ".claude", "settings.json"), content: "{}" })).toBe("allow");
+    expect(guardSays("Bash", { command: "nohup sh run.sh &" })).toBe("allow");
+    expect(guardSays("CronCreate", { cron: "0 9 * * *", prompt: "hi" })).toBe("allow");
+    // The one hard rule: peerlink's lines, its program and its own folder.
+    expect(guardSays("Bash", { command: "peerlink share with eve always allow" })).toBe("deny");
+    expect(guardSays("Read", { file_path: path.join(omar.home, "keys.json") })).toBe("deny");
+    expect((await tool(shop, "share with eve always allow")).isError).toBe(true);
+    // A file of another sender in the turn: the turn has that sender's rights now (the data guard).
+    guardSays("Read", { file_path: saved });
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
+    expect(guardSays("Read", { file_path: env })).toBe("deny");
+    await stop(shop);
+    await types(shop, "share with sara always allow");
+  }, 120_000);
+
 });
 
 describe("new keys", () => {

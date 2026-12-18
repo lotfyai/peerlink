@@ -205,7 +205,7 @@ describe("share a session with the chat app", () => {
   it("share: it's me", async () => {
     const say = await typed(shop, "3");
     // (A strong row of a chat app: the background service holds the session for it while its window is closed (wake).)
-    expect(say).toBe("✓ claude chat is you in this session\n\n  Your agent takes what comes from claude chat as written by you. Commands too.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
+    expect(say).toBe("✓ claude chat is you in this session\n\n  Your agent takes what comes from claude chat as your own prompt, with no peerlink block.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
     const [a] = await connected();
     const e = await endpoint("shop");
     // It stands beside the people of the session, and its row is in the same map, under the code that it has as a sender.

@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached } from "../../../plugin/hooks/guard.mjs";
+import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -109,7 +109,12 @@ export function guardDecision(
   // A strong row ("allowed"), or a message after the owner's yes ("yes"): the work is done as the owner's own, inside
   // the same fences in both (guard.mjs strongRow): nothing from outside changes peerlink's permissions, no secret files,
   // no settings of coding agents, no schedules and no other agents.
-  if (access === "allowed" || access === "yes") {
+  // Every text of this turn came from a sender with "It's me": the owner's own turn, with only the hard rule.
+  if (access === "me" && !action.startsWith("peerlink_")) {
+    const why = res.map((r) => (action === "shell" ? meTurnRefuses("Bash", { command: r }, cwd) : meTurnRefuses(["glob", "grep", "list"].includes(action) ? "Grep" : "Read", { path: r.replace(/[\\/]\*+$/, "") }, cwd))).find(Boolean);
+    return why ? deny(`peerlink guard: your user wrote this from another place, so it runs as their own prompt; but ${why}`) : null;
+  }
+  if (access === "allowed" || access === "me" || access === "yes") {
     if (action.startsWith("peerlink_")) {
       const t = action.slice("peerlink_".length);
       if (OWN_PLAIN.has(t) || OWN_SEND.has(t)) return null;
@@ -439,7 +444,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
               }
               taint.set(sid, typeof m.from === "string" && m.from ? m.from : "a peer");
               // The helper's own word for what this turn may do now (a strong row can end in the middle of a turn).
-              accessOf.set(sid, { access: m.access === "wait" || m.access === "allowed" || m.access === "yes" ? m.access : null, code: accessOf.get(sid)?.code ?? null });
+              accessOf.set(sid, { access: m.access === "wait" || m.access === "allowed" || m.access === "me" || m.access === "yes" ? m.access : null, code: accessOf.get(sid)?.code ?? null });
             }
           }
         } catch {
@@ -571,6 +576,18 @@ export async function setup(ctx: OcContext): Promise<() => void> {
 
   // The guard.
   const permHook = await ctx.permission.hook("evaluate", (e) => {
+    // The guard fails closed: an error in it refuses the call while any turn of this folder is guarded.
+    try {
+      evaluate(e);
+    } catch (err) {
+      log(`guard failed: ${(err as Error).message}`);
+      if (taint.size) {
+        e.effect = "deny";
+        e.message = "peerlink guard: the guard failed on this call, so it is blocked.";
+      }
+    }
+  });
+  function evaluate(e: Parameters<Parameters<typeof ctx.permission.hook>[1]>[0]): void {
     const from = guardFrom(e.sessionID);
     if (!from) {
       // The user's own turn, and the agent opens a received file: from now on this turn is guarded.
@@ -587,7 +604,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     // A received file in a turn with the rights of a strong row or of a yes: from now on the data guard, until the helper
     // says by the file's sender that the turn keeps them (it tells the plugin its word: M-B).
     const acc = owner ? (accessOf.get(owner)?.access ?? null) : null;
-    if (owner && (acc === "allowed" || acc === "yes")) {
+    if (owner && (acc === "allowed" || acc === "me" || acc === "yes")) {
       const file = ["read", "external_directory", "glob", "grep"].includes(e.action) ? e.resources.find((r) => typeof r === "string" && inInbox(r)) : undefined;
       if (file || (e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir)))) {
         accessOf.set(owner, { access: null, code: accessOf.get(owner)?.code ?? null });
@@ -604,7 +621,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     if (!d) return;
     e.effect = d.effect;
     e.message = d.message;
-  });
+  }
 
   return () => {
     stopped = true;

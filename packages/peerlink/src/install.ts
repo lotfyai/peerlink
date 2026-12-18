@@ -318,6 +318,8 @@ if (off && args[0] === "--serve") {
   if (!existsSync(path.join(app, "dist", "cli.js"))) process.exit(1);
   await run(path.join(app, "dist", "cli.js"), ["serve", ...args.slice(1)]);
 } else if (!off && /^[A-Za-z0-9._-]+$/.test(args[0] ?? "")) {
+  // The guard fails closed: an exit other than 0 and 2 becomes exit 2 with the reason (Codex and Claude Code block then).
+  if (args[0] === "guard.mjs") process.on("exit", (c) => { if (c !== 0 && c !== 2) { process.stderr.write(${JSON.stringify(GUARD_FAILED)}); process.exitCode = 2; } });
   const file = path.join(app, "claude-plugin", "hooks", args[0]);
   let failed = !app || !existsSync(file);
   if (!failed)
@@ -351,6 +353,13 @@ export function anyShell(file: string): string {
   return `"${file.replaceAll("\\", "/")}"`;
 }
 /** The shim with these words, as one command line for the agents' hooks and status line. */
+/** Why a guard that could not run refuses the tool call (stderr of exit 2: Claude Code and Codex show it). */
+export const GUARD_FAILED = "peerlink guard could not run, so this tool call is blocked. To repair peerlink, run in a terminal: npx -y peerlink-cli setup";
+/**
+ * Windows: Node starts the guard through this, with no shell: any failure (a missing or broken file, an exit other than 0
+ * and 2, an error that nothing caught) ends as exit 2 with the reason on stderr, which blocks the tool call.
+ */
+export const GUARD_START = `process.on("exit",(c)=>{if(c!==0&&c!==2){process.stderr.write(${JSON.stringify(GUARD_FAILED)});process.exitCode=2}});const[f,...a]=process.argv.slice(1);process.argv=[process.argv[0],f,...a];import(require("node:url").pathToFileURL(f).href).catch(()=>{process.stderr.write(${JSON.stringify(GUARD_FAILED)});process.exit(2)})`;
 export const shimCommand = (words: string): string => (process.platform === "win32" ? `node ${anyShell(hookShimPath())} ${words}` : `${shq(hookShimPath())} ${words}`);
 
 /** Write the shim and current.env (this Node.js, this app copy). */
@@ -403,13 +412,16 @@ async function copyDependency(name: string, from: string, toNodeModules: string)
  * Linux: one shell line, never `args`. A Claude Code before 2.1.139 does not know `args`: it would start `sh` with the
  * hook's input, which holds other people's text, as the script. Windows has no sh: there Node starts directly.
  */
-export function setHookCommand(h: { command: string; args?: string[] }, node: string, home?: string): void {
-  if (process.platform === "win32") {
+export function setHookCommand(h: { command: string; args?: string[] }, node: string, home?: string, platform: NodeJS.Platform = process.platform): void {
+  if (platform === "win32") {
     const m = /^(?:node|sh) "([^"]+)"(?: (\w+))?/.exec(h.command);
     if (!m) return;
     const script = m[1]!.replace(/guard\.sh$/, "guard.mjs");
     // (Windows has no /usr/bin/env: for another peerlink folder the shim in it, which knows that folder, starts the script.)
-    [h.command, h.args] = [node, [...(home ? [hookShimPath(), path.posix.basename(script)] : [script]), ...(m[2] ? [m[2]] : [])]];
+    const run = [...(home ? [hookShimPath(), path.posix.basename(script)] : [script]), ...(m[2] ? [m[2]] : [])];
+    // The guard fails closed: a missing or broken file, or any exit other than 0 and 2, becomes exit 2 (a block). No shell
+    // there for "|| exit 2" (Git Bash or PowerShell); onFailure "block" is the second net, also when Node cannot start.
+    [h.command, h.args] = [node, /guard\.mjs$/.test(script) ? ["-e", GUARD_START, "--", ...run] : run];
     return;
   }
   h.command = h.command.replace(/^node /, () => `${shq(node)} `);
