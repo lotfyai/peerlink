@@ -119,3 +119,34 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
   // Codex can keep its shell away from everything outside the project.
   return { ok: false, say: `peerlink did not answer this shell. It is not sure that anything was done.\nIn the chat box, type: ${/^(?:message|reply|task|send|file)\b/i.test(words) ? "peerlink status" : here}` };
 }
+
+/**
+ * "peerlink inbox", "peerlink yes" and "peerlink no" in the person's own terminal: the messages that wait for a yes in
+ * the open sessions of this computer. The text of such a message lives in its session's helper; here it is printed for
+ * the person, outside every agent. (For an agent that has no place which only the person reads, this is the way.)
+ */
+export async function waitingInTerminal(words: string): Promise<{ say: string; ok: boolean }> {
+  const { allHelpers } = await import("./bridge.ts");
+  const ask = async (sock: string, args: string) => (await askHelper(sock, { event: "RunCommand", args, terminal: true }, 20_000)) ?? {};
+  const helpers = await allHelpers();
+  const NONE = "No message waits for your yes";
+  if (/^inbox$/i.test(words)) {
+    const screens = (await Promise.all(helpers.map((h) => ask(h.sock, "inbox")))).map((r) => (typeof r.say === "string" ? r.say : "")).filter((x) => x && x !== NONE);
+    return { ok: true, say: screens.length ? screens.join("\n\n") : NONE };
+  }
+  // A yes or no is for one message. With its id it finds its session; without one, only one session may have a message on the screen.
+  const states = await Promise.all(helpers.map(async (h) => ({ h, r: await ask(h.sock, "waiting?") })));
+  const waiting = states.filter((x) => Number(x.r.waiting) > 0);
+  if (!waiting.length) return { ok: true, say: NONE };
+  if (/#/.test(words)) {
+    for (const x of waiting) {
+      const r = await ask(x.h.sock, words);
+      if (typeof r.say === "string" && r.say !== NONE) return { ok: true, say: r.say };
+    }
+    return { ok: false, say: "✗ Not answered\n\n  No message that waits has this id.\n  To see what waits: peerlink inbox" };
+  }
+  const shown = waiting.filter((x) => typeof x.r.shown === "string");
+  if (shown.length > 1) return { ok: false, say: `✗ Not answered\n\n  ${shown.length} sessions show a message that waits for your yes.\n  Type the id of the one you mean: peerlink ${words.toLowerCase()} #${String(shown[0]!.r.shown)}` };
+  const r = await ask((shown[0] ?? waiting[0]!).h.sock, words);
+  return { ok: true, say: typeof r.say === "string" ? r.say : NONE };
+}

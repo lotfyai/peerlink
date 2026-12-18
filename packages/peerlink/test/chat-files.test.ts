@@ -221,14 +221,21 @@ describe("a file for the chat", () => {
     // The same conversation again: both are its own.
     shop = await start(first.conv);
     shop.userTurns = false;
-    // (The row of the chat app ended with the session: the message asks the person first, and its screen names the file.)
+    // (The row of the chat app ended with the session: the message asks the person first. Its file stays at the server
+    // until the yes: the screen says that one came, and no list names it.)
     const waited = await question();
     expect(waited.content).not.toContain("later.txt");
     await ends();
-    expect(await typed("inbox")).toContain("later.txt");
-    await typed("no");
+    expect(await typed("inbox")).toContain("  │ With one file. It is fetched after your yes.");
+    expect(await typed("files")).not.toContain("later.txt");
+    // After the yes it is fetched, and the agent gets the message with the file's line.
+    shop.events.length = 0;
+    expect(await typed("yes")).toMatch(/^✓ You said yes to Claude chat/);
+    const afterYes = await shop.waitEvent((e) => e.meta.access === "yes", 20_000);
+    expect(afterYes.content).toMatch(/^sent later\n\nFile: later\.txt \(/);
+    await ends();
     await typed("mcp it's me");
-    expect(await typed("files")).toContain("first.txt");
+    expect(await typed("files")).toMatch(/first\.txt[\s\S]*later\.txt|later\.txt[\s\S]*first\.txt/);
     // "mcp start it's me" in a new conversation takes the address over: a link of the old one is dead then.
     const old = await link("too late");
     await shop.close();

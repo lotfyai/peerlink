@@ -119,7 +119,7 @@ describe("more cases of the three rows", () => {
     expect((await endpoint(omar, "shop")).rows?.[eve.code]).toBeUndefined();
   });
 
-  it("ACCESSKIND-033: many messages of a sender who is asked first: one screen at a time, the rest is counted; unshare ends all of them, and the sender hears a no", async () => {
+  it("ACCESSKIND-033: many messages of a sender who is asked first: one screen at a time, the rest is counted, at most 20 wait; unshare ends all of them, and the sender hears a no", async () => {
     shop.events.length = 0;
     for (const n of ["one", "two", "three"]) await until(() => types(eveApp, `message omar: flood ${n}`), (s) => /^✓ /.test(s));
     await until(() => types(shop, "inbox"), (s) => /2 more messages wait/.test(s));
@@ -127,6 +127,12 @@ describe("more cases of the three rows", () => {
     expect(screen).toContain("│ flood one\n");
     expect(screen).not.toContain("flood two");
     expect(shop.events.filter((e) => e.meta.kind === "peer" && e.content.includes("flood"))).toEqual([]);
+    // At most 20 messages of one sender wait (their texts are in memory): one more is refused, and its sender reads why.
+    for (let n = 4; n <= 20; n++) expect(await types(eveApp, `message omar: flood number ${n}`), String(n)).toMatch(/^✓ Sent to omar\/shop\n\n {2}Omar is asked first\./);
+    expect(await types(eveApp, "message omar: flood number 21")).toBe("✗ Not delivered\n\n  Too many messages wait in that session of Omar.\n  Send it again later.");
+    await until(() => types(shop, "inbox"), (s) => /19 more messages wait/.test(s), 15_000);
+    await until(() => tool(eveApp, "status all").then((r) => String(r.data.say)), (s) => /too many unread messages waited there/.test(s), 15_000);
+    expect(await types(shop, "inbox")).toMatch(/19 more messages wait/);
     expect(await types(shop, "unshare eve")).toMatch(/^✓ Eve cannot write to this session any more/);
     expect(await types(shop, "inbox")).toBe("No message waits for your yes");
     expect(await types(shop, "yes")).not.toContain("flood");

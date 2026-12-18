@@ -147,6 +147,15 @@ export async function downloadFile(
   m: FileManifest,
   o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void },
 ): Promise<{ path: string; kind: string }> {
+  const r = await downloadFileBytes(m, o);
+  return { path: await saveInInbox(o.msgId, m.name, r.bytes), kind: r.kind };
+}
+
+/** The same, into memory only: nothing is written to this computer. (A long message of a sender who is asked first.) */
+export async function downloadFileBytes(
+  m: FileManifest,
+  o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void },
+): Promise<{ bytes: Uint8Array; kind: string }> {
   inboxFolder(o.msgId, m.name); // checked before anything is downloaded
   const cipher = await getCipher(m.id, m.csize, o);
   if (TESTS && process.env.PEERLINK_TEST_FLIP_BYTE === "1" && cipher.length > 0) {
@@ -158,7 +167,7 @@ export async function downloadFile(
   if (!plain || plain.length !== m.size || sha(plain) !== m.sha256) throw new FileCheckError("the file could not be decrypted or was changed");
   // The receiver checks the type again: a changed sender must not get a program through.
   const { kind } = classify(m.name, plain, o.maxBytes);
-  return { path: await saveInInbox(o.msgId, m.name, plain), kind };
+  return { bytes: plain, kind };
 }
 
 /**
@@ -225,7 +234,7 @@ async function getCipher(id: string, csize: number | null, o: { request: Request
   return cipher;
 }
 
-async function saveInInbox(msgId: string, name: string, plain: Uint8Array): Promise<string> {
+export async function saveInInbox(msgId: string, name: string, plain: Uint8Array): Promise<string> {
   const dir = inboxFolder(msgId, name);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   await cleanInbox(plain.length);

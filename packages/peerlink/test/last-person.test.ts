@@ -1,5 +1,5 @@
 // "peerlink message <text>" with no name: the text goes to the one this conversation wrote to last. And a message
-// typed while the agent works goes out at once: the turn that runs keeps its state.
+// typed while the agent works waits for the end of that turn, then goes out by itself.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -67,31 +67,36 @@ describe("a typed message with no name", () => {
     expect(say).not.toMatch(/Sent to/);
   });
 
-  it("typed while the agent works: it goes out at once, and the turn that runs goes on", async () => {
+  it("typed while the agent works: it waits, and goes out by itself when the turn ends", async () => {
     await ali.userSays("work on the page");
-    expect(await typed(ali, "message now add a footer")).toMatch(/^✓ Sent to sara\/payments/);
-    await got(sara, "now add a footer");
+    const say = await typed(ali, "message now add a footer");
+    expect(say).toMatch(/^✓ It goes out when this turn ends\n\n {2}Then it goes to sara\/payments\. Nothing more to do\.$/);
+    expect(await typed(ali, "message now add a footer")).toMatch(/^✓ It already waits for the end of this turn/);
     // With a name too.
-    expect(await typed(ali, "message sara/payments: and a title")).toMatch(/^✓ Sent to sara\/payments/);
-    await got(sara, "and a title");
-    // The turn still runs: it was not ended by the person's line.
-    const states = await Promise.all((await fs.readdir(path.join(ali.home, "run"))).filter((f) => f.startsWith("state-")).map(async (f) => String(JSON.parse(await fs.readFile(path.join(ali.home, "run", f), "utf8")).state)));
-    expect(states).toContain("working");
+    expect(await typed(ali, "message sara/payments: and a title")).toMatch(/Then it goes to sara\/payments\./);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(sara.events.some((e) => /footer|title/.test(e.content))).toBe(false);
     await ali.signal({ event: "Stop" });
+    await got(sara, "now add a footer");
+    await got(sara, "and a title");
   });
 
-  it("typed while the agent works on another person's text: it goes out at once, and that turn keeps its guard", async () => {
+  it("typed while the agent works on another person's text: nothing of that turn changes, and the message goes out when it ends", async () => {
     sara.events.length = 0;
     ali.events.length = 0;
     expect(await typed(sara, "message ali/ali-app: is the page ready?")).toMatch(/^✓ Sent to /);
     const m = await ali.waitEvent((e) => e.content === "is the page ready?", 10_000);
     await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: m.meta.from_name, monitor: true, exact: true, msg_ids: [m.meta.msg_id], sources: [{ kind: "peer", code: m.meta.from_code }] });
     const before = (await ali.signal({ event: "TurnState" })) as Record<string, unknown>;
-    expect(before.tainted).toBe(true);
-    expect(await typed(ali, "message one more thing: use port 8080")).toMatch(/^✓ Sent to sara\/payments/);
-    await got(sara, "one more thing: use port 8080");
+    expect(before).toMatchObject({ tainted: true, access: "allowed" });
+    // Also after a permission prompt: the turn still runs.
+    await ali.signal({ event: "Notification", notification_type: "permission_prompt" });
+    expect(await typed(ali, "message one more thing: use port 8080")).toMatch(/^✓ It goes out when this turn ends\n\n {2}Then it goes to sara\/payments\./);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(sara.events.some((e) => e.content.includes("use port 8080"))).toBe(false);
     expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: before.access, from: before.from });
     await ali.signal({ event: "Stop" });
+    await got(sara, "one more thing: use port 8080");
   });
 
   it("typed while the agent works, with nobody chosen yet: not sent, and the answer says when to send it again", async () => {

@@ -3,6 +3,7 @@
 // The text of such a message lives only here, in the memory of the session's helper: not in a file, not in a tool
 // result, not at the relay. So it ends with the session, and nothing can hand it to the agent before the owner's yes.
 // One message is shown at a time: its two rows (yes, no) always mean the message that the owner sees.
+import type { FileIn } from "./store.ts";
 import { SCREEN_MAX, barred, shownText } from "./access.ts";
 import { ago, count } from "./say.ts";
 
@@ -19,6 +20,18 @@ export interface Asked {
   sentAt?: number;
   /** The session that it was sent to (a helper takes the session of its conversation a moment after its start). */
   to?: string;
+  /** The facts of its event (who, which session, the id): after the yes the message goes on with them. In memory only. */
+  meta?: Record<string, string>;
+  /** The sender's own text, when files came with it (`text` is then what the screen shows: this text and one line for each file). */
+  body?: string;
+  /** Files of the message: their descriptions only. Nothing of them is on this computer before the yes. */
+  files?: FileIn[];
+  /** The message is one long text (over 64 KB) that is still at the server: "peerlink inbox" fetches it into memory. */
+  long?: boolean;
+  /** That long text, after the owner opened it (kept in memory; saved for the agent only after the yes). */
+  longBytes?: Uint8Array;
+  /** A chat app's file, still at the server. */
+  outside?: { id: string; name: string };
 }
 
 /** What the owner said yes to: exactly the signs that the screen showed. */
@@ -31,6 +44,9 @@ export interface Handover {
 }
 
 const LINES = 15;
+
+/** The last line of a message's screen: its answer has its own words, never a number. */
+export const ASK_LINE = "  To answer: peerlink yes   or   peerlink no";
 
 export class Asks {
   private list: Asked[] = [];
@@ -71,6 +87,11 @@ export class Asks {
     if (gone.some((x) => x.id === this.shown)) this.shown = null;
     return gone;
   }
+  /** One message ends. */
+  drop(id: string): void {
+    this.list = this.list.filter((x) => x.id !== id);
+    if (this.shown === id) this.shown = null;
+  }
   /** All messages of a sender end (unshare, block). */
   dropFrom(code: string): Asked[] {
     const gone = this.list.filter((x) => x.code === code);
@@ -83,7 +104,7 @@ export class Asks {
    * The screen of the message that waits now. `whole`: print all of it ("peerlink inbox"); else a message that does not
    * fit shows its first lines and no rows, because a yes is only for a text that was shown.
    */
-  screen(session: string, whole: boolean): { say: string; rows: string[] } | null {
+  screen(session: string, whole: boolean, limit = Number.POSITIVE_INFINITY): { say: string } | null {
     const m = this.first();
     if (!m) return null;
     const { text, hidden } = shownText(m.text);
@@ -94,19 +115,26 @@ export class Asks {
       m.sentAt ? "It came late, so it asks you first." : null,
       hidden ? `${count(hidden, "sign")} that you cannot see ${hidden === 1 ? "was" : "were"} taken out.` : null,
       more ? `${count(more, "more message")} ${more === 1 ? "waits" : "wait"}. ${more === 1 ? "It comes" : "They come"} after your yes or no.` : null,
-    ].filter((x): x is string => Boolean(x));
-    const head = `${m.name} wrote to "${session}"${m.sentAt ? `, ${ago(m.sentAt)}` : ""}`;
+    ]
+      .filter((x): x is string => Boolean(x))
+      .map((n) => `  ${n}`);
+    // The id of this message stands in the head: "peerlink yes #<id>" is a yes for this message and nothing else.
+    const head = `${m.name} wrote to "${session}"${m.sentAt ? `, ${ago(m.sentAt)}` : ""} (#${m.id.slice(-8)})`;
+    // No yes is possible before the owner read all of it. (The no is always possible: "peerlink no #<id>".)
+    //  - a long text that is still at the server ("peerlink inbox" fetches it into memory);
+    if (m.long) return { say: [head, "", barred(text.slice(0, SCREEN_MAX)), "", ...notes, "  To read all of it: peerlink inbox"].join("\n") };
+    //  - a text that is too long for this place (the hook's place for the person): the person's own terminal prints all of it;
+    if (text.length > limit) return { say: [head, "", `  │ A long message (${count(text.length, "character")}): too long for this place.`, "", ...notes, "  To read all of it, type in your own terminal: peerlink inbox"].join("\n") };
+    //  - a text that does not fit the short screen.
     if (!fits && !whole) {
       const cut = lines.slice(0, LINES).join("\n").slice(0, SCREEN_MAX);
       const rest = lines.length - cut.split("\n").length;
-      return { say: [`${head}: ${count(lines.length, "line")}`, "", barred(cut), `  │ (${rest > 0 ? `${count(rest, "more line")}` : "more text"})`, "", ...notes.map((n) => `  ${n}`), "  To read all of it: peerlink inbox"].join("\n"), rows: [] };
+      return { say: [`${head}: ${count(lines.length, "line")}`, "", barred(cut), `  │ (${rest > 0 ? `${count(rest, "more line")}` : "more text"})`, "", ...notes, "  To read all of it: peerlink inbox"].join("\n") };
     }
     this.shown = m.id;
-    const ref = m.id.slice(-8);
-    return {
-      say: [head, "", barred(text), "", "    1  Yes, do it", "    2  No", "", ...notes.map((n) => `  ${n}`), "  Type the number: peerlink 1"].join("\n"),
-      rows: [`yes #${ref}`, `no #${ref}`],
-    };
+    // No numbered rows: a number is always a row of a list (pick.ts), so a number that the person typed for a list can
+    // never become a yes for a message that arrived meanwhile.
+    return { say: [head, "", barred(text), "", ...notes, ASK_LINE].join("\n") };
   }
 
   /** The list of all that waits, for "peerlink inbox" with more than one message. */

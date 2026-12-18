@@ -29,7 +29,7 @@
 import { mailCodeOf } from "@peerlink/protocol";
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
-import { UserError, agentNamed, agentWord, nameMatches, noAgentSession } from "./app.ts";
+import { UserError, agentNamed, agentWord, inClosingLine, nameMatches, noAgentSession } from "./app.ts";
 import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { listHooks } from "./hooks.ts";
@@ -188,7 +188,9 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `${/ 
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
-  const r = await run(app, input, typed, typed);
+  // The line that takes access away, exactly as the person typed it a moment ago, passed on by an agent that has no
+  // hook for typed lines: it is the person's own line also in a turn that another person's text started.
+  const r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
   // The person typed it: they see this answer, so also the question in it.
   if (typed) app.markShown(r.confirm_id);
   return r;
@@ -247,20 +249,34 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   const before = first === "send" ? (rest1.split(":")[0] ?? "").trim() : "";
   const sendsFile = first === "file" || first === "files-send" || (first === "send" && (/^(?:the\s+)?files?\s+to\s+\S/i.test(before) || /^\S+\s+(?:the\s+)?files?$/i.test(before)));
   if (sendsFile) app.assertUserTurn("sending a file");
-  // A message that waits for the owner's yes (ask.ts). Only the owner's own typed line shows it or answers it: never
-  // the agent by itself, never a turn that a text from outside started, never a bare "yes" in the talk with the agent.
+  // A message that waits for the owner's yes (ask.ts). It is shown and answered only where the person alone reads the
+  // answer: the hook's own output for a line that the person typed (app.promptRun), or their terminal. Never here for
+  // the agent's tool call, also when the agent passes on exactly what the person typed: the result of a tool call is
+  // text for the model, and no word of a waiting message may reach the model before the yes.
+  const byPerson = typed && app.promptRun;
   const askRow = /^(yes|no)\s+(#[0-9A-Za-z]{6,26})$/i.exec(words.join(" "));
-  const askBare = !askRow && app.promptRun && app.asks.isShown() && !app.hasOwnQuestion() ? /^(yes|no)$/i.exec(words.join(" ").replace(/[.!]+$/, "")) : null;
-  if (askRow || askBare || first === "inbox") {
+  const bare = !askRow && byPerson && app.asks.isShown() ? /^(yes|no)$/i.exec(words.join(" ").replace(/[.!]+$/, "")) : null;
+  // A question of peerlink is open too ("Share with Sara?"): a bare yes could be meant for either, so it is for neither.
+  // The message is answered by its id first; then the yes is for the question alone.
+  if (bare && (app.hasOwnQuestion() || app.hasOpenQuestion())) {
+    const m = app.asks.first()!;
+    const ref = `#${m.id.slice(-8)}`;
+    return {
+      status: "not_done",
+      say: answer(failed("Not answered"), {
+        notes: [`Two things wait for your answer: a message from ${m.name}, and a question of peerlink.`, `For the message: peerlink yes ${ref}   or   peerlink no ${ref}`, "Then type yes or no for the question."],
+      }),
+    };
+  }
+  if (askRow || bare || first === "inbox") {
+    if (!byPerson) return { status: "not_done", say: answer(failed(first === "inbox" ? "Not shown" : "Not answered"), { notes: ["Only the user reads and answers a message that waits for their yes.", "peerlink shows it to the user, never to the agent."], next: step("do it, the user types", first === "inbox" ? "peerlink inbox" : "peerlink yes") }) };
     app.assertUserTurn(first === "inbox" ? "reading a message that waits" : "yes or no to a message");
-    const mine = answer(failed(first === "inbox" ? "Not shown" : "Not answered"), { notes: ["Only the user reads and answers a message that waits for their yes."], next: step("do it, the user types", first === "inbox" ? "peerlink inbox" : "peerlink yes") });
-    if (!ownLine) return { status: "not_done", say: mine };
     if (first === "inbox") return { say: (await app.askScreen(true)) ?? "No message waits for your yes" };
-    return app.answerAsk((askRow ?? askBare)![1]!.toLowerCase() === "yes", askRow ? askRow[2]! : null);
+    return app.answerAsk((askRow ?? bare)![1]!.toLowerCase() === "yes", askRow ? askRow[2]! : null);
   }
   // The owner's bare yes or no, a message waits that they did not see yet, and no question of peerlink is open: the
   // answer is that message's screen. (A yes is only for a message that was shown.)
-  if (ownLine && app.promptRun && app.asks.size > 0 && !app.asks.isShown() && !app.hasOwnQuestion() && !app.hasOpenQuestion() && /^(yes|no)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) {
+  if (byPerson && app.asks.size > 0 && !app.asks.isShown() && !app.hasOwnQuestion() && !app.hasOpenQuestion() && /^(yes|no)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) {
     const screen = await app.askScreen(true);
     if (screen) return { say: screen };
   }

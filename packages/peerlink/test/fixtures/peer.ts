@@ -224,12 +224,12 @@ export class Peer {
   }
 }
 
-export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}, opts: { waitOnline?: boolean; cwd?: string } = {}): Promise<Peer> {
+export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}, opts: { waitOnline?: boolean; cwd?: string; cli?: string } = {}): Promise<Peer> {
   // As Claude Code does: each conversation has its id, and the same one again means that it was opened again.
   const conv = extraEnv.CLAUDE_CODE_SESSION_ID ?? randomUUID();
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [CLI, "serve"],
+    args: [opts.cli ?? CLI, "serve"],
     env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, CLAUDE_CODE_SESSION_ID: conv, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_OPEN_ACCESS: "1", PEERLINK_TEST_CLAUDE_ARGS: "", ...extraEnv },
     stderr: "pipe",
     ...(opts.cwd ? { cwd: opts.cwd } : {}),

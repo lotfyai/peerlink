@@ -85,6 +85,8 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   const list: PickList | undefined = (await loadState()).picks?.[app.session];
   if (!list || Date.now() - list.at > OPEN_MS) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message");
   const row = list.then[Number(m[1]) - 1];
+  // A yes or no is never a row: a message that waits is answered by its own words (ask.ts).
+  if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError("There is no open list in this session, so nothing was done.\nTo see the message that waits: peerlink inbox");
   if (!row) throw new UserError(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}, so nothing was done. Type a number from 1 to ${list.then.length}.`);
   // The agent made this list (its own command), so the person may not know what a row gives: a strong row is typed in words.
   if (list.agent && /^(?:share|mcp)\s.*(?:always allow|it's me)$/i.test(row)) throw new UserError(`Your agent made this list, so its row cannot give a strong row. Nothing was changed. To choose it, type the words: peerlink ${row.replace(/^share\s/i, "share with ")}`);

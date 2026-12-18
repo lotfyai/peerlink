@@ -39,6 +39,10 @@ export interface HookSignal {
   args_file?: string;
   /** RunCommand: the user typed "peerlink" before the command (then line breaks in a message are the message's). */
   prefixed?: boolean;
+  /** The helper read the saved marks of scheduled prompts for this signal (session-app.ts onHookSignal). */
+  marks_read?: boolean;
+  /** RunCommand from the person's own terminal (cli.ts): only "inbox", "yes" and "no" for a message that waits. */
+  terminal?: boolean;
   /** TaskTurn / TaskUsed / SubagentStop: the subagent (Claude Code's agent_id and agent_type). */
   agent_id?: string;
   agent_type?: string | null;
@@ -535,6 +539,24 @@ export async function findHelperFor(session: string, fits: (r: Registry) => bool
     if (!best || (r.started_at ?? 0) > (best.started_at ?? 0)) best = r;
   }
   return best;
+}
+
+/** Every live helper on this computer (not this process): one for each open session. */
+export async function allHelpers(): Promise<Registry[]> {
+  const out: Registry[] = [];
+  for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
+    const m = /^h-(\d+)\.json$/.exec(f);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid || !alive(pid)) continue;
+    try {
+      const r = JSON.parse(await fs.readFile(path.join(runDir(), f), "utf8")) as Registry;
+      if ((r.space === undefined || r.space === pidSpace()) && r.pid === pid && typeof r.sock === "string") out.push(r);
+    } catch {
+      /* a helper that starts or ends now */
+    }
+  }
+  return out;
 }
 
 /** The other live helpers of `session` that fit. */

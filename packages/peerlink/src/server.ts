@@ -153,14 +153,12 @@ async function withProgress<T>(a: SessionApp, extra: ToolExtra | undefined, fn: 
   }
 }
 
-export function wrapWith(hint: () => string | null, before?: () => Promise<void>, after?: (v: unknown) => void, seen?: (meta: Record<string, unknown>) => void, refused?: () => string | null, ready?: () => Promise<void>) {
+export function wrapWith(hint: () => string | null, before?: () => Promise<void>, after?: (v: unknown) => void, seen?: (meta: Record<string, unknown>) => void, refused?: () => string | null) {
   return function wrap<A>(fn: (a: A, extra?: ToolExtra) => Promise<unknown> | unknown) {
     return async (a: A, extra?: ToolExtra) => {
       let r: ReturnType<typeof ok> | ReturnType<typeof fail>;
       try {
         if (extra?._meta) seen?.(extra._meta);
-        // The person's own typed command may run at this moment, inside the agent's turn: the agent's call waits for its end.
-        await ready?.().catch(() => {});
         // A turn that only a waiting message started (it asks the owner first): no tool of peerlink does anything.
         const no = refused?.();
         if (no) throw new UserError(no);
@@ -213,7 +211,6 @@ export function createServer(getApp: () => SessionApp): McpServer {
     (v) => getApp().noteQuestion(v),
     (meta) => getApp().noteCodexThread(conversationOf(meta), true),
     () => getApp().refusesTools(),
-    () => getApp().ownRunDone(),
   );
 
   mcp.registerTool(
