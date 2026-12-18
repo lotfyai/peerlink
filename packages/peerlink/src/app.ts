@@ -2388,7 +2388,9 @@ export class PeerApp {
     if (this.turnView.tainted) {
       const held = this.heldReason(extra.reply_to ? c.code : undefined, c.code);
       if (held) throw new UserError(heldFile(c.name, held));
-      const own = this.turnView.access === "me";
+      // (The owner's own task with this one contact, back and forth (ownAnswersOnly): the files that the owner's own turn
+      // could send, to that contact only.)
+      const own = this.turnView.access === "me" || this.ownAnswersOnly(c.code);
       for (const p of paths) if (!own && (noProject(cwd) || !inProject(path.resolve(cwd, p), cwd))) throw new UserError(outsideFile(p, cwd));
     }
     const t = await this.reachableTarget(c, session, (target) => `message ${target}: ${text}${paths.map((p) => ` @${/\s/.test(p) ? `"${p}"` : p}`).join("")}`);
@@ -3754,6 +3756,10 @@ export class PeerApp {
     if (list.length === 1) return { endpoint: list[0]!.endpoint, name: list[0]!.name };
     if (!list.length) {
       if (await this.contactLeft(c)) return { result: { status: "left", say: leftPeerlink(c.name, lower) } };
+      // This turn has a message of that contact: the answer, with its files, goes back with reply (to the session that
+      // wrote, shared or not), not as a new message.
+      if (this.turnView.tainted && this.turnView.sources.some((x) => x.kind === "peer" && x.code === c.code))
+        return { result: { status: "not_shared", say: answer(failed(`Not sent: ${c.name} shares no session with you`), { notes: [`To answer ${c.name}'s message, use reply: it goes back to the session that wrote, files too.`] }), next: `Call reply with the msg_id of ${c.name}'s message, the text and the files.` } };
       return { result: { status: "not_shared", say: notShared(c.name, lower) } };
     }
     // A person with several sessions and no session named: peerlink finds the one, as a messenger does (the answer names
@@ -4175,6 +4181,12 @@ export class PeerApp {
     // The owner's task with one contact, back and forth, as an agent with its helper: a turn that holds only that
     // contact's answers to the owner's own messages sends the next message to that same contact with no yes.
     if (sendTo !== undefined && this.ownAnswersOnly(sendTo)) return null;
+    // "It's me": the turn is the owner's own (only another sender's text lowers it: access.ts joinAccess), so what it sends
+    // goes as from the owner's own prompt. A strong row or a yes: the answer to that one sender goes (the turn's access
+    // says no other sender's text is in it; a source that names no sender, as a notice, does not change that).
+    const v = this.turnView;
+    if (v.access === "me") return null;
+    if (answerTo !== undefined && (v.access === "allowed" || v.access === "yes") && v.by === answerTo) return null;
     if (answerTo === undefined) return `this turn handles a message from ${this.turnView.from || "a peer"}`;
     if (this.turnView.sources.length && this.turnView.sources.every((s) => s.kind === "peer" && s.code === answerTo)) return null;
     return "this turn also has text from somebody else";
