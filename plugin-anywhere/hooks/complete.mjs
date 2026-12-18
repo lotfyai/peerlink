@@ -36,7 +36,7 @@ const COMMANDS = [
   ["email ", "check a mail address for your username", "Type the mail address, then press Enter."],
   ["org ", "your org: see your colleagues, join with a work mail address", "Type your work mail address. Enter alone: your org."],
   ["mcp ", "connect Claude, ChatGPT or another chat app, one time"],
-  ["webhook ", "let a service wake this session (GitHub, Stripe, a script)"],
+  ["webhook ", "let a webhook wake this session (GitHub, Stripe, a script)"],
   ["block ", "stop all messages from a contact", NEED.who],
   ["unblock ", "undo it", NEED.who],
   ["remove ", "delete a contact", NEED.who],
@@ -65,12 +65,12 @@ export const SLASH = {
  * "a chat app": connect one first ("mcp start", the same line as the row of the hook's share list, command.ts shareList);
  * it gets no session until one is shared with it, and its row says so. A chat app that is connected already has a row of
  * its own ("share <name>").
- * "a service": a webhook that wakes this session ("webhook start", the same as "share webhook"); its list of services
+ * "a webhook": a webhook that wakes this session ("webhook start", the same as "share webhook"); its list of services
  * opens next. `word`: a contact with this name has the row of its own (the line "share <word>" is that contact).
  */
 const OTHERS = [
   { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start", about: "Claude, ChatGPT: connect it first, then share with it" },
-  { text: "a service", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script: a webhook wakes this session" },
+  { text: "a webhook", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script wakes this session" },
 ];
 
 /**
@@ -232,7 +232,7 @@ export function complete(before, names, { terminal = false } = {}) {
     case "send":
       return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file ").map((x) => ({ ...x, need: NEED.file })));
     case "share":
-      // A session opens to a contact, to a chat app or to a service: all three are in this one list. (A connected chat
+      // A session opens to a contact, to a chat app or to a webhook: all three are in this one list. (A connected chat
       // app stands with its name; the row "mcp" connects a new one.) ("share sara"; the older "share with sara" is read the same.)
       return rows(rest.replace(/^with +/i, ""), [
         ...plain(people.filter((c) => !c.shared)),
@@ -258,7 +258,7 @@ export function complete(before, names, { terminal = false } = {}) {
     case "webhook":
       if (terminal) return null;
       if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about, need]) => (need ? { text: `${text} `, about, need } : { text, about })));
-      return rows(rest, [{ text: "start ", about: "choose a service, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL", need: "Type the name of the webhook, then press Enter." }, { text: "resume", about: "after you looked at files that messages changed" }]);
+      return rows(rest, [{ text: "start ", about: "choose a sender, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL", need: "Type the name of the webhook, then press Enter." }, { text: "resume", about: "after you looked at files that messages changed" }]);
     case "mcp":
       if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), list(names.chats).map((a) => ({ text: a.name, about: "chat app" })));
       if (terminal) return rows(rest, [{ text: "stop ", about: "disconnect a chat app" }]);

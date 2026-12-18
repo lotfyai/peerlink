@@ -124,7 +124,7 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peer help")).toMatch(/^The commands of every day, with the word peerlink before them/);
     expect(await typed(ali, "/peer status")).toMatch(/^ali-app {3}● online/);
     expect(await typed(ali, "/peer sessions")).toMatch(/^Sessions\n\n {2}Shared with you:\n {4}sara\/payments/);
-    expect(await typed(ali, "/peer share")).toMatch(/^Share "ali-app" with whom\?[\s\S]*A chat app \(Claude, ChatGPT\)[\s\S]*A service \(GitHub, Stripe, a script\)/);
+    expect(await typed(ali, "/peer share")).toMatch(/^Share "ali-app" with whom\?[\s\S]*A chat app \(Claude, ChatGPT\)[\s\S]*A webhook \(GitHub, Stripe, a script\)/);
   }, 240_000);
 
   it("with words, in the forms a person types: each one does its work", async () => {
@@ -157,8 +157,10 @@ describe("every slash command", () => {
       ["/peer message good, please serve it to a local port for me and tell me the address", /^✓ Sent to sara\/payments/],
       ["peerlink message thanks", /^✓ Sent to sara\/payments/],
       ["/peer webhook start", /^Which service sends the events\?/],
-      // The share list has everybody who can get this session: a chat app and a service too.
+      // The share list has everybody who can get this session: a chat app and a webhook too.
       ["/peer share with webhook", /^Which service sends the events\?/],
+      ["/peer share a webhook", /^Which service sends the events\?/],
+      ["/peer share a service", /^Which service sends the events\?/],
       // (No chat app is connected on this computer: the answer says how to connect one. chat-share.test.ts has the rows.)
       ["/peer share with mcp", /^✗ No chat app is connected yet\n\n {2}You connect a chat app one time\. Then you share any session with it\.\n {2}To connect one: peerlink mcp start$/],
       ["/peer mcp stop", /^No chat app is connected/],

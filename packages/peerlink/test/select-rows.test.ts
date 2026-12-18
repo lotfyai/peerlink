@@ -89,9 +89,9 @@ afterAll(async () => {
 });
 
 describe("SEL-006: the share list", () => {
-  it("one choice; the chat app row says that it connects one first; a service", async () => {
+  it("one choice; the chat app row says that it connects one first; a webhook", async () => {
     const screen = await typed(anna, "/peer share");
-    expect(screen.replace(HINT, "")).toBe('Share "shop" with whom?\n\n    1  sara\n    2  sarah\n    3  A chat app (Claude, ChatGPT): connect one first\n    4  A service (GitHub, Stripe, a script)');
+    expect(screen.replace(HINT, "")).toBe('Share "shop" with whom?\n\n    1  sara\n    2  sarah\n    3  A chat app (Claude, ChatGPT): connect one first\n    4  A webhook (GitHub, Stripe, a script)');
     // The contact's row is the share with that person: the three rows next.
     expect(await typed(anna, "/peer 1")).toMatch(/^How can sara use "shop"\?\n/);
   }, 60_000);
@@ -107,9 +107,9 @@ describe("SEL-006: the share list", () => {
     try {
       const all = rows(await typed(anna, "/peer share"));
       expect(all).toHaveLength(20);
-      expect(all.slice(-3)).toEqual(["More people (7 more)", "A chat app (Claude, ChatGPT): connect one first", "A service (GitHub, Stripe, a script)"]);
+      expect(all.slice(-3)).toEqual(["More people (7 more)", "A chat app (Claude, ChatGPT): connect one first", "A webhook (GitHub, Stripe, a script)"]);
       const next = rows(await typed(anna, "/peer 18"));
-      expect(next).toEqual(["friend15", "friend16", "friend17", "friend18", "friend19", "friend20", "friend21", "A chat app (Claude, ChatGPT): connect one first", "A service (GitHub, Stripe, a script)"]);
+      expect(next).toEqual(["friend15", "friend16", "friend17", "friend18", "friend19", "friend20", "friend21", "A chat app (Claude, ChatGPT): connect one first", "A webhook (GitHub, Stripe, a script)"]);
     } finally {
       await fs.writeFile(file, before);
     }

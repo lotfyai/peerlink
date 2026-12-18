@@ -822,8 +822,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const c = await anyContact(who);
     return first === "block" ? app.block(c.code) : first === "unblock" ? app.unblock(c) : app.removeContact(c);
   }
-  // "share with webhook": the same list has a service (a contact with that name wins). ("share with mcp" and a chat app's name: chatWords above.)
-  if (first === "share" && /^(?:webhooks?|a service|service)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "webhook start", typed, agreed);
+  // "share with webhook": the same list has a webhook (a contact with that name wins). ("share with mcp" and a chat app's name: chatWords above.)
+  if (first === "share" && /^(?:(?:a\s+)?webhooks?|a service|service)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "webhook start", typed, agreed);
   // ("claude" alone is the person's own Claude Code session: one line says where the chat app is.)
   if (first === "share") return withChatHint(await chatHint(rest1), () => share(app, rest1, typed, false, ownLine));
   if (first === "unshare") return withChatHint(rest1 ? await chatHint(rest1, "unshare") : null, () => unshare(app, rest1));
@@ -1268,7 +1268,7 @@ function fitRows(people: Array<{ label: string; then: string }>, tail: Array<{ l
 
 /**
  * "share" with no name: one list for everybody who can get this session. The contacts, the colleagues of my org (Ask first
- * only), each chat app that is connected and does not have this session yet, then a new chat app and a service. One choice:
+ * only), each chat app that is connected and does not have this session yet, then a new chat app and a webhook. One choice:
  * a row is one line. With more people than fit, "More people" shows the next ones; the last rows stay.
  */
 async function shareList(app: SessionApp, ep: { name: string; shares: string[]; chats?: string[] }, contacts: Contact[], from: number): Promise<Record<string, unknown>> {
@@ -1281,7 +1281,7 @@ async function shareList(app: SessionApp, ep: { name: string; shares: string[]; 
   const tail = [
     ...apps.map((a) => ({ label: `${a.name}   chat app`, then: `share ${a.name}` })),
     { label: connected ? "Another chat app (Claude, ChatGPT): connect it first" : "A chat app (Claude, ChatGPT): connect one first", then: "mcp start" },
-    { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
+    { label: "A webhook (GitHub, Stripe, a script)", then: "webhook start" },
   ];
   const question = `Share "${ep.name}" with whom?`;
   return { say: question, choose: { question, multi: false, options: fitRows([...open, ...mates], tail, from, (next) => `share more ${next}`) } };

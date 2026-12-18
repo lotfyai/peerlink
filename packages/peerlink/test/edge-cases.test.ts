@@ -255,7 +255,7 @@ describe("names", () => {
     const e = await project("one");
     const a = appFor(e.id);
     const choose = (await runCommand(a, "share")) as { choose: { options: Array<{ then: string }> } };
-    // The contacts, then a chat app and a service: one list for everybody who can get the session.
+    // The contacts, then a chat app and a webhook: one list for everybody who can get the session.
     expect(choose.choose.options.map((o) => o.then)).toEqual(["share ali and sons", "share omar", "mcp start", "webhook start"]);
     expect(await say(a, "share with ali and sons, omar always allow")).toContain("✓ Ali and Sons, Omar are always allowed in this session");
     expect((await allEndpoints()).find((z) => z.id === e.id)!.shares.sort()).toEqual([x.code, y.code].sort());

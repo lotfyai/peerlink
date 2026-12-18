@@ -328,8 +328,8 @@ describe("share a session with the chat app", () => {
     const third = await session("api");
     const share = (await third.signal({ event: "RunCommand", args: "share", prefixed: true })) as { say?: string };
     // The connected chat app (its row shares this session with it: the three rows next), another chat app (its row
-    // says that it connects one first), a service (SEL-006).
-    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}claude chat {3}chat app\n {4}2 {2}Another chat app \(Claude, ChatGPT\): connect it first\n {4}3 {2}A service \(GitHub, Stripe, a script\)\n\n {2}Type the number: peerlink 1$/);
+    // says that it connects one first), a webhook (SEL-006).
+    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}claude chat {3}chat app\n {4}2 {2}Another chat app \(Claude, ChatGPT\): connect it first\n {4}3 {2}A webhook \(GitHub, Stripe, a script\)\n\n {2}Type the number: peerlink 1$/);
     expect(((await third.signal({ event: "RunCommand", args: "1", prefixed: true })) as { say?: string }).say).toMatch(/^How can claude chat use "api"\?/);
     expect(await typed(shop, "unshare")).toMatch(/^Stop sharing this session with whom\?\n\n {4}1 {2}claude chat {3}chat app\n/);
     await third.close();
