@@ -261,7 +261,11 @@ async function stop(app: SessionApp, name: string): Promise<Record<string, unkno
     if (!a) return { say: answer(`No chat app with the name ${name.trim()} is connected`, { notes: [`Nothing was changed. Connected: ${and(apps.map((x) => x.name))}.`] }) };
   } else if (apps.length === 1) a = apps[0];
   // Several: the list, and nothing stops (the way back from a stop is long: a new address, the chat app again, each share again).
-  if (!a) return { say: answer(`${count(apps.length, "chat app")} are connected`, { groups: [{ title: "Type the line of the one to disconnect", rows: apps.map((x) => [cmd(`mcp stop ${x.name}`)] as const) }], notes: ["Nothing was changed."] }) };
+  // (The first row changes nothing: Enter on the list never disconnects one.)
+  if (!a) {
+    const question = `${count(apps.length, "chat app")} are connected. Disconnect which one?`;
+    return { say: question, choose: { question, multi: false, options: [{ label: "None: keep them all", then: "not now" }, ...apps.map((x) => ({ label: `Disconnect ${x.name}`, then: `mcp stop ${x.name}` }))] } };
+  }
   const r = await disconnect(app, a);
   return {
     say: answer(done(`${a.name} is disconnected`), {

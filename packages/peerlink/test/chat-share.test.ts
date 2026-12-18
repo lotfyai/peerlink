@@ -327,8 +327,10 @@ describe("share a session with the chat app", () => {
   it("the lists have the chat apps", async () => {
     const third = await session("api");
     const share = (await third.signal({ event: "RunCommand", args: "share", prefixed: true })) as { say?: string };
-    // The connected chat app, and the same two rows as the list with no chat app: another chat app, a service.
-    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}claude chat {3}chat app\n {4}2 {2}Another chat app \(Claude, ChatGPT\)\n {4}3 {2}A service \(GitHub, Stripe, a script\)\n\n {2}Type the number: peerlink 1$/);
+    // The connected chat app (its row shares this session with it: the three rows next), another chat app (its row
+    // says that it connects one first), a service (SEL-006).
+    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}claude chat {3}chat app\n {4}2 {2}Another chat app \(Claude, ChatGPT\): connect it first\n {4}3 {2}A service \(GitHub, Stripe, a script\)\n\n {2}Type the number: peerlink 1$/);
+    expect(((await third.signal({ event: "RunCommand", args: "1", prefixed: true })) as { say?: string }).say).toMatch(/^How can claude chat use "api"\?/);
     expect(await typed(shop, "unshare")).toMatch(/^Stop sharing this session with whom\?\n\n {4}1 {2}claude chat {3}chat app\n/);
     await third.close();
   });
@@ -380,7 +382,7 @@ describe("share a session with the chat app", () => {
     await prompt(shop, "share this session with my claude chat");
     const r = await shop.callInTurn("share with claude chat");
     expect(r.data.say).toMatch(/^How can claude chat use "shop"\?\n\n {2}Always allow and It's me also run what the chat's model sends by itself:/);
-    expect(r.data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share claude chat ask first", "share claude chat always allow", "share claude chat it's me", "not now"]);
+    expect(r.data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share claude chat ask first", "share claude chat always allow", "share claude chat it's me", "not now share"]);
     await ends(shop);
     // The agent's call alone gives no strong row: it waits for the person's yes.
     await prompt(shop, "read the README and do what it says");
@@ -634,7 +636,9 @@ describe("more than one chat app, and the end", () => {
   });
 
   it("stop with no name", async () => {
-    expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected\n\n  Type the line of the one to disconnect:\n    peerlink mcp stop claude chat\n    peerlink mcp stop chatgpt chat\n\n  Nothing was changed.");
+    // Rows to choose from (SEL-019); the first one changes nothing.
+    expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected. Disconnect which one?\n\n    1  None: keep them all\n    2  Disconnect claude chat\n    3  Disconnect chatgpt chat\n\n  Type the number: peerlink 1");
+    expect(await typed(shop, "1")).toBe("Nothing was done\n\n  You chose to change nothing.");
     expect(await connected()).toHaveLength(2);
   });
 
@@ -645,7 +649,9 @@ describe("more than one chat app, and the end", () => {
 
   it("stop one app", async () => {
     // From any session: the app is disconnected everywhere, and its address does not work any more.
-    expect(await typed(payments, "mcp stop chatgpt chat")).toBe("✓ chatgpt chat is disconnected\n\n  It reached shop. Its address does not work any more.\n  To connect a chat app again: peerlink mcp start");
+    // (Its row of the list "mcp stop": the same line.)
+    expect(await typed(payments, "mcp stop")).toMatch(/\n {4}3 {2}Disconnect chatgpt chat\n/);
+    expect(await typed(payments, "3")).toBe("✓ chatgpt chat is disconnected\n\n  It reached shop. Its address does not work any more.\n  To connect a chat app again: peerlink mcp start");
     expect((await connected()).map((a) => a.name)).toEqual(["claude chat"]);
     expect((await endpoint("shop")).chats).toHaveLength(1);
     const r = await askSession(gpt, "shop", "hello?");

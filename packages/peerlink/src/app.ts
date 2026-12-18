@@ -401,6 +401,8 @@ function kindWord(type: string): string {
  * Does this text go as a file? Over 64 KB, or so many quotes, line breaks or other escaped characters that
  * the encrypted envelope would pass the limit of the relay (160 KB; 128 KB for a contact on another relay).
  */
+/** The most text that a list keeps for its rows (state.json): a bigger one goes as a file that the person saves. */
+const KEEP_BIG = 512 * 1024;
 export const bigText = (text: string): boolean => Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS || Buffer.byteLength(JSON.stringify(text), "utf8") > 90 * 1024;
 
 /** "80 KB, 1,028 lines", and why when a text under 64 KB is still too big for one message. */
@@ -3084,8 +3086,20 @@ export class PeerApp {
     const base = f.name.slice(0, f.name.length - ext.length);
     let n = 2;
     while (n < 100 && existsSync(path.join(cwd, `${base}-${n}${ext}`))) n++;
+    // The first row keeps the project's file: Enter on a list never overwrites one.
     const question = `${f.name} is in this project already`;
-    return { say: question, choose: { question, options: [{ label: `Replace ${f.name}`, then: `save ${query} over ${f.name}` }, { label: `Save it as ${base}-${n}${ext}`, then: `save ${query} as ${base}-${n}${ext}` }] } };
+    return {
+      say: question,
+      choose: {
+        question,
+        multi: false,
+        options: [
+          { label: `Keep both: save it as ${base}-${n}${ext}`, then: `save ${query} as ${base}-${n}${ext}` },
+          { label: `Replace ${f.name}`, then: `save ${query} over ${f.name}` },
+          { label: "Not now", then: `not now save ${query}` },
+        ],
+      },
+    };
   }
 
   // ---------------------------------------------------------------- session access (contacts vs sessions)
@@ -4725,14 +4739,37 @@ export class PeerApp {
     }
     let target = sendExtra;
     if (!this.openAccess || big) {
-      const t = await this.reachableTarget(c, session ?? null, (where) => `message ${where}: ${big ? "<paste the text again>" : text}`);
-      if ("result" in t) return t.result;
+      // (A big text is kept with the list, not in each row: the row's number sends it. keptBig.)
+      const t = await this.reachableTarget(c, session ?? null, (where) => (big ? `message ${where}:` : `message ${where}: ${text}`));
+      if ("result" in t) return big && t.result.choose ? this.keptBig(t.result, text) : t.result;
       session = t.endpoint;
       target = { ...sendExtra, session_name: t.name };
     }
     const held = this.heldReason();
     if (held) return this.hold({ code: c.code, to: label(c), name: c.name, what: "message", text, session: session ?? null, extra: target }, held);
     return this.sendNow(c, text, session ?? null, target);
+  }
+
+  /**
+   * The session choice for a text too big for one message: the rows end with ":", and the list keeps the text (pick.ts
+   * `keep`), so the number alone sends it; nobody pastes it again. Only where the person answers the list (their own
+   * typed line, or the terminal): the agent has the text, and gets no copy of it back. A text too big to keep with a list:
+   * nothing is sent, and the answer says how it goes (as a file, to one session).
+   */
+  private keptBig(result: Record<string, unknown>, text: string): Record<string, unknown> {
+    const rows = ((result.choose as { options?: Array<{ label: string }> }).options ?? []).map((o) => o.label);
+    // (promptRun: SessionApp's flag for a line that a hook took from the person's own prompt.)
+    const person = (this as unknown as { promptRun?: boolean }).promptRun === true || this.session === "terminal";
+    if (!person) return { ...result, note: `Ask the user which session, then call the command tool again with: message <that session>: <the same text>` };
+    if (Buffer.byteLength(text, "utf8") <= KEEP_BIG)
+      return { ...result, keep: text };
+    return {
+      status: "not_sent",
+      say: answer(failed("Not sent"), {
+        notes: [`This text is ${bigSize(text)}, too big to keep while you choose a session.`, `It can go to: ${rows.join(", ")}.`, "Save it in a file first."],
+        next: step("send the file", `peerlink file ${rows[0] ?? "<name>/<session>"}: <path>`),
+      }),
+    };
   }
 
   /** Encrypt and send (all checks done): a text that is too big for one message goes as one file. */

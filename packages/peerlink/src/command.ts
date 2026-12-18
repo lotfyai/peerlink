@@ -34,12 +34,12 @@ import { copyToClipboard } from "./clipboard.ts";
 import { hookTrouble, listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
 import { chatHint, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
-import { chatApp } from "./chat-store.ts";
+import { chatApp, chatApps, usedChat } from "./chat-store.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
-import { fromNumber, recipients } from "./pick.ts";
+import { NUMBER, fromNumber, recipients } from "./pick.ts";
 import { hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
@@ -109,20 +109,65 @@ async function isContact(app: SessionApp, word: string): Promise<boolean> {
   return ((await app.findContact(word)) as { exact: unknown[] }).exact.length === 1;
 }
 
+/**
+ * Words that can mean more than one contact (or a person and an own session). runCommand turns it into rows: one for each
+ * contact, each the same line with that contact's code in place of the words, and a last row that does nothing. The
+ * message is the answer where no rows can be made (the words are not in the line as it was given).
+ */
+class NameChoice extends UserError {
+  constructor(
+    message: string,
+    readonly words: string,
+    readonly people: Contact[],
+    readonly question: string,
+    readonly before: ReadonlyArray<string | null> = [],
+    readonly none = "None of them",
+  ) {
+    super(message);
+  }
+}
+
+/** A row's words for a contact: the name, the code, and the sessions that they share with me (at most 76 signs). */
+async function personRows(people: Contact[]): Promise<Array<{ c: Contact; label: string }>> {
+  const reach = (await loadState()).reachable ?? [];
+  return people.map((c) => {
+    const theirs = reach.filter((r) => isPerson(r, c.code)).map((r) => r.name);
+    const more = [c.blocked ? "blocked" : null, theirs.length ? `shares ${theirs.join(", ")}` : null].filter(Boolean).join(", ");
+    const label = `${c.name}   ${c.code}${more ? `, ${more}` : ""}`;
+    return { c, label: label.length > 76 ? `${label.slice(0, 75)}…` : label };
+  });
+}
+
+/** The rows of a NameChoice for this line; null: the words are not in it (then its message is the answer). */
+async function nameRows(e: NameChoice, input: string): Promise<Record<string, unknown> | null> {
+  const line = input.trim().replace(/^peerlink\s+/i, "");
+  if (!e.people.length || NUMBER.test(line)) return null;
+  // The words after the first word of the line ("share sa" has "sa" in "share" too), as whole words.
+  const start = (/^\S+/.exec(line)?.[0].length ?? 0);
+  const esc = e.words.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, "iu").exec(line.slice(start));
+  if (!esc || !m) return null;
+  const at = start + m.index;
+  const options = (await personRows(e.people)).map((p) => ({ label: p.label, then: `${line.slice(0, at)}${p.c.code}${line.slice(at + m[0].length)}` }));
+  const before = e.before.filter((x): x is string => Boolean(x));
+  return { status: "needs_choice", say: [...before, e.question].join("\n"), choose: { question: e.question, multi: false, options: [...options, { label: e.none, then: "not now" }] } };
+}
+
 /** One contact by the words the user typed, or a sentence that says why not. */
 async function oneContact(app: SessionApp, words: string): Promise<Contact> {
-  const r = (await app.findContact(words)) as { exact: Array<{ contact: string; contact_id: string }>; similar: Array<{ contact: string }> };
+  const r = (await app.findContact(words)) as { exact: Array<{ contact: string; contact_id: string }>; similar: Array<{ contact: string; contact_id: string }> };
   const list = await loadContacts();
   // Only people here: a session of mine with the same name is not a contact.
   const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
   // (A colleague of my org with the same username and another code: peerlink never guesses which one is meant.)
   if (exact.length === 1) sameName(app, list.find((c) => isPerson(c, exact[0]!.contact_id))!, words);
   if (exact.length === 1) return list.find((c) => isPerson(c, exact[0]!.contact_id))!;
-  if (exact.length > 1) throw new UserError(`"${words}" could mean more than one contact (${exact.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  const byCode = (xs: Array<{ contact_id: string }>): Contact[] => xs.flatMap((x) => list.filter((c) => isPerson(c, x.contact_id)));
+  if (exact.length > 1) throw new NameChoice(`"${words}" could mean more than one contact (${exact.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`, words, byCode(exact), `"${words}" could mean more than one contact. Which one?`);
   const blocked = nameMatches(list.filter((c) => c.blocked), words).exact[0];
   if (blocked) throw new UserError(`${blocked.name} is blocked, so nothing was done. To undo that: peerlink unblock ${short(blocked)}`);
-  if (r.similar.length === 1) throw new UserError(`No contact is named exactly "${words}". Nothing was done. Did you mean ${r.similar[0]!.contact}? Type the full name.`);
-  if (r.similar.length) throw new UserError(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  if (r.similar.length === 1) throw new NameChoice(`No contact is named exactly "${words}". Nothing was done. Did you mean ${r.similar[0]!.contact}? Type the full name.`, words, byCode(r.similar as Array<{ contact_id: string }>), `No contact is named exactly "${words}". Did you mean this one?`);
+  if (r.similar.length) throw new NameChoice(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`, words, byCode(r.similar as Array<{ contact_id: string }>), `"${words}" could mean more than one contact. Which one?`);
   if (r.exact.length) throw new UserError(`${words} is your own session, not a contact. Nothing was done.`);
   // "sara, omar" or "sara at 10:30 we meet": no person has such a name.
   const part = words.split(/\s*[,،;]\s*|\s+(?:and|و)\s+|\s+/)[0]!;
@@ -249,8 +294,10 @@ async function replyReadings(app: SessionApp, s: { name: string; contactId: stri
 async function anyContact(words: string): Promise<Contact> {
   const m = nameMatches(await loadContacts(), words);
   if (m.exact.length === 1) return m.exact[0]!;
-  const found = [...m.exact, ...m.close].map((c) => `${c.name} (${c.code})`);
-  throw new UserError(found.length ? `"${words}" does not name exactly one contact. Nothing was done. Type the full name or the code: ${found.join(", ")}` : `No contact is named "${words}". Nothing was done. To see your contacts: peerlink status`);
+  const all = [...m.exact, ...m.close];
+  const found = all.map((c) => `${c.name} (${c.code})`);
+  if (all.length) throw new NameChoice(`"${words}" does not name exactly one contact. Nothing was done. Type the full name or the code: ${found.join(", ")}`, words, all, `"${words}" could mean more than one contact. Which one?`);
+  throw new UserError(`No contact is named "${words}". Nothing was done. To see your contacts: peerlink status`);
 }
 
 /** My own session with this name. A contact with the same name too: nothing is sent (never a guess). */
@@ -269,7 +316,15 @@ async function ownSession(app: SessionApp, words: string): Promise<LocalLink | n
   // contact who shares nothing with me: the person, as before: nothing can reach them.)
   if (link.implicit && own) return link;
   if (c && link.implicit && !((await loadState()).reachable ?? []).some((r) => isPerson(r, c.code))) return null;
-  if (c) throw new UserError(`"${words}" is a contact (${c.code}) and also one of your own sessions. Nothing was done. To write to the person: peerlink message ${c.code}: <text>. Or give the session another name. Type in it: peerlink rename <new name>`);
+  if (c)
+    throw new NameChoice(
+      `"${words}" is a contact (${c.code}) and also one of your own sessions. Nothing was done. To write to the person: peerlink message ${c.code}: <text>. Or give the session another name. Type in it: peerlink rename <new name>`,
+      words,
+      [c],
+      "Write to the person?",
+      [`"${words}" is a contact (${c.code}) and also one of your own sessions.`, "To write to your session, give it another name. Type in it: peerlink rename <new name>"],
+      "No, send nothing",
+    );
   return link;
 }
 
@@ -285,7 +340,8 @@ async function contactsIn(app: SessionApp, names: string): Promise<Contact[]> {
       out.push(await oneContact(app, p));
     } catch (e) {
       // Several names in one line: one that is wrong changes nothing for the others either, and the answer says so.
-      if (all.length > 1 && e instanceof UserError) throw new UserError(`${e.message}\nThe other names in this line were not changed either.`);
+      // (A name with rows to choose from: the rows, and the whole line runs again with the chosen one.)
+      if (all.length > 1 && e instanceof UserError && !(e instanceof NameChoice)) throw new UserError(`${e.message}\nThe other names in this line were not changed either.`);
       throw e;
     }
   }
@@ -307,7 +363,15 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   }
   // The line that takes access away, exactly as the person typed it a moment ago, passed on by an agent that has no
   // hook for typed lines: it is the person's own line also in a turn that another person's text started.
-  const r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
+  let r: Record<string, unknown>;
+  try {
+    r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
+  } catch (e) {
+    // Words that can mean more than one contact: rows, and the same line runs with the chosen one.
+    const rows = e instanceof NameChoice ? await nameRows(e, input) : null;
+    if (!rows) throw e;
+    r = rows;
+  }
   // The person typed it: they see this answer, so also the question in it.
   if (typed) app.markShown(r.confirm_id);
   return r;
@@ -488,8 +552,10 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true, typed);
   if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false, typed);
   if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
-  // The row "Not now" of a list: nothing changes.
-  if (/^not now$/i.test(words.join(" "))) return { say: answer(done("Nothing changed")) };
+  // The row "Not now" (or "None of them") of a list: nothing is done, and the answer says how to come back to it. (The share
+  // rows' "Not now: share nothing." says "Nothing changed": the owner's finding of ux-owner; the other lists' rows keep
+  // ux-rows' answer.)
+  if (first === "not" && /^now\b/i.test(rest1)) return notNow(rest1.replace(/^now\s*/i, ""));
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message keeps its line breaks, and a command keeps its spaces.
   // "peerlink add logging": the word peerlink makes it clear that this is an invite.
@@ -739,7 +805,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
   if (first === "deny" && parseAddress(rest1)) return contactRequest(app, rest1, false);
   if (first === "block" || first === "unblock" || first === "remove") {
-    if (!rest1) return { say: `Type the contact's name: peerlink ${first} <name>` };
+    // No name: the contacts as rows ("block more 19": the next ones). A contact with that name wins.
+    const page = /^more\s+(\d{1,4})$/i.exec(rest1);
+    if (!rest1 || (page && !nameMatches(await loadContacts(), rest1).exact.length)) return contactRows(first, page ? Number(page[1]) : 0);
     const who = rest1.replace(/^(?:the\s+)?contact\s+/i, "");
     const addr = parseAddress(who);
     // A code that is not a contact can be blocked too (its contact requests stop).
@@ -783,7 +851,12 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return { say: answer(done(`${c.name} is asked for access`), { notes: ["Your name goes there, nothing more. The answer shows here."] }) };
   }
   // "requests" is in "inbox" now: the same screen, and its new name. (The agent's call keeps the list it knows.)
-  if (first === "requests" && words.length === 1) return typed ? newName(await waitsScreen(app), "peerlink inbox", true) : requests(app);
+  // (A list is the answer: no line between its question and its rows. The new name goes with "Nothing waits for you".)
+  if (first === "requests" && words.length === 1) {
+    if (!typed) return requests(app);
+    const w = await waitsScreen(app);
+    return w.choose ? w : newName(w, "peerlink inbox", true);
+  }
   // The person looked at the files that messages from outside changed here: the webhooks' commands may run again. Only
   // their own typed line (never the agent's call, never in a turn that a message started).
   if ((first === "webhook" || first === "webhooks") && /^resume$/i.test(rest1)) {
@@ -794,6 +867,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
   if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed, ownLine);
+  // No name: the people who ask now, as rows (never "allow is not a contact").
+  if (first === "allow" || first === "deny") return whoAsks(app, first);
 
   // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
   // "peerlink hook send" runs where an event happens (a script, a step of GitHub Actions), never in a session.
@@ -814,6 +889,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
 
   const { name, contactId, rest, candidates } = await splitName(app, words, typed);
   if (candidates.length) {
+    // Rows: one for each contact that the name can mean, with the same text (nothing to type again), and "None of them".
+    const known = await loadContacts();
+    const found = (await app.findContact(name)) as { exact: Array<{ contact_id: string }>; similar: Array<{ contact_id: string }> };
+    const people = [...found.exact, ...found.similar].flatMap((x) => known.filter((c) => !c.blocked && isPerson(c, x.contact_id)));
+    if (people.length) {
+      const question = rest ? `Who gets "${clip(rest)}"?` : `"${name}" could mean more than one contact. Which one?`;
+      return { say: question, choose: { question, multi: false, options: [...(await personRows(people)).map((p) => ({ label: p.label, then: `message ${p.c.code}:${rest ? ` ${rest}` : ""}` })), { label: "None of them", then: "not now" }] } };
+    }
     return {
       say: `"${name}" could mean more than one contact: ${candidates.join(", ")}. Nothing was sent. Type the full name, for example: message ${candidates[0]!.replace(/ \(.*$/, "").toLowerCase()}: ${rest || "<text>"}`,
     };
@@ -836,6 +919,15 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
 }
 
+/** "not now [save <file> | inbox]": the row of a list that does nothing. What waits, waits. */
+function notNow(what: string): Record<string, unknown> {
+  if (/^share$/i.test(what)) return { say: answer(done("Nothing changed")) };
+  const save = /^save\s+(.+)$/i.exec(what);
+  if (save) return { say: answer("Nothing was saved", { notes: ["The file waits in your received files."], next: step("save it later", `peerlink save ${save[1]}`) }) };
+  if (/^inbox$/i.test(what)) return { say: answer("Nothing was changed", { notes: ["The request still waits for your answer."], next: step("answer it later", "peerlink inbox") }) };
+  return { say: answer("Nothing was done", { notes: ["You chose to change nothing."] }) };
+}
+
 /** An old word that folded into another one: its answer, and one last line with the new name. */
 function newName(r: Record<string, unknown>, line: string, typed: boolean): Record<string, unknown> {
   return typed && typeof r.say === "string" ? { ...r, say: `${r.say}\n\n  New name: ${line}` } : r;
@@ -851,14 +943,7 @@ async function waitsScreen(app: SessionApp): Promise<Record<string, unknown>> {
   const all = pending.length + codes.length;
   if (!all) return { say: "Nothing waits for you" };
   const more = all > 1 ? `   (${all - 1} more after this one)` : "";
-  if (pending.length) {
-    const r = pending[0]!;
-    const c = (await loadContacts()).find((x) => isPerson(x, r.from));
-    const name = c?.name ?? r.name;
-    const who = c ? short(c) : name;
-    const question = `${name} asks for a session${more}`;
-    return { say: question, choose: { question, multi: false, options: [{ label: `Share "${app.sessionLabel}" with ${name}`, then: `share ${who}` }, { label: "No", then: `deny ${who}` }] } };
-  }
+  if (pending.length) return requestRows(app, pending[0]!, more);
   const code = codes[0]!;
   const question = `${code} wrote to you and is not a contact${more}`;
   return { say: question, choose: { question, multi: false, options: [{ label: "Take as a contact", then: `accept ${code}` }, { label: "No", then: `deny ${code}` }] } };
@@ -1008,7 +1093,7 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
         { label: "Ask first: you see each message and say yes or no.", then: `share ${names} ask first` },
         { label: "Always allow: may give work, done at once. Commands too.", then: `share ${names} always allow` },
         { label: "It's me: only for yourself. Runs as yours, no peerlink block.", then: `share ${names} it's me` },
-        { label: "Not now: share nothing.", then: "not now" },
+        { label: "Not now: share nothing.", then: "not now share" },
       ],
     },
   };
@@ -1058,17 +1143,21 @@ const whoIs = (c: Contact): string => `username ${c.name}, code ${c.code}, added
  * name two things, and a person can choose such a username on purpose. Nothing is shared; both are shown, with the line
  * for each. Null: the words name one thing.
  */
-async function twoThings(app: SessionApp, words: string, c: Contact, rowWord: string): Promise<Record<string, unknown> | null> {
+async function twoThings(app: SessionApp, words: string, c: Contact, rowWord: string): Promise<null> {
   const agent = agentNamed(words) ?? agentNamed(c.name);
   const own = (await app.localLink(words).catch(() => null)) ?? (normalizeName(words) === normalizeName(c.name) ? null : await app.localLink(c.name).catch(() => null));
   if (!agent && !own) return null;
   const mine = own ? `your session ${own.name}` : `your own ${agentWord(agent!)}`;
-  return {
-    status: "not_done",
-    say: answer(failed("Not shared"), {
-      notes: [`"${words}" names two things: ${mine}, and a person in your contacts (${whoIs(c)}).`, `For the person: peerlink share ${c.code}${rowWord}`, own ? `For your session: give it another name first. Type in it: peerlink rename <new name>` : null],
-    }),
-  };
+  // Rows: the person, or nothing. The line runs again with the person's code (runCommand). A session of mine cannot be
+  // named by these words at all: the line before the question says how.
+  throw new NameChoice(
+    answer(failed("Not shared"), { notes: [`"${words}" names two things: ${mine}, and a person in your contacts (${whoIs(c)}).`, `For the person: peerlink share ${c.code}${rowWord}`, own ? `For your session: give it another name first. Type in it: peerlink rename <new name>` : null] }),
+    words,
+    [c],
+    `Share "${app.sessionLabel}" with the person ${c.name}?`,
+    [`"${words}" names two things: ${mine}, and a person in your contacts (${whoIs(c)}).`, own ? "For your session: give it another name first. Type in it: peerlink rename <new name>" : null],
+    "No, share nothing",
+  );
 }
 
 /**
@@ -1087,23 +1176,11 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   const tail = said.row ? ` ${rowLabel(said.row).toLowerCase()}` : "";
   const named = words && !/^pl-/i.test(words) ? nameMatches(contacts, words).exact : [];
   if (named.length === 1) {
-    const both = await twoThings(app, words, named[0]!, tail);
-    if (both) return both;
+    await twoThings(app, words, named[0]!, tail);
   }
-  if (!names) {
-    const open = contacts.filter((c) => !ep.shares.includes(c.code));
-    // One list for everybody who can get this session: the contacts, the colleagues of my org (Ask first only), then a chat
-    // app and a service.
-    const mates = (await colleaguesToShare(app).catch(() => [] as string[])).slice(0, 12).map((name) => ({ label: `${name} (colleague, Ask first)`, then: `share ${name}` }));
-    const others = [
-      { label: "A chat app (Claude, ChatGPT)", then: "mcp start" },
-      { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
-    ];
-    return {
-      say: `Share "${ep.name}" with whom?`,
-      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: [...open.map((c) => ({ label: c.name, then: `share ${short(c)}` })), ...mates, ...others] },
-    };
-  }
+  // "share more 17": the next people of the list (its row "More people"). A contact with that name wins.
+  const page = /^more\s+(\d{1,4})$/i.exec(names);
+  if (!names || (page && !nameMatches(contacts, names).exact.length)) return shareList(app, ep, contacts, page ? Number(page[1]) : 0);
   // Another session of mine on this computer ("share with docs"): it is "me" here, with no list (it is my own account).
   const mineHere = await ownLink(app, names);
   if (mineHere) {
@@ -1132,8 +1209,7 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   const { people: picked, row } = people;
   if (!picked.length) return { say: "Type the contact's name: peerlink share <name>" };
   for (const c of picked) {
-    const both = /^pl-/i.test(words) ? null : await twoThings(app, c.name, c, tail);
-    if (both) return both;
+    if (!/^pl-/i.test(words)) await twoThings(app, c.name, c, tail);
   }
   // "It's me" for a person's account, from the agent's call on the person's words: the person's own yes first, to a
   // question that says plainly that this is a person (and who: the username, the code, how and since when) (INV-M2, M4).
@@ -1161,6 +1237,42 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   // (OpenCode: where the person reads and answers a message that asks first: MAJOR-6.)
   const where = row === "ask" ? app.terminalOnly() : null;
   return { say: sharedSay(shared, row, one, [later(app, and(shared)), where].filter(Boolean).join(" ") || null) };
+}
+
+/** At most this many rows in one list (pick.ts shows no more). */
+const ROWS = 20;
+
+/**
+ * The people of a list, from `from` on, and the rows that always stay (`tail`): with more people than fit, a row "More
+ * people" before the tail shows the next ones (`more`: its line, with the number of the first one there).
+ */
+function fitRows(people: Array<{ label: string; then: string }>, tail: Array<{ label: string; then: string }>, from: number, more: (next: number) => string, max = ROWS): Array<{ label: string; then: string }> {
+  const start = Math.min(Math.max(0, from), Math.max(0, people.length - 1));
+  if (people.length - start + tail.length <= max) return [...people.slice(start), ...tail];
+  const room = max - tail.length - 1;
+  const left = people.length - start - room;
+  return [...people.slice(start, start + room), { label: `More people (${left} more)`, then: more(start + room) }, ...tail];
+}
+
+/**
+ * "share" with no name: one list for everybody who can get this session. The contacts, the colleagues of my org (Ask first
+ * only), each chat app that is connected and does not have this session yet, then a new chat app and a service. One choice:
+ * a row is one line. With more people than fit, "More people" shows the next ones; the last rows stay.
+ */
+async function shareList(app: SessionApp, ep: { name: string; shares: string[]; chats?: string[] }, contacts: Contact[], from: number): Promise<Record<string, unknown>> {
+  const open = contacts.filter((c) => !ep.shares.includes(c.code)).map((c) => ({ label: c.name, then: `share ${short(c)}` }));
+  const mates = (await colleaguesToShare(app).catch(() => [] as string[])).map((name) => ({ label: `${name} (colleague, Ask first)`, then: `share ${name}` }));
+  const apps = usedChat() ? (await chatApps()).filter((a) => !ep.chats?.includes(a.id)) : [];
+  const connected = usedChat() && (await chatApps()).length > 0;
+  // A chat app that is connected: its row shares this session with it (the three rows next). None: the row says that it
+  // connects one first, and that is what it does (mcp start); the chat app gets a session when one is shared with it.
+  const tail = [
+    ...apps.map((a) => ({ label: `${a.name}   chat app`, then: `share ${a.name}` })),
+    { label: connected ? "Another chat app (Claude, ChatGPT): connect it first" : "A chat app (Claude, ChatGPT): connect one first", then: "mcp start" },
+    { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
+  ];
+  const question = `Share "${ep.name}" with whom?`;
+  return { say: question, choose: { question, multi: false, options: fitRows([...open, ...mates], tail, from, (next) => `share more ${next}`) } };
 }
 
 /** Codes that are not contacts and wrote to me: their messages wait at the server (never shown here). */
@@ -1193,22 +1305,71 @@ async function requests(app: SessionApp): Promise<Record<string, unknown>> {
       return { say: `Someone who is not a contact wants to write to you: ${codes.slice(0, 5).join(", ")}${codes.length > 5 ? ` and ${codes.length - 5} more` : ""}. If you know whose code it is, type: peerlink accept ${codes[0]} as <name>. If not, type: peerlink deny ${codes[0]}` };
     return { say: "No one is asking for access right now." };
   }
-  const contacts = await loadContacts();
-  const r = pending[0]!;
-  const c = contacts.find((x) => isPerson(x, r.from));
+  return requestRows(app, pending[0]!, pending.length > 1 ? `   (${pending.length - 1} more after this one)` : "");
+}
+
+/**
+ * A person who asks for access: one list, and its rows are the answers. Each row of a share is the same line as the
+ * person's own "share <name> <row>" (a strong row of a list that the agent made is refused by its number: pick.ts; the
+ * agent's call of that line asks the person first: rightsQuestion, share). Keys that nobody checked get "Ask first" only.
+ */
+async function requestRows(app: SessionApp, r: { from: string; name: string }, more: string): Promise<Record<string, unknown>> {
+  const c = (await loadContacts()).find((x) => isPerson(x, r.from));
   const name = c?.name ?? r.name;
-  const more = pending.length > 1 ? ` (${pending.length - 1} more after this one)` : "";
-  return {
-    say: `Share this session with ${name}, who asks for access?${more}`,
-    choose: {
-      question: `Allow ${name} to send to this session?`,
-      multi: false,
-      options: [
-        { label: "Allow", then: `allow ${c ? short(c) : name}` },
-        { label: "Deny", then: `deny ${c ? short(c) : name}` },
-      ],
-    },
-  };
+  const who = c ? short(c) : name;
+  const ep = await endpointById(app.session);
+  // (A terminal is no session: the rows of a share say there where to type it.)
+  const question = ep ? `${name} asks for access. Share "${ep.name}" with ${name}?${more}` : `${name} asks for access to a session${more}`;
+  const strong = !!c && c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm;
+  // (Every row fits in 76 columns: a long name is "they" there.)
+  const they = name.length > 16 ? "they" : name;
+  const options = [
+    { label: "Ask first: you see each message and say yes or no.", then: `share ${who} ask first` },
+    ...(strong
+      ? [
+          { label: `Always allow: ${they} may give work. Done at once, commands too.`, then: `share ${who} always allow` },
+          { label: "It's me: this is my own account. Runs as my prompt.", then: `share ${who} it's me` },
+        ]
+      : []),
+    { label: "No: do not share", then: `deny ${who}` },
+    { label: "Not now", then: "not now inbox" },
+  ];
+  return { say: question, choose: { question, multi: false, options } };
+}
+
+/**
+ * "allow" or "deny" with no name: who asks now. "allow": one person gets the rows of the request at once (one decision,
+ * one list); several: a row for each, and the rows of that request next. "deny": a row for each person and each code
+ * that wrote; the first row denies nobody.
+ */
+async function whoAsks(app: SessionApp, act: "allow" | "deny"): Promise<Record<string, unknown>> {
+  const pending = ((await loadState()).requests_in ?? []).filter((r) => r.state === "pending");
+  const codes = act === "deny" ? await waitingCodes(app) : [];
+  if (!pending.length && !codes.length) return { say: answer("Nobody asks for access now", { notes: ["Nothing was changed."] }) };
+  if (act === "allow" && pending.length === 1) return requestRows(app, pending[0]!, "");
+  const contacts = await loadContacts();
+  const people = pending.map((r) => {
+    const c = contacts.find((x) => isPerson(x, r.from));
+    return { name: c?.name ?? r.name, who: c ? short(c) : r.name };
+  });
+  if (act === "allow") {
+    const question = "Who may use this session?";
+    return { say: question, choose: { question, multi: false, options: [...people.slice(0, 18).map((p) => ({ label: p.name, then: `allow ${p.who}` })), { label: "Not now", then: "not now inbox" }] } };
+  }
+  const question = "Say no to whom?";
+  const rows = [...people.map((p) => ({ label: `${p.name}: do not share`, then: `deny ${p.who}` })), ...codes.map((code) => ({ label: `${code}: not a contact, delete what they sent`, then: `deny ${code}` }))];
+  return { say: question, choose: { question, multi: false, options: [{ label: "Nobody: change nothing", then: "not now inbox" }, ...rows.slice(0, 19)] } };
+}
+
+/** "block", "unblock" or "remove" with no name: the contacts as rows. The first row does nothing. */
+async function contactRows(act: "block" | "unblock" | "remove", from: number): Promise<Record<string, unknown>> {
+  const all = await loadContacts();
+  const people = act === "block" ? all.filter((c) => !c.blocked) : act === "unblock" ? all.filter((c) => c.blocked) : all;
+  if (!people.length) return { say: act === "unblock" ? "Nobody is blocked" : answer("You have no contacts yet", { next: step("connect with a person", "peerlink invite") }) };
+  const question = act === "block" ? "Block whom?" : act === "unblock" ? "Unblock whom?" : "Remove which contact?";
+  const none = { label: act === "block" ? "Nobody: block nobody" : act === "unblock" ? "Nobody: unblock nobody" : "Nobody: remove nobody", then: "not now" };
+  const rows = people.map((c) => ({ label: c.name, then: `${act} ${short(c)}` }));
+  return { say: question, choose: { question, multi: false, options: [none, ...fitRows(rows, [], from, (next) => `${act} more ${next}`, ROWS - 1)] } };
 }
 
 /** The open access request of this contact gets its answer (none: nothing happens). */

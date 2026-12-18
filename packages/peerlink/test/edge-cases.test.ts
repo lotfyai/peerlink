@@ -167,7 +167,11 @@ describe("my own invite link from the terminal", () => {
     // The contact came later than the session's name.
     expect(await nameEndpoint(one.session, "omar")).toBe("ok");
     await contact("Omar");
-    await expect(runCommand(term, "message omar: hi")).rejects.toThrow(/is a contact \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\) and also one of your own sessions\. Nothing was done/);
+    // Rows (SEL-020): the person by the code, with the same text; or nothing. Nothing is sent before a row.
+    const omar = (await loadContacts()).find((c) => c.name === "Omar")!;
+    const two = (await runCommand(term, "message omar: hi")) as { say: string; choose: { options: Array<{ then: string }> } };
+    expect(two.say).toMatch(/^"omar" is a contact \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\) and also one of your own sessions\.\n/);
+    expect(two.choose.options.map((o) => o.then)).toEqual([`message ${omar.code}: hi`, "not now"]);
     expect(sends()).toBe(0);
   });
 
@@ -210,7 +214,10 @@ describe("names", () => {
     expect(await say(a, "status")).toMatch(/You can write to: +sara ali\/My App/);
     expect(await say(a, "message sara ali/my app: hi")).toMatch(/^✓ Sent to /);
     expect(await say(a, "message sara ali: hi again")).toMatch(/^✓ Sent to /);
-    await expect(runCommand(a, "message sara: hi")).rejects.toThrow(/Did you mean Sara Ali/);
+    // A row with the whole name and the same text (SEL-020): nothing is sent before it.
+    const rows = (await runCommand(a, "message sara: hi")) as { say: string; choose: { options: Array<{ label: string; then: string }> } };
+    expect(rows.say).toBe('No contact is named exactly "sara". Did you mean this one?');
+    expect(rows.choose.options).toEqual([{ label: `Sara Ali   ${sara.code}, shares My App`, then: `message ${sara.code}: hi` }, { label: "None of them", then: "not now" }]);
     expect(sends()).toBe(2);
   });
 
@@ -713,11 +720,12 @@ describe("sharing", () => {
     await asks();
     expect(told()).toBe(1);
     expect((await loadState()).requests_in!.at(-1)).toMatchObject({ state: "pending", quiet: true });
-    // In the inbox now: who asks, and two rows (CMD-059). The old word "requests" names the new one (CMD-064).
+    // In the inbox now: who asks, and the rows are the answers (CMD-059, SEL-009). The old word "requests" gives the same
+    // list, with no line between its question and its rows (SEL-018).
     a.promptRun = true;
-    expect(await say(a, "inbox")).toBe("Sara asks for a session");
-    expect(await say(a, "requests")).toBe("Sara asks for a session\n\n  New name: peerlink inbox");
-    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options).toEqual([{ label: 'Share "one" with Sara', then: "share sara" }, { label: "No", then: "deny sara" }]);
+    expect(await say(a, "inbox")).toBe('Sara asks for access. Share "one" with Sara?');
+    expect(await say(a, "requests")).toBe('Sara asks for access. Share "one" with Sara?');
+    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options.map((o) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me", "deny sara", "not now inbox"]);
     await updateState((s) => {
       for (const r of s.requests_in!) r.at -= 8 * DAY;
       s.requests_out = [{ to: sara.code, name: "Sara", at: Date.now() - 8 * DAY, state: "sent" }];
