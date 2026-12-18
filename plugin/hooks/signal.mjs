@@ -220,6 +220,7 @@ async function main() {
       const pastedMessage = isCommand && /^(?:(?:message|reply)\b|\d{1,2}\s*:)/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
       // Codex: never without a screen (codex exec).
       const codexOk = !isCodexHook() || !codexWithoutScreen(helper);
+      let scheduledByAgent = false;
       if (codexOk && helper && form.say && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         block(form.say, true);
         return;
@@ -233,9 +234,11 @@ async function main() {
         } catch {
           /* the run folder cannot be written: answered below */
         }
-        const r = req ? await request(helper, { ...req, session_id: input.session_id }, 20000, "timeout") : null;
+        // (The tests make the wait short: session-app.ts HOOK_ANSWER_MS.)
+        const r = req ? await request(helper, { ...req, session_id: input.session_id }, (process.env.VITEST && Number(process.env.PEERLINK_TEST_HOOK_WAIT_MS)) || 20000, "timeout") : null;
+        scheduledByAgent = Boolean(r && typeof r === "object" && r.handled === false && r.scheduled === true);
         if (r === "timeout") {
-          block("peerlink still works on this\n\n  To see the result in a moment: peerlink status", isCodexHook());
+          block("○ This takes longer than usual\n\n  The result comes here by itself.", isCodexHook());
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {
@@ -248,15 +251,17 @@ async function main() {
           block([r.say, ...waiting].join("\n"), r.mid !== true && (isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say))));
           return;
         }
-        // The digits while a code waits: never given to the model, also when the helper did not answer.
-        if (bare && !(r && typeof r === "object" && r.handled === false)) {
-          block("peerlink did not answer, so this line was not used, and your agent did not get it.\n\n  To use the code: peerlink <the 8 digits>");
-          return;
-        }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {
           block("peerlink did not answer, so nothing was sent. Your text is still in the input box: press Enter to try again. If it happens again, type: peerlink doctor");
           return;
         }
+      }
+      // A private line (a mail address, an org line with an address, a code; the 8 digits alone while a code waits) never
+      // goes to the model, in any state of the turn: when the helper did not take it (none, no answer, or not handled), the
+      // prompt stops here. (Not a prompt that the agent scheduled itself: the helper says so, and the model wrote it.)
+      if (!scheduledByAgent && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length && ((typedPeerlink && PRIVATE_LINE.test(fastArgs)) || (bareCode(input.prompt) && codeWaits(input.session_id)))) {
+        block("✗ Nothing done\n\n  peerlink could not take this line now. Nothing was sent to your agent.\n  Type it again in a moment.");
+        return;
       }
       // Two writers: while a run with no window works in this conversation, no prompt of this window starts (it stays in
       // the input box). After the run a window that opened before its end must read the conversation again first: Claude

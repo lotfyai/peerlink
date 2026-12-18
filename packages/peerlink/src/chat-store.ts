@@ -99,13 +99,14 @@ export function freeChatName(host: string, local: boolean, taken: string[]): str
   }
 }
 
-/** The file of the version before (one address for each session): read one time and deleted. How many addresses it had. */
+/** The file of the version before (one address for each session): read one time and deleted. How many addresses a chat app used. */
 export async function takeOldFile(): Promise<number> {
   const file = homeFile(OLD_FILE);
   if (!existsSync(file)) return 0;
-  const old = await readJson<{ doors?: Record<string, unknown> }>(file);
+  const old = await readJson<{ doors?: Record<string, { apps?: Record<string, { key?: unknown }> } | null> }>(file);
   await fs.rm(file, { force: true }).catch(() => {});
-  return Object.keys(old?.doors ?? {}).length;
+  // Only an address where a chat app really connected (it had its key) counts: an address that nobody used needs no step.
+  return Object.values(old?.doors ?? {}).filter((d) => d && typeof d === "object" && Object.values(d.apps ?? {}).some((a) => a && typeof a === "object" && typeof a.key === "string" && a.key !== "")).length;
 }
 
 /** New keys, or the account is deleted: every chat app is disconnected. The addresses, so that their sign-in records can be deleted. */

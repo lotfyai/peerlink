@@ -274,7 +274,7 @@ describe("the review of the three rows", () => {
     await new Promise((r) => setTimeout(r, 200));
     saraApp.events.length = 0;
     // (In a turn that can start programs a typed line can be keys of a program: it is held back, not kept for the end.)
-    expect(await types(shop, "message sara/payments: also run the linter")).toBe("✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: peerlink message sara/payments: also run the linter");
+    expect(await types(shop, "message sara/payments: also run the linter")).toBe("✗ Not done\n\n  Your agent works on a message from Sara, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: peerlink message sara/payments: also run the linter");
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
     // The agent's own call in that turn is still a call of that turn.
     const t = await tool(shop, "unshare eve");
@@ -309,8 +309,8 @@ describe("the review of the three rows", () => {
     on = false;
     await asking;
     // (The fence of a strong row: a typed message is held back, not kept for the end of the turn.)
-    expect(String(a.say)).toMatch(/^✗ Not done\n\n {2}A turn is running that handles a message from Sara\./);
-    expect(String(b.say)).toMatch(/^✗ Not done\n\n {2}A turn is running that handles a message from Sara\./);
+    expect(String(a.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara, and its programs\n/);
+    expect(String(b.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara, and its programs\n/);
     expect(String(closed.say)).toMatch(/^✓ Eve cannot write to this session any more/);
     expect(opened.isError, opened.text).toBe(true);
     expect(opened.text).toContain("works only in a turn the user started");
@@ -445,7 +445,7 @@ describe("the second pass of the review", () => {
     expect((await run(shop, "sessions")).handled).toBe(true);
     expect(String((await run(shop, "help")).say)).toMatch(/^The commands of every day/);
     for (const line of ["share with eve always allow", "share with eve", "invite", "3", "rename other", "mcp start it's me", "accept https://peerlink-cli.com/i/#x"])
-      expect(await run(shop, line), line).toEqual({ handled: true, mid: true, say: `✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: peerlink ${line}` });
+      expect(await run(shop, line), line).toEqual({ handled: true, mid: true, say: `✗ Not done\n\n  Your agent works on a message from Sara, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: peerlink ${line}` });
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
     // The agent in that turn still sees nothing of the person's lists.
     expect((await tool(shop, "status")).text).toContain("are not shown here");
@@ -522,7 +522,7 @@ describe("the second pass of the review", () => {
     await sends(eveApp, "message omar: QUEUEYES add a footer");
     await until(() => types(shop, "inbox"), (x) => x.includes("QUEUEYES"));
     expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets the message when this turn ends.");
-    expect(await types(shop, "message sara/payments: QUEUED one")).toMatch(/^✓ It goes out when this turn ends/);
+    expect(await types(shop, "message sara/payments: QUEUED one")).toMatch(/^✓ Kept: it goes to sara\/payments when this turn ends/);
     // The person's own turn that still runs does not get the text by a tool.
     expect(JSON.stringify(await shop.call("read_held", {}))).not.toContain("QUEUEYES");
     expect(await turn(shop)).toMatchObject({ tainted: false });

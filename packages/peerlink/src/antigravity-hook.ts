@@ -159,6 +159,8 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
     const a = rec(r);
     if (a.handled === true && typeof a.say === "string") return end(a.say, PRIVATE_LINE.test(run.args));
     if (a.handled !== false && /^(?:message|reply|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check: peerlink status");
+    // A private line (a mail address, an org line with an address, a code) never goes to the model (signal.mjs the same).
+    if (PRIVATE_LINE.test(run.args)) return end("peerlink could not take this line now. Nothing was sent to your agent.\nType it again in a moment.", true);
   }
   // (The guard file that is there: a helper that started again in a guarded turn adopts it.)
   const file = readTaint() as { tainted?: unknown; from?: unknown } | null;

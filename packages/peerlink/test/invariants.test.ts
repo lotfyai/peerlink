@@ -488,7 +488,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.signal({ event: "Stop" });
     // Enter twice while the first run still goes: sent once.
     const both = await Promise.all([run("message sara/payments: only one time"), run("message sara/payments: only one time")]);
-    expect(both.filter((r) => /still works on this|Not sent again/.test(r.say ?? ""))).toHaveLength(1);
+    expect(both.filter((r) => /takes longer than usual|Not sent again/.test(r.say ?? ""))).toHaveLength(1);
     await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("only one time"));
     await new Promise((r) => setTimeout(r, 500));
     expect(saraApp.events.filter((e) => e.content.includes("only one time"))).toHaveLength(1);

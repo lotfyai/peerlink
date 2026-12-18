@@ -472,7 +472,7 @@ describe("every slash command", () => {
         await ali.signal({ event: "Stop" });
         await ali.signal({ event: "UserPromptSubmit", tainted: true, from: "Sara", sources: [{ kind: "peer", code: "pl-AAAA-BBBB" }], hook: null, msg_ids: [], exact: true });
         const first = where.codex ? "$peerlink" : "/peer";
-        expect(await typed(ali, `${first} invite`, where, true), root).toBe(`✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: ${root} invite`);
+        expect(await typed(ali, `${first} invite`, where, true), root).toBe(`✗ Not done\n\n  Your agent works on a message from Sara now. This line can send\n  or change access, so it needs your own turn.\n  When this turn has ended, type it again: ${root} invite`);
         // What only reads is answered at once, for the person.
         expect(await typed(ali, `${first} help`, where, true), root).toMatch(/^The commands of every day/);
       }

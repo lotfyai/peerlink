@@ -106,7 +106,16 @@ export function fenceSay(f: Fence, line: string): string {
   const again = `peerlink ${line.trim().replace(/^peerlink\s+/i, "").replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120)}`;
   if (f.silent) return answer(failed("Not done"), { notes: ["Another peerlink session did not answer in time.", "peerlink cannot see if it works on another person's message."], next: step("try again in a moment", again) });
   const where = f.name === null ? "" : ` in "${f.name}"`;
-  // (The same words as the line that the session itself answers while that turn runs: session-app.ts runFastCommand.)
-  if (f.runs) return `✗ Not done\n\n  A turn is running${where} that handles a message from ${f.from}.\n  When it has ended, type it again: ${again}`;
+  // (The reason, then the one step. Never "a turn is running" alone: the person must read why, and what to do.)
+  if (f.runs) return `✗ Not done\n\n  ${f.name === null ? "Your agent" : `Your session "${f.name}"`} works on a message from ${f.from}, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: ${again}`;
   return answer(failed("Not done"), { notes: [`A turn${where} that handled a message from ${f.from} ended just now.`], next: step("do it", again) });
+}
+
+/**
+ * The answer to a line that changes access, typed while a turn runs that a text from outside started (no programs in it:
+ * the fence did not hold it). Such a line needs the person's own turn (session-app.ts runFastCommand).
+ */
+export function waitsForOwnTurn(from: string, line: string): string {
+  const again = `peerlink ${line.trim().replace(/^peerlink\s+/i, "").replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120)}`;
+  return `✗ Not done\n\n  Your agent works on a message from ${from} now. This line can send\n  or change access, so it needs your own turn.\n  When this turn has ended, type it again: ${again}`;
 }

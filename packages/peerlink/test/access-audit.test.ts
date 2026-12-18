@@ -179,7 +179,7 @@ describe("the user-story audit of the three rows", () => {
       const q = await typed(shop, line);
       expect(q?.decision, line).toBe("block");
       expect(q?.continue, line).toBeUndefined();
-      expect(String(q?.reason), line).toContain("It goes out when this turn ends");
+      expect(String(q?.reason), line).toContain("✓ Kept: it goes to sara when this turn ends");
     }
     expect(await types(saraApp, "unshare omar")).toContain("Omar cannot write to this session any more");
     await until(() => json(omar, "state.json"), (s) => !(s.reachable ?? []).some((r: { code: string }) => r.code === sara.code));
