@@ -33,7 +33,11 @@ let appName = "";
 let otherName = "";
 
 const typed = async (args: string): Promise<string> => String(((await session.signal({ event: "RunCommand", args, prefixed: true })) as { say?: string }).say);
-const ends = () => session.signal({ event: "Stop", last: "ok" });
+/** The turn ends: its Stop, then Claude Code's idle state, as peerlink's module reads it (the proof that the turn ended). */
+const ends = async () => {
+  await session.signal({ event: "Stop", last: "ok" });
+  await session.signal({ event: "Notification", notification_type: "idle_prompt", checked: true, at: Date.now() });
+};
 async function until<T>(get: () => Promise<T | undefined | false>): Promise<T> {
   for (let i = 0; i < 200; i++) {
     const v = await get();
@@ -54,7 +58,7 @@ async function connect(): Promise<{ app: ChatApp; name: string }> {
 /** The next question of a chat app, and the turn that it starts (as the hook starts it). */
 async function question(): Promise<{ msg_id: string; code: string }> {
   const e = await session.waitEvent((x) => x.meta.chat_app === "true");
-  await session.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, exact: true, from: e.meta.from_name, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
+  await session.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, exact: true, from: e.meta.from_name, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
   return { msg_id: e.meta.msg_id!, code: e.meta.from_code! };
 }
 /** The real guard hook, as Claude Code runs it in this session (this test process plays Claude Code). */
@@ -111,5 +115,60 @@ describe("an answer to the owner's own chat app", () => {
     await session.call("reply", { msg_id: q.msg_id, text: "I cannot send that here." });
     await ends();
     await asked;
+  }, 70_000);
+
+  // The owner's rule for "It's me": the message is his own. A file that goes back to that same chat app may come from any
+  // place that his own turn could read; peerlink's own folder stays closed, and so do secret files and the size and type
+  // limits. "Always allow" and any other receiver keep the project rule.
+  it("It's me, a session in the home folder: a file from Downloads goes back to the same chat app", async () => {
+    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: ASK });
+    const q = await question();
+    const r = await session.call("reply", { msg_id: q.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.data?.say).toBe(`✓ Answered ${appName}\n\n  With a link to peerlink-avatar-400.png.`);
+    await ends();
+    const got = await asked;
+    expect(got.state, got.text).toBe("answered");
+    const f = await saved(got.answer!);
+    expect([f.name, f.bytes.equals(PNG)]).toEqual(["peerlink-avatar-400.png", true]);
+  }, 70_000);
+
+  it("It's me: peerlink's own folder stays closed, and a file never goes to another receiver", async () => {
+    // Another chat app of the owner, also "It's me": it asked before, in a turn of its own.
+    ({ app: other, name: otherName } = await connect());
+    expect(await typed(`share with ${otherName} it's me`)).toContain(`${otherName} is you in this session`);
+    const theirs = other.tool("peerlink_ask_session", { session: "lotfy", message: "Are you there?" });
+    const o = await question();
+    expect((await session.call("reply", { msg_id: o.msg_id, text: "Yes." })).isError).toBe(false);
+    await ends();
+    expect((await theirs).state).toBe("answered");
+    // The owner types a prompt of his own at the computer. (Without it, the next text of another sender joins the turn
+    // that ended: session-app.ts taintTurn, reported, not changed here.)
+    await session.signal({ event: "UserPromptSubmit", user_typed: true, said: "thanks", tainted: false });
+    await ends();
+    // (Another text: the same question again gets its first answer.)
+    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: `${ASK} Also the key file.` });
+    const q = await question();
+    const keys = await session.call("reply", { msg_id: q.msg_id, text: "x", files: [path.join(home, "chat.json")] });
+    expect([keys.isError, keys.text], keys.text).toEqual([true, expect.stringContaining("is a secret file")]);
+    // (The answer to the other chat app is in a turn that it did not start: no file goes there.)
+    const elsewhere = await session.call("reply", { msg_id: o.msg_id, text: "x", files: [avatar] });
+    expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, `Nothing was sent: this turn also has text from somebody else, so no file goes to ${otherName} now. Send the answer without the file.`]);
+    await session.call("reply", { msg_id: q.msg_id, text: "Not now." });
+    await ends();
+    await asked;
+  }, 90_000);
+
+  it("Always allow: the project rule stays, and a session in the home folder sends no file", async () => {
+    expect(await typed(`share with ${appName} always allow`)).toMatch(/^✓ /);
+    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: `${ASK} Once more, please.` });
+    const q = await question();
+    const r = await session.call("reply", { msg_id: q.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
+    expect([r.isError, r.text], r.text).toEqual([true, expect.stringContaining("is not in a project folder of this session")]);
+    expect(r.text).toContain("This session is in the home folder");
+    await session.call("reply", { msg_id: q.msg_id, text: "Not now." });
+    await ends();
+    await asked;
+    expect(await typed(`share with ${appName} it's me`)).toContain(`${appName} is you in this session`);
   }, 70_000);
 });
