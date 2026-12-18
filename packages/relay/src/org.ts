@@ -19,7 +19,7 @@
 import { ab, emailHashInput, emailOf, leadingZeroBits, mailCodeOf, orgHashInput, orgWork, powInput, toHex, usernameOf, utf8, type Limits } from "@peerlink/protocol";
 import { AGAIN_MS, CODE_MS, CODE_TRIES, KEY_VERSION, computerName, emailOn, sendMail } from "./email.ts";
 import { LIST_RULE, domainKind, mailServers } from "./org-domains.ts";
-import type { JoinResult, OrgAsk } from "./org-book.ts";
+import { LIST_PAGES, type JoinResult, type OrgAsk } from "./org-book.ts";
 import { again, global, orgs } from "./shards.ts";
 import { RelayError, hmacSha256, timingSafeEqual, utcDay, type Env } from "./util.ts";
 
@@ -506,15 +506,19 @@ export class OrgDesk {
   }
 
   /**
-   * The list. A look is two object requests: an account has a number of them for one day, counted here first. A look for a
-   * notice of a colleague (`for: "notice"`) has its own number: a colleague's notices never use up the person's own looks.
+   * The list. A look is two object requests for each page of 100: an account has a number of looks for one day, counted here
+   * first. A look is its first page; the next pages of a long list (`after`) have their own number, LIST_PAGES for each look
+   * of the day, so a list of more than 1,000 members ends (ORG-121). A look for a notice of a colleague (`for: "notice"`) has
+   * its own numbers: a colleague's notices never use up the person's own looks.
    */
   async list(args: Args): Promise<Record<string, unknown>> {
     const notice = args.for === "notice";
-    const [kind, max] = notice ? ["org-list-notice", this.limits.orgListsPerCodeDay * 2] : ["org-list", this.limits.orgListsPerCodeDay];
-    if (this.activeId() && !this.today(kind, max, false)) throw new RelayError(429, "org_list_limit", String(max));
+    const [look, max] = notice ? ["org-list-notice", this.limits.orgListsPerCodeDay * 2] : ["org-list", this.limits.orgListsPerCodeDay];
+    const next = typeof args.after === "string" && args.after !== "";
+    const [kind, most] = next ? [`${look}-page`, max * LIST_PAGES] : [look, max];
+    if (this.activeId() && !this.today(kind, most, false)) throw new RelayError(429, "org_list_limit", String(max));
     const r = await this.member("list", args);
-    // Stored of a look: this one number. Nothing about what was shown.
+    // Stored of a look: this one number (and one for its next pages). Nothing about what was shown.
     if (r.org === true) this.today(kind, Infinity);
     return r;
   }
