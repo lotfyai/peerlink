@@ -20,6 +20,8 @@ export interface Row {
   about: string;
   /** This row is another command: it replaces the whole line after the word peerlink. */
   line?: string;
+  /** The line still needs a value from the person: what to type (the row fills the box and runs nothing). */
+  need?: string;
 }
 /** The names in peerlink's own files (each one as parsed JSON, or null). */
 export function namesFrom(files: { contacts?: unknown; state?: unknown; endpoints?: unknown; here?: string }): Names;

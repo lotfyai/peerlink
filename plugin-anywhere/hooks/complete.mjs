@@ -1,29 +1,45 @@
 // What can follow the words that the person typed so far, after "peerlink"? One pure function with no imports, for the
 // Tab key in Claude Code (register.js) and in the shell ("peerlink __complete"). It only reads what it is given.
 
-/** Commands in the order of use, with one short line each. TERMINAL: only there; a webhook: only in a session. */
+/**
+ * What the box still needs after a row's line, where no list of rows comes next (register.js shows it over the box).
+ * A row with one of these never runs: the person types the value, then Enter.
+ */
+const NEED = {
+  text: "Type your message, then press Enter.",
+  file: "Type the path of the file, then press Enter.",
+  link: "Paste the invite link, then press Enter.",
+  name: "Type the new name, then press Enter.",
+  /** (A command whose list of names opens next; shown only where that list has no rows.) */
+  who: "Type a name, then press Enter.",
+};
+
+/**
+ * Commands in the order of use, with one short line each, and what the line still needs where no list comes next.
+ * TERMINAL: only there; a webhook: only in a session.
+ */
 const COMMANDS = [
-  ["message ", "send a message"],
-  ["reply ", "answer the newest message"],
-  ["send ", "send a file"],
-  ["share ", "let a contact write to this session"],
-  ["unshare ", "stop that"],
+  ["message ", "send a message", NEED.who],
+  ["reply ", "answer the newest message", NEED.who],
+  ["send ", "send a file", NEED.who],
+  ["share ", "let a contact write to this session", NEED.who],
+  ["unshare ", "stop that", NEED.who],
   ["inbox", "what waits for your yes or no"],
   ["status", "this session, contacts, last messages"],
   ["invite", "connect with a person: make an invite link"],
-  ["accept ", "use an invite link"],
-  ["ask ", "ask a contact for one of their sessions"],
+  ["accept ", "use an invite link", NEED.link],
+  ["ask ", "ask a contact for one of their sessions", NEED.who],
   ["files", "files that you sent and got"],
-  ["save ", "put a file that you got into the project"],
-  ["rename ", "name this session"],
-  ["username ", "show your username, or choose it (one time)"],
-  ["email ", "check a mail address for your username"],
-  ["org ", "your org: see your colleagues, join with a work mail address"],
+  ["save ", "put a file that you got into the project", "Type the name of the file, then press Enter. Enter alone: the list."],
+  ["rename ", "name this session", NEED.name],
+  ["username ", "show your username, or choose it (one time)", "Type a username to choose it. Enter alone: yours."],
+  ["email ", "check a mail address for your username", "Type the mail address, then press Enter."],
+  ["org ", "your org: see your colleagues, join with a work mail address", "Type your work mail address. Enter alone: your org."],
   ["mcp ", "connect Claude, ChatGPT or another chat app, one time"],
   ["webhook ", "let a service wake this session (GitHub, Stripe, a script)"],
-  ["block ", "stop all messages from a contact"],
-  ["unblock ", "undo it"],
-  ["remove ", "delete a contact"],
+  ["block ", "stop all messages from a contact", NEED.who],
+  ["unblock ", "undo it", NEED.who],
+  ["remove ", "delete a contact", NEED.who],
   ["help", "the commands of every day (help all: every word)"],
 ];
 /** The commands of the list, for the test that checks each row against the line that it gives. */
@@ -56,8 +72,22 @@ const OTHERS = [
   { text: "a service", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script: a webhook wakes this session" },
 ];
 
-/** What "webhook start" can make (SERVICES in webhook-command.ts). */
-const SERVICES = [["github", "events of a repository"], ["github-actions", "a step in a workflow, checked with GitHub's token"], ["stripe", "payments"], ["gitlab", "GitLab.com: pipelines, pushes"], ["gitlab-server", "a GitLab on your own server"], ["slack", "events of your Slack app"], ["linear", "issues"], ["other", "any script that signs with curl"]];
+/**
+ * What "webhook start" can make (SERVICES in webhook-command.ts). `need`: the service needs one more value from the
+ * person: its row only puts the line into the box, and this line says what to type (register.js). Enter with no value
+ * still runs: peerlink then says where to find it, and the line comes back into the box.
+ */
+const SECRET = "Paste the signing secret, then press Enter. Enter alone: where to find it.";
+const SERVICES = [
+  ["github", "events of a repository"],
+  ["github-actions", "a step in a workflow, checked with GitHub's token", "Type the repository: owner/name. Enter alone: the one of this folder."],
+  ["stripe", "payments", SECRET],
+  ["gitlab", "GitLab.com: pipelines, pushes", "Paste the signing token, then press Enter. Enter alone: where to find it."],
+  ["gitlab-server", "a GitLab on your own server"],
+  ["slack", "events of your Slack app", SECRET],
+  ["linear", "issues", SECRET],
+  ["other", "any script that signs with curl"],
+];
 const TERMINAL = [
   ["doctor", "check peerlink on this computer"],
   ["setup", "connect peerlink to your agents"],
@@ -126,7 +156,7 @@ export function namesFrom({ contacts, state, endpoints, here }) {
 export function homeRows(names, states = new Map()) {
   const theirs = names.contacts.filter((c) => !c.blocked).flatMap((c) => c.sessions.map((x) => `${c.name}/${x}`));
   const own = names.own.filter((x) => names.agents[x]);
-  const write = [...theirs.map((x) => ({ text: x, about: states.get(x) ?? "", go: `message ${x}: ` })), ...own.map((x) => ({ text: x, about: `yours, ${names.agents[x]}`, go: `message ${x}: ` }))];
+  const write = [...theirs.map((x) => ({ text: x, about: states.get(x) ?? "", go: `message ${x}: `, need: NEED.text })), ...own.map((x) => ({ text: x, about: `yours, ${names.agents[x]}`, go: `message ${x}: `, need: NEED.text }))];
   const more = write.length > 6 ? [{ text: "More sessions", about: "", go: "message " }] : [];
   const people = names.contacts.filter((c) => !c.blocked);
   return [
@@ -138,7 +168,7 @@ export function homeRows(names, states = new Map()) {
       people.length ? { text: "Reply", go: "reply " } : null,
       people.some((c) => !c.shared) ? { text: "Share this session", go: "share " } : null,
       { text: "Invite a person", go: "invite" },
-      { text: "Accept an invite", go: "accept " },
+      { text: "Accept an invite", go: "accept ", need: NEED.link },
       { text: "All commands", all: true },
     ]
       .filter(Boolean)
@@ -162,7 +192,7 @@ export function complete(before, names, { terminal = false } = {}) {
     return hit.length ? { start: at(rest), rows: hit, exact: all.some((r) => low(r.text).trim() === low(rest).trim() && rest.trim() !== "") } : null;
   };
   const m = /^([a-z]+) +([\s\S]*)$/i.exec(typed);
-  if (!m) return rows(typed, (terminal ? [...COMMANDS.filter(([text]) => text !== "webhook "), ...TERMINAL] : COMMANDS).map(([text, about]) => ({ text, about })));
+  if (!m) return rows(typed, (terminal ? [...COMMANDS.filter(([text]) => text !== "webhook "), ...TERMINAL] : COMMANDS).map(([text, about, need]) => ({ text, about, ...(need && !terminal ? { need } : {}) })));
   const word = low(m[1]);
   let rest = m[2];
   const people = names.contacts.filter((c) => !c.blocked);
@@ -187,10 +217,11 @@ export function complete(before, names, { terminal = false } = {}) {
         const step = (c) => (word !== "reply" && c.sessions.length > 1 ? { text: `${c.name}/`, about: `${c.sessions.length} sessions: ${c.sessions.slice(0, 3).join(", ")}${c.sessions.length > 3 ? " ..." : ""}` } : { text: `${c.name}: `, about: c.sessions[0] ? `contact, session ${c.sessions[0]}` : "contact" });
         return rows(rest, [...people.map(step), ...own]);
       }
+      const text = { need: NEED.text };
       const all = [
         // One row for each session that a contact shared with me.
-        ...people.flatMap((c) => (word === "reply" ? [{ text: `${c.name}: `, about: "answer the last message" }] : c.sessions.map((s) => ({ text: `${c.name}/${s}: `, about: `${c.name}'s session` })))),
-        ...own,
+        ...people.flatMap((c) => (word === "reply" ? [{ text: `${c.name}: `, about: "answer the last message", ...text }] : c.sessions.map((s) => ({ text: `${c.name}/${s}: `, about: `${c.name}'s session`, ...text })))),
+        ...own.map((x) => ({ ...x, ...text })),
         // Nothing to write to yet: the row asks for it.
         // (Its words say what it does: it asks for access, and sends no message.)
         ...(word === "reply" ? [] : people.filter((c) => !c.sessions.length).map((c) => ({ text: `${c.name}: ask for access`, line: `ask ${c.name} for access`, about: "shared no session with you" }))),
@@ -198,7 +229,7 @@ export function complete(before, names, { terminal = false } = {}) {
       return rows(rest, all);
     }
     case "send":
-      return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file "));
+      return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file ").map((x) => ({ ...x, need: NEED.file })));
     case "share":
       // A session opens to a contact, to a chat app or to a service: all three are in this one list. (A connected chat
       // app stands with its name; the row "mcp" connects a new one.) ("share sara"; the older "share with sara" is read the same.)
@@ -225,8 +256,8 @@ export function complete(before, names, { terminal = false } = {}) {
     }
     case "webhook":
       if (terminal) return null;
-      if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about]) => ({ text, about })));
-      return rows(rest, [{ text: "start ", about: "choose a service, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL" }, { text: "resume", about: "after you looked at files that messages changed" }]);
+      if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about, need]) => (need ? { text: `${text} `, about, need } : { text, about })));
+      return rows(rest, [{ text: "start ", about: "choose a service, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL", need: "Type the name of the webhook, then press Enter." }, { text: "resume", about: "after you looked at files that messages changed" }]);
     case "mcp":
       if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), list(names.chats).map((a) => ({ text: a.name, about: "chat app" })));
       if (terminal) return rows(rest, [{ text: "stop ", about: "disconnect a chat app" }]);

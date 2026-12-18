@@ -104,6 +104,25 @@ function endQuestion(at) {
   if (menu?.ask) menu = null;
 }
 
+/**
+ * A line in the box that waits for one more value of the person (a repository, a secret): `text` is the line as the row
+ * wrote it, `say` the one line about what to type. It shows over the box while the box starts with that line.
+ */
+let hint = null;
+
+/**
+ * An answer that asks for one more value, with the line to type at its end ("To make it: /peer webhook start
+ * github-actions <owner>/<name>"), for the line that the person ran: that line goes back into the box, and the person
+ * types only the value. A step for another command never fills the box. null: nothing to fill.
+ */
+export function refillOf(words, text) {
+  const last = String(text ?? "").trimEnd().split("\n").at(-1) ?? "";
+  const m = /(?:^|:\s+)(?:\/peer(?:link)?|peerlink)\s+([^<\n]*?)\s*<[^\n]*$/.exec(last);
+  const line = m?.[1]?.trim() ?? "";
+  const ran = String(words ?? "").trim().toLowerCase();
+  return line && ran && line.toLowerCase().startsWith(ran) ? `${line} ` : null;
+}
+
 /** What the list asks, by the command. */
 const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", reply: "Answer whom?", share: "Share this session with whom?", unshare: "Stop sharing this session with whom?", ask: "Ask whom for access?", allow: "Allow whom?", deny: "Deny whom?", send: "Who gets the file?", block: "Block whom?", unblock: "Unblock whom?", remove: "Remove whom?" };
 
@@ -121,6 +140,10 @@ async function refresh($) {
     return;
   }
   if (had?.ask) menu = null;
+  if (hint && !text.startsWith(hint.text)) {
+    hint = null;
+    $.ui.invalidate("ui.render");
+  }
   const here = MINE.test(text) && !theirs(text) && cursor === text.length && text !== closed;
   if (!HOME.test(text)) everything = false;
   const front = here && HOME.test(text) && !everything;
@@ -203,6 +226,8 @@ async function take($) {
   const text = row.say ?? (row.go ? `${box()}${row.go}` : row.line ? `${box()}${row.line}` : menu.head + row.text);
   const runs = row.go && !/\s$/.test(row.go);
   menu = null;
+  // (A row that needs one more value: the box says what, until the person sends the line or changes its start.)
+  hint = row.need ? { text, say: row.need } : null;
   await $.prompt.fill({ text, cursor: text.length });
   await refresh($);
   $.ui.invalidate("ui.render");
@@ -606,9 +631,14 @@ export const register = (on) => {
       text = "✗ peerlink did not answer\n\n  To check it, in a terminal: peerlink doctor";
     }
     // The answer is a new question: its list opens over the empty box, and the answer says so.
+    hint = null;
     if ((await waiting($).catch(() => null)) && text) {
       text = text.replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`);
       void offer($);
+    } else {
+      // An answer that waits for one more value: the line so far goes back into the box.
+      const again = refillOf(words, text);
+      if (again) void ask($, again);
     }
     // Turned on in this project just now: peerlink does the one step that is left.
     if (text?.includes(RELOAD)) {
@@ -665,6 +695,10 @@ export const register = (on) => {
   });
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
+    if (!menu && hint && !e.props.hasSurvey) {
+      const { Box, Text } = $.ui.resolve(e);
+      return h(Box, { flexDirection: "column", paddingLeft: 2, marginTop: 1 }, h(Text, { dimColor: true }, hint.say));
+    }
     if (!menu || e.props.hasSurvey) return next(e);
     const { Box, Text } = $.ui.resolve(e);
     if (menu.front) return front(h, Box, Text, menu, names, e.props.maxRows);
