@@ -885,6 +885,10 @@ describe("channel mode: a message that comes while the waiting ones go in", () =
       await a.flushHeld(); // the event of "four" meets the running one
     };
     await a.flushHeld();
+    // One text starts one turn (M4 of the fourth review): "four" comes when the turn of "three" has ended.
+    await vi.waitFor(() => expect(shown).toEqual(["three"]));
+    await a.onHookSignal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Ali", exact: true, msg_ids: [] });
+    await a.onHookSignal({ event: "Stop" });
     await vi.waitFor(() => expect(shown).toEqual(["three", "four"]));
     await vi.waitFor(async () => expect((await loadState()).held ?? []).toEqual([]));
     expect((await loadState()).held ?? []).toEqual([]);
