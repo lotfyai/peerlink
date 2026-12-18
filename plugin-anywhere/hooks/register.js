@@ -565,7 +565,7 @@ async function ask($, words) {
 async function quietly($, words) {
   // "one moment…" only while it runs: in peerlink's line under the box, never as a row of its own.
   try {
-    $.ui.status?.("peerlink: one moment…");
+    $.ui.status("peerlink: one moment…");
   } catch {
     /* no line */
   }
@@ -575,10 +575,9 @@ async function quietly($, words) {
   placed.set(id, null);
   let row = false;
   try {
-    if (typeof $.ui.place === "function") {
-      await $.ui.place({ id });
-      row = true;
-    }
+    // Called, never read: Claude Code refuses a module that reads a method of $ as a value (also "typeof" and "?.").
+    await $.ui.place({ id });
+    row = true;
   } catch {
     row = false;
   }
@@ -586,7 +585,7 @@ async function quietly($, words) {
   // (The code waits now: its list over the box says how to give it.)
   if (await codeWait($).catch(() => null)) text = text.replace(/^( *)To use the code: \S+ <the 8 digits>$/m, "$1Type the 8 digits and press Enter.");
   try {
-    $.ui.status?.(undefined);
+    $.ui.status(undefined);
   } catch {
     /* no line */
   }
@@ -686,13 +685,13 @@ async function codeWait($) {
 async function codeEnds($, until) {
   try {
     await $.clock.sleep(Math.max(0, until - Date.now()) + 500);
-    let still = 0;
+    let openNow = 0;
     try {
-      still = Number(String(await $.fs.read(`${home}/run/code-open`)).trim()) || 0;
+      openNow = Number(String(await $.fs.read(`${home}/run/code-open`)).trim()) || 0;
     } catch {
-      still = 0;
+      openNow = 0;
     }
-    if (still !== until) return;
+    if (openNow !== until) return;
     if (menu?.ask?.at === until - CODE_MS) menu = null;
     $.ui.log(`The code from the mail does not work any more (15 minutes). For a new mail: ${box()}${mailWait?.org ? "org" : "email"} <your address>`);
     $.ui.invalidate("ui.render");
