@@ -37,7 +37,27 @@ import { findHelpers, guardedSubagent, home, isCodexHook, out, readInput, readTa
 const HOME = os.homedir();
 /** File systems that ignore case by default. */
 const FOLD = process.platform === "darwin" || process.platform === "win32";
-const fold = (s) => (FOLD ? s.toLowerCase() : s);
+/**
+ * A path as Windows opens it (S7 of the sixth review): each name loses its trailing dots and spaces (".claude." is
+ * ".claude"), and a stream after ":" goes (".mcp.json::$DATA" is ".mcp.json"); the drive's ":" stays. Every name rule of
+ * this guard sees the path folded so (fold). 8.3 short names (CLAUDE~1) are turned into the long names by the system's
+ * own resolver (realpathSync.native) where the folder exists; a short name of a folder that does not exist yet names a new
+ * folder of that name, which no program reads.
+ */
+export function windowsName(p) {
+  if (typeof p !== "string") return p;
+  const parts = p.split(/([\\/]+)/);
+  return parts
+    .map((x, i) => {
+      if (i % 2 === 1 || x === "" || x === "." || x === "..") return x;
+      const drive = i === 0 && /^[a-z]:$/i.test(x);
+      if (drive) return x;
+      const noStream = x.replace(/^([a-z]:)?([^:]*):.*$/i, (_, d, n) => `${d ?? ""}${n}`);
+      return noStream.replace(/[. ]+$/, "") || noStream;
+    })
+    .join("");
+}
+const fold = (s) => (FOLD ? (WINDOWS ? windowsName(s) : s).toLowerCase() : s);
 
 /** The user's own globs, kept for one second (a folder walk asks for them once per file). */
 let patterns = { file: "", at: 0, list: [] };
@@ -402,10 +422,12 @@ const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
 const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer", ".cursor", ".windsurf", ".clinerules", ".aider"];
 /** Folders of coding agents (settings, hooks, MCP servers, skills): always blocked. */
-const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents"];
+// (.agent: Antigravity's rules and workflows, .agent/rules and .agent/workflows: S1 of the sixth review.)
+const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents", ".agent"];
 const AGENT_FILES = [".mcp.json", "opencode.json", "opencode.jsonc"];
 const LATER_FILES = [
-  "claude.md", "claude.local.md", "agents.md", "gemini.md", ".envrc", ".inputrc", ".gitconfig",
+  // (agents.override.md: Codex reads it before AGENTS.md, in every folder: S1 of the sixth review.)
+  "claude.md", "claude.local.md", "agents.md", "agents.override.md", "gemini.md", ".envrc", ".inputrc", ".gitconfig",
   ".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".tool-versions", ".nvmrc",
   // Other agents' instructions and tool managers that act by themselves (S2 of the fifth review).
   ".cursorrules", ".windsurfrules", ".clinerules", ".aider.conf.yml", "copilot-instructions.md", "mise.toml", ".mise.toml",
@@ -586,9 +608,12 @@ const GIT_TELLS = ["HEAD", "commondir", "gitdir", "config.worktree", "packed-ref
 /** A path that a write must not create or change in a guarded turn: a git tell, a .git file, anything in a .git folder. */
 export function gitInternal(p, cwd = process.cwd()) {
   if (typeof p !== "string" || !p) return false;
-  const parts = path.resolve(cwd, expand(p)).split(/[\\/]+/);
-  const base = parts.at(-1) ?? "";
-  return parts.slice(0, -1).some((d) => d.toLowerCase() === ".git") || base.toLowerCase() === ".git" || GIT_TELLS.some((t) => t.toLowerCase() === base.toLowerCase());
+  // (Both forms, folded as the system opens them: plainPath and realPath. S7.)
+  return [plainPath(p, cwd), realPath(p, cwd)].some((abs) => {
+    const parts = abs.split(/[\\/]+/);
+    const base = parts.at(-1) ?? "";
+    return parts.slice(0, -1).some((d) => d.toLowerCase() === ".git") || base.toLowerCase() === ".git" || GIT_TELLS.some((t) => t.toLowerCase() === base.toLowerCase());
+  });
 }
 
 /**

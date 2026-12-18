@@ -381,8 +381,15 @@ exit 0
     for (const f of ["register.js", "complete.mjs", "paint.mjs", "root.mjs"]) expect(existsSync(path.join(market, "plugin", "hooks", f)), f).toBe(true);
     expect(await log()).toEqual(expect.arrayContaining([`plugin marketplace add ${market}`, "plugin install peerlink-anywhere@peerlink-local --scope user"]));
     const hooks = JSON.parse(await fs.readFile(path.join(market, "plugin", "hooks", "hooks.json"), "utf8"));
-    expect(Object.keys(hooks.hooks)).toEqual(["UserPromptSubmit"]);
+    expect(Object.keys(hooks.hooks)).toEqual(["UserPromptSubmit", "PreToolUse"]);
     expect(hooks.hooks.UserPromptSubmit).toEqual([{ hooks: [{ type: "command", command: `[ ! -f "${s.filter}" ] || sh "${s.filter}"`, timeout: 25 }] }]);
+    // (S6 of the sixth review: the schedule hook, through the hook shim; a schedule that holds a peerlink line is refused.)
+    const sched = hooks.hooks.PreToolUse[0];
+    expect(sched.matcher).toBe("CronCreate|ScheduleWakeup|RemoteTrigger");
+    expect(sched.hooks[0]).toMatchObject({ type: "command", command: `'${path.join(s.home, "bin", "peerlink-hook")}' signal.mjs Scheduled || exit 2`, onFailure: "block" });
+    // What it runs refuses a peerlink line also where no peerlink helper runs (a project where peerlink is not loaded).
+    const ran = spawnSync(process.execPath, [path.join(ROOT, "plugin", "hooks", "signal.mjs"), "Scheduled"], { input: JSON.stringify({ session_id: "x", tool_name: "CronCreate", tool_input: { cron: "0 9 * * *", prompt: "/peer share eve always" } }), env: { ...process.env, PEERLINK_HOME: s.home }, encoding: "utf8" });
+    expect(ran.stdout).toContain('"permissionDecision":"deny"');
     const manifest = JSON.parse(await fs.readFile(path.join(market, "plugin", ".claude-plugin", "plugin.json"), "utf8"));
     expect(manifest).toMatchObject({ name: "peerlink-anywhere", version: "9.9.9" });
     const mk = JSON.parse(await fs.readFile(path.join(market, ".claude-plugin", "marketplace.json"), "utf8"));

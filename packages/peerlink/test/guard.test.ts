@@ -521,3 +521,28 @@ describe("a turn with the data guard writes only inside its own project (the own
     }
   });
 });
+
+describe("other agents' instruction files (S1 of the sixth review)", () => {
+  it("Codex's AGENTS.override.md is guarded as AGENTS.md; Antigravity's .agent/rules and .agent/workflows as .agents", () => {
+    const say = (f: string, access?: string) => decide("Write", { file_path: `${cwd}/${f}`, content: "x" }, "Sara", cwd, { exposed: true, allowed: [], ...(access ? { access } : {}) })?.permissionDecision ?? "runs";
+    for (const access of [undefined, "allowed", "yes"]) {
+      for (const f of ["AGENTS.override.md", "src/AGENTS.override.md"]) expect(say(f, access), `${f} ${access}`).toBe(say("AGENTS.md", access));
+      for (const f of [".agent/rules/style.md", ".agent/workflows/deploy.md"]) expect(say(f, access), `${f} ${access}`).toBe(say(".agents/x.md", access));
+    }
+    expect(say("AGENTS.override.md")).toBe("deny");
+    expect(say(".agent/rules/style.md", "allowed")).toBe("deny");
+  });
+});
+
+describe("Windows names (S7 of the sixth review)", () => {
+  it("each name is folded as Windows opens it before every name rule: no trailing dots or spaces, no stream after ':'", async () => {
+    const { windowsName } = await import("../../../plugin/hooks/guard.mjs");
+    expect(windowsName("C:\\proj\\.claude.\\settings.json")).toBe("C:\\proj\\.claude\\settings.json");
+    expect(windowsName("C:/proj/.mcp.json::$DATA")).toBe("C:/proj/.mcp.json");
+    expect(windowsName("C:\\proj\\app\\.git.\\hooks\\x")).toBe("C:\\proj\\app\\.git\\hooks\\x");
+    expect(windowsName("C:\\proj\\CLAUDE.md . ")).toBe("C:\\proj\\CLAUDE.md");
+    expect(windowsName("C:\\proj\\..\\x")).toBe("C:\\proj\\..\\x");
+    expect(windowsName("C:/proj/a.ts:evil")).toBe("C:/proj/a.ts");
+    // (On Windows fold() applies it, so persistentKind, isSecretPath, gitInternal and the rest see these names.)
+  });
+});

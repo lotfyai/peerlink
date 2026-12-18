@@ -14,6 +14,19 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "CronCreate|ScheduleWakeup|RemoteTrigger",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$HOME/.peerlink/bin/peerlink-hook\" signal.mjs Scheduled || exit 2",
+            "timeout": 8,
+            "onFailure": "block"
+          }
+        ]
+      }
     ]
   }
 }

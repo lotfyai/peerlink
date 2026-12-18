@@ -275,14 +275,12 @@ export class SessionApp extends PeerApp {
   /** When the last turn ended whose guard let the agent start programs (fence.ts). */
   private programsEnd = 0;
   /**
-   * The fence (fence.ts): a turn of another person's message that can start programs (a strong row, or a message after
-   * the owner's yes) runs here, by the rows code's one answer (guardedTurnRuns: no proof of its end from the agent program),
-   * or its Stop was a moment ago (FENCE_AFTER_MS: only for a line that was typed during that turn and comes at its end).
+   * The fence (fence.ts): a turn of another person's message that can start programs (a strong row, "It's me" too, or a
+   * message after the owner's yes) runs here, by the rows code's one answer (guardedTurnRuns: no proof of its end from the agent program),
+   * or its end (a Stop or another proof) was a moment ago (FENCE_AFTER_MS: only for a line that was typed during that turn and comes at its end).
    * The fence makes no guess of its own about the end of a turn.
    */
   private fenceUp(): boolean {
-    // ("me": an "It's me" turn has the open shell of the owner's decision, so the fence is what keeps a program of it from
-    // sending a typed line that changes access: M3 of the sixth pass.)
     const programs = this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "me" || this.turn.access === "yes");
     return (programs && this.guardedTurnRuns()) || Date.now() - this.programsEnd < FENCE_AFTER_MS;
   }
@@ -3142,7 +3140,7 @@ export class SessionApp extends PeerApp {
     if (stop) this.stopAt = ++this.eventNo;
     // (The fence's moment after the end (fence.ts FENCE_AFTER_MS) counts from the agent's own Stop of a turn that could start
     // programs: only a line that was typed during that turn and comes at its end falls into it.)
-    // (Also an end with no Stop, by the agent program's proof (Esc, idle): S12 of the sixth pass. And an "It's me" turn: M3.)
+    // (Also an end with no Stop, by the agent program's proof (Esc, idle): S12 of the sixth pass.)
     if (this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "me" || this.turn.access === "yes")) this.programsEnd = Date.now();
     this.setStatus("idle");
     this.forgetPrompt();

@@ -16,6 +16,8 @@ let notices: string[] = [];
 let answers = { filter: "", hook: "" };
 /** What each line that the mod ran said about its root ("/peer"): peerlink's hooks write their texts in that form. */
 let roots: unknown[] = [];
+/** The session's own state as Claude Code would give it (none: an older Claude Code). */
+let sessionState: string | undefined;
 
 const $ = {
   env: { get: async (n: string) => ({ PEERLINK_HOME: home, HOME: home, PEERLINK_MOTION: motion.env })[n] },
@@ -24,7 +26,7 @@ const $ = {
     read: async () => box,
     fill: async (x: { text: string; cursor?: number }) => void (box = { text: x.text, cursor: x.cursor ?? x.text.length }),
   },
-  session: { info: async () => ({ isScreenReader: motion.reader }) },
+  session: { info: async () => ({ isScreenReader: motion.reader, ...(sessionState ? { state: { status: sessionState } } : {}) }) },
   config: { list: async () => [{ key: "prefersReducedMotion", value: motion.config === true }] },
   command: { register: async (c: { name: string }) => (registered.push(c.name), { dispose: async () => {} }), run: async (c: { command: string }) => void ran.push([`/${c.command}`]) },
   process: {
@@ -468,5 +470,35 @@ describe("a name that another tool has", () => {
     expect(await c.enter("peerlink status")).toEqual(["peerlink status", true]);
     expect(await c.run("peerlink", "status")).toEqual({ command: "peerlink", args: "status" });
     expect(c.sent).toEqual([]);
+  });
+});
+
+describe("the module's proof that a prompt starts a new turn (S11 of the sixth review)", () => {
+  it("a prompt with no turnId while the session is idle sends it; a prompt into a running turn, or a busy state, sends none; a late idle event reads the state again", async () => {
+    const same = async (e: unknown) => e;
+    const count = (tail: RegExp) => ran.filter((r) => tail.test(String(r[0]))).length;
+    try {
+      sessionState = "idle";
+      let n = count(/PromptIdle$/);
+      await hooks["prompt.submit"]!($, { text: "hello", origin: { kind: "composer" } }, same);
+      expect(count(/PromptIdle$/)).toBe(n + 1);
+      n = count(/PromptIdle$/);
+      // Typed over a running turn, or delivered into it: the prompt names that turn.
+      await hooks["prompt.submit"]!($, { text: "and this", turnId: "turn-1", origin: { kind: "composer" } }, same);
+      sessionState = "busy";
+      await hooks["prompt.submit"]!($, { text: "x", origin: { kind: "composer" } }, same);
+      expect(count(/PromptIdle$/)).toBe(n);
+      // An idle event that the module gets when a new turn runs already: nothing goes to the helper.
+      const k = count(/Notification$/);
+      await hooks["session.state"]!($, { status: "idle" }, same);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(count(/Notification$/)).toBe(k);
+      sessionState = "idle";
+      await hooks["session.state"]!($, { status: "idle" }, same);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(count(/Notification$/)).toBe(k + 1);
+    } finally {
+      sessionState = undefined;
+    }
   });
 });
