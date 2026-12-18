@@ -982,6 +982,9 @@ async function installClaude(src: string, version: string, app: string, fullVers
   const hooks = JSON.parse(await fs.readFile(path.join(src, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
   // (Windows: Node.js itself, with no shell, so it works with and without Git Bash.)
   for (const g of hooks.hooks.UserPromptSubmit ?? []) for (const h of g.hooks) Object.assign(h, WINDOWS ? { command: "node", args: [filterPath()] } : { command: claudeHookCommand() });
+  // A prompt that the agent schedules for later never holds a peerlink line (it would come as the person's own): the same
+  // schedule hook as in peerlink's plugin, through the hook shim (S6 of the sixth review).
+  for (const g of hooks.hooks.PreToolUse ?? []) for (const h of g.hooks) Object.assign(h, WINDOWS ? { command: "node", args: [hookShimPath(), "signal.mjs", "Scheduled"] } : { command: `${shimCommand("signal.mjs Scheduled")} || exit 2` });
   // Tab completion and the moving dot (a module that runs inside Claude Code). (Each file switched in one step: an open session may read it.)
   for (const f of ["register.js", "complete.mjs", "paint.mjs", "root.mjs"]) await swapFile(path.join(plugin, "hooks", f), await fs.readFile(path.join(src, "hooks", f)));
   await swapFile(path.join(plugin, "hooks", "hooks.json"), json(hooks));
