@@ -590,6 +590,16 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       const s = await splitName(app, words.slice(1), true);
       if (s.contactId && s.rest) return replyReadings(app, { name: s.name, contactId: s.contactId }, rawRest);
     }
+    // "reply sure: here is the log" (typed): the words before the colon name nobody and sent nothing here, so the whole
+    // line answers the newest message (CMD-092). Words that are near the name of another contact ("sarah: thanks" while
+    // Ali wrote last): never a guess, one row for each reading.
+    if (typed && m?.[1]?.trim() && m[2]!.trim() && !(await app.replyTarget(m[1], true)) && (await app.namesNobody(m[1].trim())) && (await app.replyTarget("", true))) {
+      const newest = (await loadState()).sessions[app.session]?.inbox[(await app.replyTarget("", true))!]?.from;
+      const near = nameMatches((await loadContacts()).filter((c) => !c.blocked), m[1].trim()).close.filter((c) => !newest || !isPerson(c, newest));
+      if (!near.length) return app.replyByName("", rawRest, typed);
+      const [first, ...more] = near.map((c) => ({ name: short(c), contactId: c.code }));
+      return replyReadings(app, first!, rawRest, m[2]!.trim(), more);
+    }
     if (!m || !m[2]!.trim()) return { ask: `What should I reply${m?.[1] ? ` to ${m[1]}` : ""}?`, next: "Then call the command tool with: reply <name>: <text>" };
     return app.replyByName(m[1]!, m[2]!.trim(), typed);
   }
