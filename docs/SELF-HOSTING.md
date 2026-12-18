@@ -15,7 +15,7 @@ npx wrangler r2 bucket create peerlink-files   # encrypted files; R2 must be on 
 npx wrangler r2 bucket lifecycle add peerlink-files expire-1-day --expire-days 1 --abort-multipart-days 1
 npx wrangler deploy
 openssl rand -base64 33 | npx wrangler secret put IP_HASH_KEY   # required: key of the daily IP hash
-# optional, for "peerlink email": EMAIL_KEY, MAIL_FROM and a mail company (RELEASING.md, "Turn on mail")
+# optional, for "peerlink email" and "peerlink org": EMAIL_KEY, MAIL_FROM and a mail company (RELEASING.md, "Turn on mail")
 ```
 
 `wrangler.jsonc` turns off the `*.workers.dev` address (`"workers_dev": false`), because the public relay uses only its custom domain. For your own relay, attach a custom domain (see below), or set `"workers_dev": true` to get `https://peerlink-relay.<you>.workers.dev`. Then each person runs `npx -y peerlink-cli setup --relay https://<your relay>`.

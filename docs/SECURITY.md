@@ -328,6 +328,49 @@ Credentials:
 - Visiting an invite link (a person, or a chat app that fetches link previews) opens the static page on peerlink-cli.com; it changes nothing and reveals nothing about the inviter. Only a signed POST from a peerlink helper accepts it. Links are single-use and expire after 24 hours by default.
 - Webhook URLs and replays: see above. The relay answers in well under 2 seconds. Request headers are never forwarded (only the event type, as one plain word).
 
+## Orgs: a list of colleagues, never a permission
+
+An account is **Individual** or **Org**. Both are free. An org member checked a work mail address (`peerlink org <address>`, then the 8 digits from the mail). The accounts with a checked address at the same company mail domain see each other's **usernames**. That is all an org is:
+
+- **The org list is a phone book, not a permission.** A colleague reaches no session until its owner shares it, with the three rows. Leaving an org changes no share.
+- **Nobody becomes your contact without your own typed line.** When you name a colleague (`peerlink share with ali`, `peerlink ask ali for access`, `peerlink message ali: ...`), Ali becomes a contact on **your** side. Ali's side is not changed; Ali reads at most one notice line with your username.
+- **What an org proves:** this account could read one mailbox at that domain on the day of the check. It does not prove that the company agreed, and it does not prove a real name: a username is the person's own choice ("sara-cfo" is possible).
+- An account stays in its org until the person leaves it (`peerlink org leave`) or deletes the account. Also after the person left the company. The address is not checked a second time.
+- **The keys of a colleague come from the server.** The server gave these keys. One link that you send yourself checks them. Until then a colleague has "Ask first" only, where you see each message; "Always allow" and "It's me" need one invite link between you two.
+- **An invite link of an org member shows nothing of the org.** The link, its page and the server's answers hold no domain, no "is in an org", no number and no other name. The invited person enters no org and sees no list. A contact gets the mark of your org only when that person's code is in your own org list. An org field is only in the answers to the member itself (`org_get`, `org_list`).
+
+**Which domain can be an org.** A public mail service is never an org. No complete list of public mail domains exists, so there are three filters and then a hard limit: (1) lists that the relay bundles (public and disposable mail services, schools and universities; `THIRD_PARTY_NOTICES.md` names them) and the form of a school's domain (`.edu`, `.ac.uk` and the like); (2) the mail server of the domain: a domain on the public servers of Gmail, Outlook or Yahoo is public, also when no list has it; (3) an org with no proof by the company holds at most 25 mailboxes at one time and takes at most 25 new ones in 30 days.
+
+**The worst case, in numbers.** At a public domain that passed filters 1 and 2, at most 25 mailboxes (with up to 3 accounts each: 75 usernames) are in the org at one time, and at most 25 new ones come in 30 days. Each sees the usernames and codes of the others, and can send each of them one notice line with its own username. No session, no message text, no mail address. A code that somebody learned works for a contact request later, as every code does. If you see strangers in your list, `peerlink org leave` takes you off it at once; report the domain in the public issue tracker.
+
+**What the limit costs.** Employee number 26 of a real company is refused until the company proves its domain: it adds one DNS record (`peerlink org prove` shows it and checks it). One employee with many addresses (aliases, `info@`, a catch-all mailbox) can take many of the 25 places; the operator can remove one member or empty an org. The person who runs the mail of a domain, and the new owner of a domain that was sold, can join as any address there and see the usernames in the list.
+
+**The code in a session.** In Claude Code and Codex, the line `peerlink org <address>` is kept from the model, and so is the code. While that session waits for a code (at most 15 minutes), a typed line of only 8 digits is the code: the model sees neither the line nor the answer. At every other time a line of digits goes to your agent. In OpenCode and Antigravity a typed line stays in the conversation, so the address is typed in a terminal there. An agent never joins an org. A prompt that an agent scheduled is no typed line in Claude Code; in Codex it can at most use up one of the 5 tries of a code, because only the reader of the mailbox knows the code.
+
+**Mail as a target.** Org mails have their own part of the relay's day (40 of 90 mails), 20 a day to the addresses of one domain, 30 a day from one network, 5 a day for an account, and 3 an hour and 5 a day to one mailbox. So one attacker with several accounts can stop all org joins for one day, or the joins of one company for one day. People who are in an org notice nothing: the list needs no mail. The operator hears it at 70% and at 100%.
+
+### What the server stores for an org
+
+**Stored, for an account in an org:**
+
+- the org's id: a keyed hash of the mail domain (never the domain);
+- the account's code and username, and the day of joining;
+- two keyed hashes of the mail address (never the address);
+- for 15 minutes after a mail: a keyed hash of the code in the mail;
+- for one day: how often this account asked for the list, and how many new colleagues it sent a notice to (numbers).
+
+**Stored for an org:** its state, the day of the last check of its domain, and for 30 days how many mails went to that domain and how many mailboxes joined (numbers). For one day: a keyed hash of each mailbox that got a mail (the count of 5 a day).
+
+**As for every contact and share (not new):** when a person adds a colleague, the server has that contact row; when a person shares a session, the server has that share. On the colleague's side nothing is written.
+
+**Seen, not stored:** the mail address, for the moment when the mail goes out. The mail domain: at the join, and again when the list of public domains changed or the daily check of the mail server is due. Then the domain goes to Cloudflare's DNS service for one question. Each request for the org or its list is a signed request of one account, so the server sees who asks, and which code's keys a helper asks for.
+
+**Other parties:** Cloudflare's mail service sends the mail, so it sees the address, and it keeps its own records of sent mails for up to 30 days. peerlink cannot delete them.
+
+**The operator:** with the secret key of the server, the operator can test if a domain or an address that the operator guesses is in the table. A stolen database without the key shows no domain and no address. An alert about a paused org names its domain.
+
+**Removal:** `peerlink org leave` and `peerlink uninstall` delete the rows at once. A lost computer or `uninstall --local` leaves the account in the list until another account of the same address removes it (`peerlink org leave <that username>`). Cloudflare can set an object's database back by up to 30 days; after that the rows are gone for the operator too.
+
 ## What the relay operator can see
 
 The relay never sees the content of peer messages. It does see metadata:

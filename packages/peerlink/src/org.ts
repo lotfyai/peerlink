@@ -13,7 +13,7 @@ import { emailOf, emailTypo, mailCodeOf, maskEmail, normalizeCode, orgWork, user
 import { homeFile } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
 import { MAX_POW_BITS, RelayCallError, RelayHttp, solvePow } from "./relay-client.ts";
-import { and, answer, done, failed, step, waits } from "./say.ts";
+import { and, answer, done, failed, groups, step, waits } from "./say.ts";
 import { isPerson, loadContacts, loadState, updateContacts, updateState, type Contact } from "./store.ts";
 
 export const NO_ORGS = "This peerlink server has no orgs. To connect with a person: peerlink invite";
@@ -159,13 +159,11 @@ export function listText(o: OrgInfo, contacts: Contact[], all: boolean): string 
   const rows = o.members.map((m) => [m.name, mark(m)] as const);
   const first = o.members.find((m) => !m.same && !contacts.some((c) => isPerson(c, m.code))) ?? o.members.find((m) => !m.same);
   if (!rows.length) return answer(head, { notes: ["A colleague who joins sees your username, and you see theirs.", STAYS], next: step("leave the org", "peerlink org leave") });
-  // More names than one screen: the first ones, then "+5".
-  const shown = all ? rows : rows.slice(0, LIST_ROWS);
-  const more = !all && o.others > shown.length ? [[`+${o.others - shown.length}`, null] as const] : [];
-  return answer(head, {
-    groups: [{ title: "In your org", rows: [...shown, ...more] }],
-    next: more.length ? step("see all", "peerlink org all") : first ? step("share this session with one", `peerlink share with ${first.name}`) : null,
-  });
+  // More names than one screen: the first 20, then "+5" (say.ts cuts a group so); `all` prints every name.
+  const cut = !all && rows.length > LIST_ROWS;
+  const next = cut ? step("see all", "peerlink org all") : first ? step("share this session with one", `peerlink share with ${first.name}`) : null;
+  if (!all) return answer(head, { groups: [{ title: "In your org", rows }], next });
+  return [head, "", ...groups([{ title: "In your org", rows }], rows.length)[0]!, ...(next ? ["", `  ${next}`] : [])].join("\n");
 }
 /** The one honest line. */
 export const STAYS = "You stay in this org until you leave it or delete the account.";

@@ -17,6 +17,7 @@ Each session is private until its owner shares it:
 | `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
 | `peerlink username sara` | Choose your username, one time: it never changes. `peerlink username` alone shows it. |
 | `peerlink email` | Check one mail address for your username (optional). In a terminal it asks for the address and then for the code from the mail; in a session type `peerlink email <address>`, then `peerlink <the 8 digits>`. `peerlink email off` removes it. |
+| `peerlink org` | Your org: the usernames of your colleagues. To join: `peerlink org <your work mail address>`, then the 8 digits from the mail (in a terminal the question for the code stays open; in a session of Claude Code or Codex the digits are your next line). `peerlink org leave` leaves it; `peerlink org leave <username>` removes another account of your own mail address (a lost computer). `peerlink org prove` shows the DNS record that lifts the limit of 25 mailboxes. |
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
 | `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
@@ -42,6 +43,8 @@ A contact always has its own username as its name, so nobody types or changes th
 **A username belongs to one person for ever.** You choose it one time, and it never changes, so your contacts always know who writes. peerlink shows it to you once more before it takes it, because a typing mistake stays too. Nobody else ever gets your name, also not after an uninstall. An uninstall deletes your keys, and only your keys can take the name back: make a backup first (`peerlink backup`).
 
 **The checked mail address is optional.** It is for using your username on another computer, which comes in a later version; today it opens nothing. The server does not keep the address: it uses it one time to send the code, and keeps a keyed hash to recognise it again. Your agent never sees the address or the code: peerlink takes these lines out of the conversation. (In a terminal, `peerlink email` without the address also keeps it out of the shell's history.) A server that sends no mail says so, and everything else works.
+
+**An org is a list of colleagues, not a permission.** With a checked work mail address you see the usernames of the accounts at the same company domain, and they see yours (never at a public mail service like Gmail, and never at a school). A colleague reaches no session until you share it. When you name a colleague in your own line (`peerlink share with ali`), Ali becomes a contact on your side, with "Ask first"; for "Always allow" or "It's me" send Ali one invite link first. A person whom you invite with a link sees only you, and nothing of your org. Details: "Orgs" in [SECURITY.md](SECURITY.md).
 
 A message never enters or wakes a session that is not shared with its sender. The sharing bar or the start line says who can reach a session. The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
 

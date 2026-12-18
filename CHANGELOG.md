@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Two kinds of account: Individual and Org.** With a checked work mail address (`peerlink org <address>`, then the 8 digits from the mail) you see the usernames of the accounts at the same company domain, and they see yours. Never at a public mail service and never at a school. The org list is a phone book, not a permission: a colleague reaches no session until you share it, and a colleague becomes your contact only by your own line that names them. A colleague from the list starts with "Ask first"; a strong row needs one invite link first. An invite link of an org member shows nothing of the org. An org with no proof by the company holds 25 mailboxes; `peerlink org prove` shows the DNS record that lifts this. The server keeps keyed hashes, never an address or a domain ("Orgs" in docs/SECURITY.md). Needs a server that sends mail.
+- In a terminal, the question for the code of an org mail stays open; setup has one new line after the username (Enter skips it). In a session of Claude Code or Codex, the next typed line of only 8 digits is the code, only while that session waits for one.
+- The relay counts every mail against a part of its day before the mail leaves (also the warning to an old address), in three parts.
+
 ## 0.3.0-rc.18
 
 - **One list for everybody who can get a session.** `peerlink share with` now shows your contacts, a chat app (`mcp`) and a service (`webhook`). `peerlink share with mcp` and `peerlink share with webhook` work as typed lines too.
