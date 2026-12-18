@@ -13,9 +13,8 @@
 import type { Envelope } from "@peerlink/protocol";
 import type { HookSignal } from "./bridge.ts";
 import { endpointById } from "./endpoints.ts";
-import { claudeBin, codexBin, opencodeBin, packageRoot, readRecord, whichBin } from "./install.ts";
 import type { StateFile } from "./store.ts";
-import { RunSide, begin, forgetWake, handOver, sessionById, syncService } from "./wake-helper.ts";
+import { RunSide, begin, forgetWake, handOver, syncService } from "./wake-helper.ts";
 import { runIn } from "./wake-store.ts";
 
 type Held = NonNullable<StateFile["held"]>[number];
@@ -130,23 +129,15 @@ export class WakeSession {
   }
 
   /**
-   * The window (or the run) closes in the normal way: its own strong rows of people are handed over. Returns the codes that
-   * were handed over.
+   * This helper ends in order and has the time to say so itself (the agent's end hook reached it, Codex's window closed,
+   * the terminal closed): its own strong rows of people are the service's from now on. Returns their codes. The helper of
+   * a run holds nothing of its own: the service kept the record. (Claude Code ends its helper in the moment of its end
+   * hook: there the hook's own word to the service does it, signal.mjs.)
    */
   async close(): Promise<Set<string>> {
-    const session = this.h.session();
-    const e = await sessionById(session).catch(() => null);
-    if (!e) return new Set();
-    const agent = await this.h.agent();
-    const rec = await readRecord().catch(() => null);
-    const bin = agent === "claude-code" ? claudeBin() : agent === "codex" ? codexBin() : agent === "opencode" ? opencodeBin() : null;
-    let full: string | null = null;
-    try {
-      full = bin ? whichBin(bin) : null;
-    } catch {
-      /* not found now: the run then looks for it by its name */
-    }
-    const kept = await handOver({ ...e, agent: e.agent ?? (agent === "claude-code" ? undefined : agent) }, { conv: e.convs?.[0] ?? this.conv, bin: full ?? bin, launcher: rec?.launcher ?? null, app: rec?.app ?? packageRoot() }).catch((err) => (this.h.log(`wake: nothing handed over: ${(err as Error).message}`), new Set<string>()));
+    if (this.inRun) return new Set();
+    const kept = await handOver(this.h.session(), await this.h.agent()).catch((err) => (this.h.log(`wake: nothing handed over: ${(err as Error).message}`), new Set<string>()));
+    if (kept.size) this.h.log(`wake: ${kept.size} strong row(s) handed over to the background service`);
     return kept;
   }
 

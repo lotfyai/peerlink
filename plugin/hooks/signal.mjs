@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, WAKE_PROMPT, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -274,6 +274,13 @@ async function main() {
       return;
     case "SessionEnd":
       clearTaint();
+      // The window ends in the normal way. Claude Code ends peerlink's helper in this same moment, so the hook itself
+      // tells the background service (when one runs): a session with a strong row is then held for its sender. (/clear and
+      // /resume end a conversation, not the window.)
+      if (!isCodexHook() && input.reason !== "clear" && input.reason !== "resume" && typeof input.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(input.session_id)) {
+        noteEnded(input.session_id);
+        await askService({ event: "Ended", conv: input.session_id }, 400);
+      }
       await Promise.all([signal(helper, { ...base, reason: input.reason }, 300), tell({ ...base, reason: input.reason }, 300)]);
       return;
     default:

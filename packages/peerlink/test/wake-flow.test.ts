@@ -44,8 +44,9 @@ let agentEnds: Array<() => void> = [];
 
 const env = (more: Record<string, string> = {}) => ({ PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dirB, PEERLINK_SERVICE_HOST: `fake-files:${mgr}`, PEERLINK_SERVICE_PLATFORM: "darwin", ...more });
 const openBob = async (): Promise<Peer> => startPeer(homeB, "", env(conv ? { CLAUDE_CODE_SESSION_ID: conv } : {}));
+/** As Claude Code closes a window: its end hook runs (the real script), and the helper is ended in the same moment. */
 const closeWindow = async (p: Peer): Promise<void> => {
-  await p.signal({ event: "SessionEnd", reason: "other", session_id: conv }).catch(() => null);
+  await hook("SessionEnd", { session_id: conv, reason: "prompt_input_exit" });
   await p.close();
 };
 const say = async (p: Peer, args: string): Promise<string> => {
@@ -241,9 +242,11 @@ describe("wake: the whole way with real helpers", () => {
     script = async () => {
       during = filesWith(homeB, "NO-FILE-9913");
     };
+    const before = { runs: runs.length, lines: (await runLines()).length };
     await alice.send("Bob", "NO-FILE-9913 a text that stays in memory");
-    await until(() => runs.length === 2);
-    await until(async () => (await runLines()).length === 2);
+    await until(() => runs.length === before.runs + 1);
+    await until(async () => (await runLines()).length === before.lines + 1);
+    if (process.env.WAKE_DEBUG) console.log("NOFILE", JSON.stringify(before), runs.length, JSON.stringify(await runLines()));
     expect(runs[1]!.context).toContain("NO-FILE-9913");
     expect(during).toEqual([]);
     expect(filesWith(homeB, "NO-FILE-9913")).toEqual([]);

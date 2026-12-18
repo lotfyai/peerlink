@@ -564,16 +564,31 @@ export function clearStale(conversation) {
   rmSync(staleFile(conversation), { force: true });
 }
 
-/** `peerlink stop work`, typed in a window beside a run: the hook asks the background service itself (no helper yet). */
-export async function stopRunBeside(conversation) {
+/**
+ * This window ended in the normal way (the agent's end hook says so). Written as a small file, so that the word is not lost
+ * when no background service runs in this moment (wake-store.ts takeEnded reads it).
+ */
+export function noteEnded(conversation) {
+  try {
+    writeFileSync(path.join(runDir(), `wake-ended-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`), JSON.stringify({ conv: conversation, at: Date.now() }), { mode: 0o600 });
+  } catch {
+    /* no run folder: peerlink is not set up here */
+  }
+}
+
+/** One question to peerlink's background service (packages/peerlink/src/service-core.ts). null: no service, no answer. */
+export async function askService(msg, waitMs = 1000) {
   try {
     const info = JSON.parse(readFileSync(path.join(runDir(), "service.json"), "utf8"));
     if (!alive(info.pid)) return null;
-    return await request({ sock: info.sock, pid: info.pid }, { event: "StopWork", conv: conversation }, 4000);
+    return await request({ sock: info.sock, pid: info.pid }, msg, waitMs);
   } catch {
     return null;
   }
 }
+
+/** `peerlink stop work`, typed in a window beside a run: the hook asks the background service itself (no helper yet). */
+export const stopRunBeside = (conversation) => askService({ event: "StopWork", conv: conversation }, 4000);
 
 const hhmm = (t) => `${String(new Date(t).getHours()).padStart(2, "0")}:${String(new Date(t).getMinutes()).padStart(2, "0")}`;
 /** The texts of a window beside a run (the same words as wake-helper.ts). */

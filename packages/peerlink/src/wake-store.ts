@@ -42,9 +42,17 @@ export interface WakeRecord {
    * it end to end. Never in a text for a person or a model, never in a log. A new one when a strong row is taken away.
    */
   wake: string;
-  /** The grants that the window's helper handed over at its close. Empty while the window is open. */
+  /**
+   * The strong rows of people in this session, written by the helper that holds them (never by the service). While the
+   * window is open that helper keeps this list the same as its own rows.
+   */
   grants: Record<string, HeldGrant>;
-  /** The helper handed this session over (its window closed in the normal way), and when. */
+  /** The helper that holds these grants now: its window is open. */
+  holder?: number;
+  /**
+   * The window ended in the normal way, and when: the helper said so itself, or the agent's own end hook did (Claude Code
+   * ends its helper in the same moment, so the helper cannot). Without it a helper that is gone took its rows with it.
+   */
   held?: number;
   /** The agent's program and the folders of its settings (paths only, never a key or a token). */
   bin?: string;
@@ -83,9 +91,59 @@ export const isWakeId = (x: unknown): x is string => typeof x === "string" && /^
 /** The variables of the agent's own folders: paths that the run needs to find the same settings as the window. */
 export const RUN_ENV = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "GEMINI_CLI_HOME", "PEERLINK_HOME", "PEERLINK_BIN_DIR"] as const;
 
-/** Is this record one that the service holds now? (Handed over, with a grant, a conversation and a folder.) */
+/**
+ * Is this record one that the service holds now? The window ended in the normal way, its helper is gone (or handed the
+ * session over itself), and there is a grant, a conversation and a folder.
+ */
 export const isHeld = (r: WakeRecord | undefined | null): r is WakeRecord =>
-  Boolean(r && typeof r.held === "number" && isWakeId(r.wake) && typeof r.conv === "string" && r.conv && typeof r.dir === "string" && r.dir && r.grants && Object.keys(r.grants).length > 0);
+  Boolean(r && typeof r.held === "number" && !(typeof r.holder === "number" && pidAlive(r.holder)) && isWakeId(r.wake) && typeof r.conv === "string" && r.conv && typeof r.dir === "string" && r.dir && r.grants && Object.keys(r.grants).length > 0);
+
+/** A record whose window ended in the normal way while its helper still lives for a moment: held as soon as it is gone. */
+export const soonHeld = (r: WakeRecord | undefined | null): boolean => Boolean(r && typeof r.held === "number" && typeof r.holder === "number" && pidAlive(r.holder) && Object.keys(r.grants ?? {}).length > 0);
+
+/**
+ * The agent said that a session ended in the normal way (its end hook, or peerlink's launcher after the agent's own exit):
+ * the records of that conversation, or of that agent in that folder, whose helper holds grants are marked. Returns how many.
+ */
+export async function markEnded(by: { conv?: string; dir?: string; agent?: string }): Promise<number> {
+  let n = 0;
+  const same = (a: string, b: string): boolean => path.resolve(a) === path.resolve(b);
+  await updateWake((f) => {
+    for (const r of Object.values(f.sessions)) {
+      const hit = by.conv ? r.conv === by.conv : Boolean(by.dir && by.agent && r.agent === by.agent && same(r.dir, by.dir));
+      if (!hit || typeof r.holder !== "number" || !Object.keys(r.grants ?? {}).length || r.held) continue;
+      r.held = Date.now();
+      n++;
+    }
+  });
+  return n;
+}
+
+/**
+ * The word of an agent's end hook, as a small file (plugin/hooks/lib.mjs noteEnded writes it, also when no service runs in
+ * that moment): each one marks its conversation's record, and is removed. Called by the service and by a helper that starts.
+ */
+export async function takeEnded(): Promise<number> {
+  let names: string[] = [];
+  try {
+    names = readdirSync(runDir()).filter((f) => /^wake-ended-[0-9a-f]{24}\.json$/.test(f));
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  for (const f of names) {
+    const file = path.join(runDir(), f);
+    try {
+      const e = JSON.parse(readFileSync(file, "utf8")) as { conv?: unknown; at?: unknown };
+      // (Not older than a day: a word about a window that closed long ago says nothing about the helper of today.)
+      if (typeof e.conv === "string" && typeof e.at === "number" && Date.now() - e.at < 86_400_000) n += await markEnded({ conv: e.conv });
+    } catch {
+      /* half written, or not ours */
+    }
+    rmSync(file, { force: true });
+  }
+  return n;
+}
 
 // ------------------------------------------------------------------ the service process and its socket
 
@@ -96,7 +154,9 @@ export interface ServiceInfo {
   version: string;
 }
 
-export const runDir = (): string => path.join(peerlinkHome(), "run");
+export function runDir(): string {
+  return path.join(peerlinkHome(), "run");
+}
 const infoPath = (): string => path.join(runDir(), "service.json");
 
 /** The socket of the service: a file in the run folder; a pipe on Windows; a private folder when the path is too long. */

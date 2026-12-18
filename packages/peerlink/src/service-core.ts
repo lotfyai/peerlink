@@ -19,7 +19,7 @@ import { envNumber, homeFile, pidAlive } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
 import type { Contact } from "./store.ts";
 import { CAN_WAKE, canWake, failWords, newSigns, readOutput, startRun, wakeCommand, type RunHandle, type RunSigns, type WakeCommand } from "./wake.ts";
-import { addRunLine, clearMark, clearServiceInfo, isHeld, loadWake, runDir, serviceSocket, writeMark, writeServiceInfo, type HeldGrant, type RunEnd, type WakeFile, type WakeRecord } from "./wake-store.ts";
+import { addRunLine, clearMark, clearServiceInfo, isHeld, loadWake, markEnded, runDir, serviceSocket, soonHeld, takeEnded, writeMark, writeServiceInfo, type HeldGrant, type RunEnd, type WakeFile, type WakeRecord } from "./wake-store.ts";
 
 /** The connection of one wake id, as the service needs it (relay-client.ts gives the real one). */
 export interface WakeConn {
@@ -199,6 +199,14 @@ export class WakeService {
     this.onStopped();
   }
 
+  private endedWaits(): boolean {
+    try {
+      return readdirSync(runDir()).some((f) => f.startsWith("wake-ended-"));
+    } catch {
+      return false;
+    }
+  }
+
   private stamp(): string {
     try {
       const s = statSync(homeFile("wake.json"));
@@ -208,17 +216,22 @@ export class WakeService {
     }
   }
 
+  /** A window ended in the normal way and its helper still lives for a moment: looked at again until it is gone. */
+  private soon = false;
+
   private async syncIfChanged(): Promise<void> {
-    if (this.stopping || this.stamp() === this.fileStamp) return;
+    if (this.stopping || (!this.soon && this.stamp() === this.fileStamp && !this.endedWaits())) return;
     await this.sync();
   }
 
   /** Read wake.json again: hold what a helper handed over, drop what is no longer there. */
   async sync(): Promise<void> {
     if (this.stopping) return;
-    this.fileStamp = this.stamp();
     let f: WakeFile;
     try {
+      // (The word of an agent's end hook that came while no service ran.)
+      await takeEnded();
+      this.fileStamp = this.stamp();
       f = await loadWake();
     } catch (e) {
       this.d.log(`wake.json cannot be read: ${(e as Error).message}`);
@@ -229,6 +242,7 @@ export class WakeService {
       void this.stop();
       return;
     }
+    this.soon = Object.values(f.sessions).some((r) => soonHeld(r));
     const want = Object.values(f.sessions)
       .filter((r) => isHeld(r) && canWake(r.agent))
       .sort((a, b) => (b.held ?? 0) - (a.held ?? 0));
@@ -521,6 +535,14 @@ export class WakeService {
       case "Sync":
         await this.sync();
         return { ok: true, held: this.held.has(endpoint) };
+      case "Ended": {
+        // The agent's own word that a session ended in the normal way (its end hook, peerlink's launcher). The grants are
+        // the helper's: this only marks that its window closed, and the session is held when that helper is gone.
+        await takeEnded();
+        const n = await markEnded({ ...(typeof m.conv === "string" ? { conv: m.conv } : {}), ...(typeof m.dir === "string" ? { dir: m.dir } : {}), ...(typeof m.agent === "string" ? { agent: m.agent } : {}) });
+        if (n) await this.sync();
+        return { ok: true, marked: n };
+      }
       case "Take": {
         // The helper of a run (it names the run, or its conversation) takes the messages that the run was started for,
         // and the grants that the window's helper handed over. Nobody else gets either.

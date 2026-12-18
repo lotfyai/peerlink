@@ -1426,6 +1426,8 @@ export class SessionApp extends PeerApp {
     this.log("another conversation is in front: closed");
     const here = this.moving.then(async () => {
       const further = (await endpointById(this.session))?.window === true;
+      // (Codex's window closed and Codex keeps this process: the session is held by the background service from now on.)
+      await this.wake.close().catch(() => {});
       await endWindow(this.session, this.window);
       await this.bridge?.setSession(`${AWAY}${this.session}`);
       return further;
@@ -1455,6 +1457,8 @@ export class SessionApp extends PeerApp {
           this.watchConn();
           void this.drainLocalQueue();
           void this.announceHeld().catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
+          // (The window has its conversation again: its helper holds its rows again.)
+          await this.wake.moved(this.session).catch(() => {});
         }
         await this.readConversation();
         const line = (await this.reach()).shared_with.length ? await this.reachLine() : null;
@@ -2766,6 +2770,9 @@ export class SessionApp extends PeerApp {
     await this.windowEnd;
     if (this.ended) return;
     this.ended = true;
+    // The helper ends in order (the window closed, also with no word of the agent): what it holds of strong rows goes to
+    // the background service. A helper that is killed never comes here, so it hands nothing over.
+    if (this.bridge) await this.wake.close().catch(() => {});
     // A terminal command: finish what arrived while it ran (an accepted invite is saved and shared).
     if (!this.bridge) await Promise.race([this.queue.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
     this.board.clear();

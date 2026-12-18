@@ -380,6 +380,12 @@ async function main(): Promise<void> {
       if (!(await waitForRunHere(rest[0] ?? "", process.cwd()))) process.exitCode = 130;
       return;
     }
+    case "wake-ended": {
+      // The launcher, after an agent's own exit in the normal way: its window ended (service-core.ts "Ended").
+      const { askService } = await import("./wake-store.ts");
+      await askService({ event: "Ended", dir: process.cwd(), agent: rest[0] ?? "" }, 1500);
+      return;
+    }
     case "service": {
       // The background work for closed sessions. Turning it on gives reach again: that needs a person.
       if (/^(?:start|on)$/i.test(rest[0] ?? "") && needsPerson(typed)) return;

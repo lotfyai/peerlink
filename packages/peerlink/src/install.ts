@@ -784,7 +784,9 @@ export function launcherScript(app: string): string {
   // directory path is a plugin). A user value of OPENCODE_CONFIG_CONTENT is kept: agent-config.mjs adds
   // peerlink to it.
   const ocConfig = q(JSON.stringify(opencodeRunConfig(app)));
-  const opencode = `if [ -n "\${OPENCODE_CONFIG_CONTENT:-}" ]; then OPENCODE_CONFIG_CONTENT=$(${node} "$APP/agent-config.mjs" opencode ${ocConfig}) || exit 1; else OPENCODE_CONFIG_CONTENT=${ocConfig}; fi; export OPENCODE_CONFIG_CONTENT; exec ${q(whichBin(opencodeBin()))} --standalone "$@"`;
+  const opencode = `if [ -n "\${OPENCODE_CONFIG_CONTENT:-}" ]; then OPENCODE_CONFIG_CONTENT=$(${node} "$APP/agent-config.mjs" opencode ${ocConfig}) || exit 1; else OPENCODE_CONFIG_CONTENT=${ocConfig}; fi; export OPENCODE_CONFIG_CONTENT; ${q(whichBin(opencodeBin()))} --standalone "$@"; code=$?; if [ "$code" -eq 0 ] && [ -z "\${PEERLINK_WAKE_RUN:-}" ]; then ${node} "$APP/dist/cli.js" wake-ended opencode >/dev/null 2>&1; fi; exit $code`;
+  // (Not "exec": after OpenCode's own exit in the normal way, peerlink tells its background service that the window
+  // ended, so that a session with a strong row is held for its sender. OpenCode ends peerlink's helper with itself.)
   // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode, for now, here.
   // "The run ends first": while peerlink works in this folder with no window (wake.ts), a window does not start. OpenCode
   // would do the run's unfinished prompt a second time. (The run itself comes through this script too: it does not wait.)
@@ -839,7 +841,11 @@ export async function startOnWindows(args: string[], app = packageRoot()): Promi
   return new Promise((resolve) => {
     spawn(s.file, s.args, { stdio: "inherit", env })
       .on("error", (e) => resolve(`OpenCode did not start (${e.message}).`))
-      .on("close", (code) => resolve(code ?? 1));
+      .on("close", (code) => {
+        // (As the launcher script: OpenCode's own normal end is told to the background service.)
+        if (code === 0 && !process.env.PEERLINK_WAKE_RUN) void import("./wake-store.ts").then((w) => w.askService({ event: "Ended", dir: process.cwd(), agent: "opencode" }, 1500)).finally(() => resolve(0));
+        else resolve(code ?? 1);
+      });
   });
 }
 

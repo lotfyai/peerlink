@@ -6,8 +6,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endpointById, openConversation, updateEndpoint, type Endpoint } from "../src/endpoints.ts";
 import { SERVICE_LABEL, serviceHost, type ServiceHost } from "../src/service-install.ts";
-import { CMD, INSTALLED_LINE, sessionById, adopt, begin, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, waitForRunHere, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
-import { addRunLine, clearMark, isHeld, loadWake, writeMark } from "../src/wake-store.ts";
+import { CMD, INSTALLED_LINE, sessionById, adopt, begin, noteGrants, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, waitForRunHere, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
+import { addRunLine, clearMark, isHeld, loadWake, markEnded, soonHeld, updateWake, writeMark } from "../src/wake-store.ts";
 
 let dir: string;
 let host: ServiceHost;
@@ -53,7 +53,7 @@ describe("wake: the background service is there only when a session needs it", (
   });
 
   it("installed with the first strong row: the service is installed now, with one line that says so and how to stop it", async () => {
-    await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await noteGrants((await session("shop", "c1", ["pl-sara"], ["pl-sara"])).id);
     const line = await syncService("Sara", host);
     expect(line).toBe(`peerlink now runs a small background service, so that this session can work for Sara while its window is closed. To turn it off: peerlink service stop`);
     expect(line).toBe(INSTALLED_LINE("Sara"));
@@ -62,21 +62,23 @@ describe("wake: the background service is there only when a session needs it", (
   });
 
   it("a strong row of a helper that is gone and handed nothing over is over: it installs nothing", async () => {
-    await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD);
+    await noteGrants((await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD)).id, null, DEAD);
     expect(await syncService("Sara", host)).toBeNull();
     expect(existsSync(plist())).toBe(false);
   });
 
   it("a strong row in a session of an agent that cannot be woken installs nothing", async () => {
-    await session("shop", "c1", ["pl-sara"], ["pl-sara"], process.pid, "antigravity");
+    await noteGrants((await session("shop", "c1", ["pl-sara"], ["pl-sara"], process.pid, "antigravity")).id);
     expect(await syncService("Sara", host)).toBeNull();
     expect(existsSync(plist())).toBe(false);
   });
 
   it("removed with the last strong row: the service is stopped and its file is gone", async () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await noteGrants(e.id);
     await syncService("Sara", host);
     await updateEndpoint(e.id, (x) => void delete (x as WithRows).rows);
+    await noteGrants(e.id);
     expect(await syncService(null, host)).toBeNull();
     expect(existsSync(plist())).toBe(false);
     expect(calls().at(-1)).toBe("launchctl bootout");
@@ -84,8 +86,9 @@ describe("wake: the background service is there only when a session needs it", (
 
   it("stop all: `peerlink service stop` takes the service off, ends every handed-over grant and gives each session a new address; start turns it on again", async () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await noteGrants(e.id);
     await syncService("Sara", host);
-    await handOver(e, { conv: "c1" });
+    await handOver(e.id);
     const before = (await loadWake()).sessions[e.id]!.wake;
     const said = await serviceStop(host);
     expect(said).toContain("Background work: off");
@@ -98,10 +101,12 @@ describe("wake: the background service is there only when a session needs it", (
     expect(existsSync(plist())).toBe(false);
     // Off: a strong row installs nothing, a close hands nothing over, and the session has no second address.
     expect(await syncService("Sara", host)).toBeNull();
-    expect((await handOver(e, { conv: "c1" })).size).toBe(0);
+    expect((await handOver(e.id)).size).toBe(0);
     expect((await statusRows()).find((r) => r[0] === "Background work")?.[1]).toBe(`off   To turn it on: ${CMD.start}`);
     expect(await serviceReport(host)).toContain("Background work: off");
     // On again: a window that has a strong row (this process) needs it.
+    await updateWake((f) => void delete f.off);
+    await noteGrants(e.id);
     expect(await serviceStart(host)).toMatch(/Background work/);
     expect((await loadWake()).off).toBeUndefined();
     expect(existsSync(plist())).toBe(true);
@@ -126,11 +131,11 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
     });
     const now = (await endpointById(e.id))!;
     expect(Object.keys(ownGrants(now))).toEqual(["pl-sara"]);
-    const kept = await handOver(now, { conv: "c1", bin: "/usr/local/bin/claude" });
+    const kept = await handOver(now.id);
     expect([...kept]).toEqual(["pl-sara"]);
     const r = (await loadWake()).sessions[e.id]!;
     expect(isHeld(r)).toBe(true);
-    expect(r).toMatchObject({ conv: "c1", dir: e.dir, agent: "claude-code", bin: "/usr/local/bin/claude", grants: { "pl-sara": { row: "always", since: 1000, key: "k".repeat(16) } } });
+    expect(r).toMatchObject({ conv: "c1", dir: e.dir, agent: "claude-code", grants: { "pl-sara": { row: "always", since: 1000, key: "k".repeat(16) } } });
     expect(r.wake).toMatch(/^e[a-z0-9]{19}$/);
     // Paths of the agent's own folders only: no key, no token.
     expect(Object.keys(r.env ?? {}).every((k) => /^(?:CLAUDE_CONFIG_DIR|CODEX_HOME|XDG_[A-Z]+_HOME|OPENCODE_CONFIG(?:_DIR)?|GEMINI_CLI_HOME|PEERLINK_(?:HOME|BIN_DIR|LAUNCHER))$/.test(k))).toBe(true);
@@ -138,28 +143,61 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
 
   it("nothing is handed over: no conversation id, an agent that cannot be woken, or no strong row of this helper", async () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
-    expect((await handOver(e, { conv: null })).size).toBe(0);
-    expect((await handOver(await session("agy", "c2", ["pl-sara"], ["pl-sara"], process.pid, "antigravity"), { conv: "c2" })).size).toBe(0);
-    expect((await handOver(await session("old", "c3", ["pl-sara"], ["pl-sara"], DEAD), { conv: "c3" })).size).toBe(0);
+    await updateEndpoint(e.id, (x) => void (x.convs = []));
+    expect((await handOver(e.id)).size).toBe(0);
+    expect((await handOver((await session("agy", "c2", ["pl-sara"], ["pl-sara"], process.pid, "antigravity")).id)).size).toBe(0);
+    expect((await handOver((await session("old", "c3", ["pl-sara"], ["pl-sara"], DEAD)).id)).size).toBe(0);
     expect(Object.values((await loadWake()).sessions).filter((r) => isHeld(r))).toEqual([]);
+  });
+
+  it("a helper that is killed hands nothing over: its record has no word of a normal end, and the next helper of that session finds no row", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD - 2);
+    // While its window was open, that helper wrote its grants into the record. Then it was killed.
+    await noteGrants(e.id, null, DEAD - 2);
+    let r = (await loadWake()).sessions[e.id]!;
+    expect(r.holder).toBe(DEAD - 2);
+    expect(isHeld(r)).toBe(false);
+    expect(await syncService("Sara", host)).toBeNull();
+    // The helper that the keeper starts again, or a new window of that conversation:
+    expect(await begin(e.id, "c1")).toEqual({ run: null, busy: null, adopted: [] });
+    r = (await loadWake()).sessions[e.id]!;
+    expect(r.grants).toEqual({});
+    expect(ownGrants(await sessionById(e.id))).toEqual({});
+  });
+
+  it("the agent's own end hook says that the window ended in the normal way (Claude Code ends its helper in that moment): then the session is held", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD - 3);
+    await noteGrants(e.id, null, DEAD - 3);
+    expect(await markEnded({ conv: "another conversation" })).toBe(0);
+    expect(await markEnded({ conv: "c1" })).toBe(1);
+    expect(isHeld((await loadWake()).sessions[e.id])).toBe(true);
+    // The same word for a session whose helper still lives holds nothing before that helper is gone.
+    const f = await session("lab", "c2", ["pl-sara"], ["pl-sara"]);
+    await noteGrants(f.id);
+    expect(await markEnded({ dir: f.dir, agent: "claude-code" })).toBe(1);
+    const r = (await loadWake()).sessions[f.id]!;
+    expect(isHeld(r)).toBe(false);
+    expect(soonHeld(r)).toBe(true);
   });
 
   it("a window that opens the same conversation again takes the rows back as its own, and the service lets the session go", async () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD - 1);
     // (The helper that held the row closed in the normal way.)
-    await handOver(e, { conv: "c1" }, DEAD - 1);
+    await handOver(e.id, null, DEAD - 1);
     expect(ownGrants(await endpointById(e.id))).toEqual({});
     const b = await begin(e.id, "c1");
     expect(b).toEqual({ run: null, busy: null, adopted: ["pl-sara"] });
     expect(ownGrants(await endpointById(e.id))).toEqual({ "pl-sara": { row: "always", since: 1000, key: "k".repeat(16) } });
+    // The window's helper holds them again: the record names it, and the service lets the session go.
     const r = (await loadWake()).sessions[e.id]!;
     expect(isHeld(r)).toBe(false);
-    expect(r.grants).toEqual({});
+    expect(r.holder).toBe(process.pid);
+    expect(Object.keys(r.grants)).toEqual(["pl-sara"]);
   });
 
   it("new conversation: a helper of another conversation in that folder takes nothing, and the old session is over for the service", async () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
-    await handOver(e, { conv: "c1" });
+    await handOver(e.id);
     expect(await begin(e.id, "c-other")).toEqual({ run: null, busy: null, adopted: [] });
     expect(await begin(e.id, null)).toEqual({ run: null, busy: null, adopted: [] });
     expect(isHeld((await loadWake()).sessions[e.id])).toBe(true);
@@ -175,7 +213,7 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
 
   it("unshare: a strong row that is taken away leaves the record, and the session gets a new second address", async () => {
     const e = await session("shop", "c1", ["pl-sara", "pl-omar"], ["pl-sara", "pl-omar"]);
-    await handOver(e, { conv: "c1" });
+    await handOver(e.id);
     const first = (await loadWake()).sessions[e.id]!.wake;
     const second = await newWakeAddress(e.id, ["pl-omar"]);
     expect(second).toMatch(/^e[a-z0-9]{19}$/);
@@ -203,7 +241,7 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
 describe("wake: two writers, and the words", () => {
   it("two writers: a window that opens a conversation in which a run works takes nothing and hears who it works for", async () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
-    await handOver(e, { conv: "c1" });
+    await handOver(e.id);
     const since = new Date(2026, 11, 18, 14, 2).getTime();
     await writeMark({ run: "r1", service: process.pid, agent_pid: null, endpoint: e.id, conv: "c1", for: "Sara", since });
     const b = await begin(e.id, "c1");

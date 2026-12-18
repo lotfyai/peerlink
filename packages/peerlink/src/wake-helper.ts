@@ -19,10 +19,11 @@ import path from "node:path";
 import type { Envelope } from "@peerlink/protocol";
 import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { pidAlive } from "./fsutil.ts";
+import { claudeBin, codexBin, opencodeBin, packageRoot, readRecord, whichBin } from "./install.ts";
 import { answer, done, failed, step, type Row } from "./say.ts";
 import { installService, removeService, serviceHost, serviceState, waitService, type ServiceHost } from "./service-install.ts";
 import { CAN_WAKE, WAKE_PROMPT, canWake } from "./wake.ts";
-import { RUN_ENV, askService, clock, isHeld, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type HeldGrant, type RunMark, type WakeAgent, type WakeRecord } from "./wake-store.ts";
+import { RUN_ENV, askService, clock, isHeld, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, takeEnded, updateWake, type HeldGrant, type RunMark, type WakeAgent, type WakeRecord } from "./wake-store.ts";
 
 /** The commands of this part, in one place (their final form comes from the command names of the release). */
 export const CMD = {
@@ -57,17 +58,12 @@ export const wakeAgentOf = (agent: string | null | undefined): WakeAgent | null 
 
 // ------------------------------------------------------------------ the background service: there only when needed
 
-/** Does any session of this computer need the service now? A strong row that a living helper holds, or a held record. */
+/** Does any session of this computer need the service now? A record with a grant: held, or with a living helper. */
 async function needed(): Promise<{ needed: boolean; off: boolean }> {
   const f = await loadWake();
   if (f.off) return { needed: false, off: true };
-  if (Object.values(f.sessions).some((r) => isHeld(r))) return { needed: true, off: false };
-  for (const e of await allEndpoints()) {
-    const agent = wakeAgentOf(e.agent);
-    if (!agent || !canWake(agent)) continue;
-    for (const [code, r] of Object.entries(rowsOf(e))) if (!code.startsWith("local:") && e.shares.includes(code) && isStrong(r) && typeof r.by === "number" && pidAlive(r.by)) return { needed: true, off: false };
-  }
-  return { needed: false, off: false };
+  const live = (r: WakeRecord): boolean => Object.keys(r.grants ?? {}).length > 0 && canWake(r.agent) && ((isHeld as (x: WakeRecord) => boolean)(r) || (typeof r.holder === "number" && pidAlive(r.holder)));
+  return { needed: Object.values(f.sessions).some(live), off: false };
 }
 
 /** The one line that says that peerlink put a background program on this computer, and how to stop it. */
@@ -129,7 +125,10 @@ export async function newWakeAddress(endpoint: string, lost: string[] = []): Pro
     if (!r) return;
     for (const code of lost) delete r.grants[code];
     r.wake = address = newWakeId();
-    if (r.held && !Object.keys(r.grants).length) delete r.held;
+    if (!Object.keys(r.grants).length) {
+      delete r.held;
+      delete r.holder;
+    }
   });
   void askService({ event: "Sync", endpoint }, 1500);
   return address;
@@ -147,8 +146,21 @@ export async function wakeFor(endpoint: string, code: string): Promise<{ wake?: 
   if (rec && isHeld(rec) && Object.hasOwn(rec.grants, code)) return { wake: rec.wake };
   const r = rowsOf(e)[code];
   if (!isStrong(r) || typeof r.by !== "number" || !pidAlive(r.by)) return {};
+  // (The helper that gave the row is the one that tells its sender: its grants go into the record now.)
+  if (r.by === process.pid) {
+    await noteGrants(endpoint, e.agent);
+    installedLine = (await syncService(null).catch(() => null)) ?? installedLine;
+  }
   const address = await wakeAddress(e, e.convs?.[0] ?? null);
   return address ? { wake: address } : {};
+}
+
+let installedLine: string | null = null;
+/** The line "peerlink now runs a small background service ...", when this helper installed it since the last call. */
+export function takeInstalledLine(name: string | null): string | null {
+  const l = installedLine;
+  installedLine = null;
+  return l ? l.replace(" for them ", ` for ${name ?? "them"} `) : null;
 }
 
 /** The people that still have a strong row in this session (they must learn its new second address). */
@@ -183,7 +195,10 @@ export async function forgetPerson(code: string): Promise<string[]> {
       if (!Object.hasOwn(r.grants, code)) continue;
       delete r.grants[code];
       r.wake = newWakeId();
-      if (r.held && !Object.keys(r.grants).length) delete r.held;
+      if (!Object.keys(r.grants).length) {
+        delete r.held;
+        delete r.holder;
+      }
       moved.push(r.endpoint);
     }
   });
@@ -193,38 +208,75 @@ export async function forgetPerson(code: string): Promise<string[]> {
 
 // ------------------------------------------------------------------ hand-over and take-back
 
-export interface CloseFacts {
-  conv: string | null;
-  /** The agent's program, as this helper found it (a full path), and peerlink's own launcher. */
-  bin?: string | null;
-  launcher?: string | null;
-  app?: string | null;
+/** What a run needs to start the same agent again: its program and peerlink's own launcher (paths, never a key). */
+async function runFacts(agent: WakeAgent): Promise<{ bin?: string; app?: string; env: Record<string, string> }> {
+  const env: Record<string, string> = {};
+  for (const k of RUN_ENV) if (process.env[k]) env[k] = process.env[k]!;
+  const rec = await readRecord().catch(() => null);
+  if (rec?.launcher) env.PEERLINK_LAUNCHER = rec.launcher;
+  let bin: string | undefined;
+  try {
+    const name = agent === "claude-code" ? claudeBin() : agent === "codex" ? codexBin() : agent === "opencode" ? opencodeBin() : null;
+    bin = name ? whichBin(name) : undefined;
+  } catch {
+    /* not found now: the run looks for it by its name */
+  }
+  let app = rec?.app;
+  try {
+    app ??= packageRoot();
+  } catch {
+    /* the source tree of a test */
+  }
+  return { ...(bin ? { bin } : {}), ...(app ? { app } : {}), env };
 }
 
 /**
- * The window closes in the normal way: this helper hands its own strong rows of people over to the service. Returns the
- * codes that were handed over (their senders are not told "asked first again"). Nothing is handed over when the
- * background work is off, the agent cannot be woken, or the conversation is not known.
+ * The strong rows of people that THIS helper holds in this session, written into the session's record (it is the only
+ * writer of grants there). Called whenever they can have changed, so that the record is true while the window is open.
+ * `agent`: the helper's own agent, when the session's entry does not say it. Returns the codes.
  */
-export async function handOver(e: Endpoint | null, facts: CloseFacts, helper = process.pid): Promise<Set<string>> {
-  const kept = new Set<string>();
-  const agent = wakeAgentOf(e?.agent);
-  if (!e || !agent || !canWake(agent) || !facts.conv) return kept;
-  const grants = ownGrants(e, helper);
-  if (!Object.keys(grants).length) return kept;
-  const env: Record<string, string> = {};
-  for (const k of RUN_ENV) if (process.env[k]) env[k] = process.env[k]!;
-  if (facts.launcher) env.PEERLINK_LAUNCHER = facts.launcher;
+export async function noteGrants(endpoint: string, agentHint?: string | null, helper = process.pid): Promise<string[]> {
+  const e = await sessionById(endpoint);
+  const agent = wakeAgentOf(e?.agent ?? agentHint);
+  if (!e || !agent) return [];
+  const grants = canWake(agent) && e.convs?.[0] ? ownGrants(e, helper) : {};
+  const facts = Object.keys(grants).length ? await runFacts(agent) : null;
   await updateWake((f) => {
-    if (f.off) return;
-    const r = (f.sessions[e.id] ??= { endpoint: e.id, name: e.name, conv: facts.conv!, dir: e.dir, agent, wake: newWakeId(), grants: {} });
-    Object.assign(r, { name: e.name, conv: facts.conv!, dir: e.dir, agent, grants, held: Date.now(), env, ...(facts.bin ? { bin: facts.bin } : {}), ...(facts.app ? { app: facts.app } : {}) });
-    for (const code of Object.keys(grants)) kept.add(code);
+    const r = f.sessions[e.id];
+    if (f.off || !facts) {
+      // No strong row of this helper (any more): a record that it wrote has none either.
+      if (r && (r.holder === helper || r.holder === undefined) && !r.held) {
+        r.grants = {};
+        delete r.holder;
+      }
+      return;
+    }
+    const rr = (f.sessions[e.id] ??= { endpoint: e.id, name: e.name, conv: e.convs![0]!, dir: e.dir, agent, wake: newWakeId(), grants: {} });
+    Object.assign(rr, { name: e.name, conv: e.convs![0]!, dir: e.dir, agent, grants, holder: helper, ...facts });
+    delete rr.held;
+  });
+  return Object.keys(grants);
+}
+
+/**
+ * This helper closes its window in the normal way and has the time to say so itself (Codex keeps the helper; a terminal that
+ * closes): the record is the service's from now on. Returns the codes that were handed over.
+ */
+export async function handOver(endpoint: string, agentHint?: string | null, helper = process.pid): Promise<Set<string>> {
+  const codes = await noteGrants(endpoint, agentHint, helper);
+  if (!codes.length) return new Set();
+  const kept = new Set<string>();
+  await updateWake((f) => {
+    const r = f.sessions[endpoint];
+    if (!r || f.off || r.holder !== helper) return;
+    r.held = Date.now();
+    delete r.holder;
+    for (const c of Object.keys(r.grants)) kept.add(c);
   });
   if (!kept.size) return kept;
   // The service must run to hold it. It reads the file by itself; the call only makes it faster.
   if (!serviceInfo()) await syncService().catch(() => null);
-  await askService({ event: "Sync", endpoint: e.id }, 2000);
+  await askService({ event: "Sync", endpoint }, 2000);
   return kept;
 }
 
@@ -260,6 +312,8 @@ export interface Begin {
  */
 export async function begin(endpoint: string, conv: string | null): Promise<Begin> {
   const none: Begin = { run: null, busy: null, adopted: [] };
+  // (The word of an agent's end hook that no service took yet.)
+  await takeEnded().catch(() => 0);
   const f = await loadWake();
   const rec = f.sessions[endpoint];
   if (!rec) {
@@ -276,15 +330,22 @@ export async function begin(endpoint: string, conv: string | null): Promise<Begi
   const mine = process.env.PEERLINK_WAKE_RUN;
   if (mark && mine && mark.run === mine) return { run: mine, busy: null, adopted: [] };
   if (mark && (!conv || conv === rec.conv)) return { run: null, busy: { for: mark.for, since: mark.since }, adopted: [] };
-  if (!isHeld(rec) || !conv || conv !== rec.conv) return none;
-  // A window has the conversation again: its helper holds the rows from now on.
+  if (!isHeld(rec) || !conv || conv !== rec.conv) {
+    // A helper that held grants here is gone, and nobody said that its window ended in the normal way (it was killed, or
+    // the keeper started it again): its rows ended with it.
+    if (typeof rec.holder === "number" && rec.holder !== process.pid && !pidAlive(rec.holder) && !rec.held)
+      await updateWake((f) => {
+        const r = f.sessions[endpoint];
+        if (r && r.holder === rec.holder && !r.held) {
+          r.grants = {};
+          delete r.holder;
+        }
+      });
+    return none;
+  }
+  // A window has the conversation again: its helper holds the rows from now on, and the service lets the session go.
   const adopted = await adopt(endpoint, rec.grants);
-  await updateWake((f) => {
-    const r = f.sessions[endpoint];
-    if (!r) return;
-    delete r.held;
-    r.grants = {};
-  });
+  await noteGrants(endpoint, rec.agent);
   void askService({ event: "Sync", endpoint }, 1500);
   return { run: null, busy: null, adopted };
 }
@@ -403,6 +464,7 @@ export async function serviceStop(host: ServiceHost = serviceHost()): Promise<st
     for (const r of Object.values(f.sessions)) {
       r.grants = {};
       delete r.held;
+      delete r.holder;
       r.wake = newWakeId();
     }
   });
