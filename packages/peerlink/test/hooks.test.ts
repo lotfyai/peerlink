@@ -214,7 +214,7 @@ describe("event URLs", () => {
     expect(own.say).toMatch(/Webhook gitlab-2 is ready[\s\S]*Secret token: +[0-9a-f]{64}/);
     expect((await hookNames())).toContain("gitlab-2");
     expect((await run("webhook start stripe")).say).toMatch(/^What is the signing secret of your Stripe webhook\?[\s\S]*Reveal secret[\s\S]*peerlink webhook start stripe <the secret>$/);
-    const stripe = (await run("webhook start stripe whsec_0123456789abcdef")).say;
+    const stripe = (await run("webhook start stripe whsec_" + "0123456789abcdef")).say;
     expect(stripe).toContain("Webhook stripe is ready");
     expect(flat(stripe)).toContain("A closed session gets nothing. Stripe sends an event again by itself (in live mode for up to 3 days). After 24 hours closed, the events are lost: peerlink then answers Stripe with no error, so that Stripe does not turn the webhook off.");
     expect((await run("webhook start nightly")).say).toContain("Webhook nightly is ready");

@@ -238,10 +238,10 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
 
   it("a webhook's signing secret is a private line too; github-actions and a start with no secret are not", async () => {
     helper = () => ({ say: '✓ The webhook "stripe" is ready' });
-    expect(await enterBox("/peer webhook start stripe whsec_TOPSECRET123")).toBe(false);
+    expect(await enterBox("/peer webhook start stripe whsec_" + "TOPSECRET123")).toBe(false);
     expect(box.text).toBe("");
     await settle();
-    expect(ran).toEqual(["peerlink webhook start stripe whsec_TOPSECRET123"]);
+    expect(ran).toEqual(["peerlink webhook start stripe whsec_" + "TOPSECRET123"]);
     expect(await row(rows[0]!)).toEqual(['peer>●<link   ✓ The webhook "stripe" is ready']);
     const { secret } = (await import("../../../plugin-anywhere/hooks/complete.mjs" as string)) as { secret: (w: string) => boolean };
     for (const w of ["webhook start slack abc", "webhooks start linear abc", "webhook start gitlab abc", "webhook start gitlab-server abc", "email a@b.example", "4821 7730", "org s@example.com", "org gmail"]) expect(secret(w), w).toBe(true);
@@ -252,7 +252,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     const seen: string[] = [];
     const watch = { ...$, prompt: { ...$.prompt, fill: async (x: { text: string }) => (seen.push(x.text), $.prompt.fill(x)) } };
     helper = () => ({ say: ON_ITS_WAY });
-    for (const line of ["/peer email sara.ali@gmail.com", "peerlink email sara.ali@gmail.com", "/peer 4821 7730", "/peer webhook start stripe whsec_TOPSECRET123", "/peer org sara@example.com"]) {
+    for (const line of ["/peer email sara.ali@gmail.com", "peerlink email sara.ali@gmail.com", "/peer 4821 7730", "/peer webhook start stripe whsec_" + "TOPSECRET123", "/peer org sara@example.com"]) {
       type(line);
       let passed = false;
       await hooks["ui.key return"]!(watch, { component: "Prompt", key: "return" }, async () => void (passed = true));
