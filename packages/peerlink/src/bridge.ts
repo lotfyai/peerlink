@@ -37,6 +37,8 @@ export interface HookSignal {
   prompt_hash?: string;
   /** RunCommand: the words are in this private file in peerlink's run folder (a big paste); read once, then deleted. */
   args_file?: string;
+  /** RunCommand: the whole prompt was only the 8 digits of a mail code, and this conversation waits for one (org.ts). */
+  bare_code?: boolean;
   /** RunCommand: the user typed "peerlink" before the command (then line breaks in a message are the message's). */
   prefixed?: boolean;
   /** The helper read the saved marks of scheduled prompts for this signal (session-app.ts onHookSignal). */

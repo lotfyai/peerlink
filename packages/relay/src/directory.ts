@@ -7,13 +7,15 @@
 //   approximate daily usage counters for GET /stats (one row per day)
 // Secrets, tokens and IP addresses are stored only as SHA-256 hashes.
 import { DurableObject } from "cloudflare:workers";
-import { FREE_PLAN, PAID_PLAN, SKELETON_RULE, normalizeCode, usernameSkeleton } from "@peerlink/protocol";
+import { FREE_PLAN, PAID_PLAN, SKELETON_RULE, mailPartOf, normalizeCode, usernameSkeleton, type MailPart } from "@peerlink/protocol";
 import { GLOBAL, codeShard, global, keyShard, nameShard, names } from "./shards.ts";
 import type { Env } from "./util.ts";
 import { limitsFromEnv, netFactor, utcDay } from "./util.ts";
 import { dayOf, learn, levelOf, modeOf, periodOf, type Level } from "./month.ts";
 import { reservedUsername } from "./usernames.ts";
 import type { EmailPlace, EmailState } from "./email.ts";
+import { OrgBook, type OrgAsk } from "./org-book.ts";
+import { OrgMail, orgMailTables, type OrgMailAnswer } from "./org-mail.ts";
 
 export type Counters = Record<string, number>;
 
@@ -81,8 +83,8 @@ const EMAIL_KEEP_MS = 7 * DAY_MS;
 /** Mails to one mailbox: nobody can fill a stranger's mailbox. */
 const MAILS_TO_HOUR = 3;
 const MAILS_TO_DAY = 5;
-/** The two halves of the daily budget. "login" comes with the second computer. */
-export type MailHalf = "new" | "login";
+/** The three parts of the daily budget (limits.ts, mailPartOf). "login" comes with the second computer. */
+export type MailHalf = MailPart;
 /** "active": checked. "old": replaced, can come back until `until`. "left": the person left peerlink. `until` of an active one: it is removed then. */
 type EmailRow = { exact: string; base: string; person: string; state: "active" | "old" | "left"; at: number; until: number };
 
@@ -141,6 +143,7 @@ export class Directory extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS mails_to (base TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS mails_to_base ON mails_to (base);
         CREATE TABLE IF NOT EXISTS email_key (id INTEGER PRIMARY KEY, check_hash TEXT NOT NULL);`);
+    if (this.shard === GLOBAL) orgMailTables(this.sql);
   }
 
   // ---------------------------------------------------------------- from one object to many, and the way back
@@ -585,22 +588,26 @@ export class Directory extends DurableObject<Env> {
     }
   }
 
-  /** One mail more, when every limit allows it (counted in one step). "address": do not send, and do not say it. */
+  /**
+   * One mail more, when every limit allows it (counted in one step). "address": do not send, and do not say it. An org mail
+   * has its own part of the day and its own number for a network (a whole office is behind one address); the number for one
+   * account and the number for one mailbox are shared with the mails of a username.
+   */
   async mailReserve(half: MailHalf, person: string, base: string, ipHash: string): Promise<"ok" | "code" | "network" | "budget" | "address"> {
     const l = limitsFromEnv(this.env);
     const now = Date.now();
     this.sql.exec("DELETE FROM mails_to WHERE at < ?", now - DAY_MS);
     const n = (k: string) => this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:${k}`).toArray()[0]?.n ?? 0;
+    const [ipKey, ipMax] = half === "org" ? ["mail-org-ip:", l.orgMailsPerIpDay] : ["mail-ip:", l.mailsPerIpDay];
     if (n(`mail-code:${person}`) >= l.mailsPerCodeDay) return "code";
-    if (!this.countNets("mail-ip:", ipHash, l.mailsPerIpDay, false)) return "network";
-    // Two halves: an attack with new addresses leaves the logins open, and the other way round.
-    const half_ = Math.max(1, Math.floor(l.mailsPerDay / 2));
-    if (n(`mail:${half}`) >= half_) {
+    if (!this.countNets(ipKey, ipHash, ipMax, false)) return "network";
+    // Parts: an attack with new addresses leaves the org codes and the logins open, and the other way round.
+    if (n(`mail:${half}`) >= mailPartOf(l.mailsPerDay, half)) {
       await this.mailAlert(half, 100);
       return "budget";
     }
     this.countToday(`mail-code:${person}`, Infinity);
-    this.countNets("mail-ip:", ipHash, l.mailsPerIpDay);
+    this.countNets(ipKey, ipHash, ipMax);
     // By "base": "sara+1@", "sara+2@" are one person's mailbox.
     const to = this.sql.exec<{ at: number }>("SELECT at FROM mails_to WHERE base = ?", base).toArray();
     if (to.length >= MAILS_TO_DAY || to.filter((r) => r.at > now - 3600_000).length >= MAILS_TO_HOUR) return "address";
@@ -609,26 +616,74 @@ export class Directory extends DurableObject<Env> {
     return "ok";
   }
 
-  /** A mail of the relay's daily budget (the operator hears at 70%). */
-  async mailCount(half: MailHalf): Promise<void> {
-    this.countToday(`mail:${half}`, Infinity);
+  /**
+   * A mail of the relay's daily budget (the operator hears at 70%). false: this part of the day is used up, and the mail
+   * must not go out. EVERY mail is counted here before it leaves: only so a month stays under what the plan includes.
+   */
+  async mailCount(half: MailHalf): Promise<boolean> {
+    const max = mailPartOf(limitsFromEnv(this.env).mailsPerDay, half);
+    if (!this.countToday(`mail:${half}`, max)) {
+      await this.mailAlert(half, 100);
+      return false;
+    }
     const n = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:mail:${half}`).toArray()[0]?.n ?? 0;
-    if (n >= 0.7 * Math.max(1, Math.floor(limitsFromEnv(this.env).mailsPerDay / 2))) await this.mailAlert(half, 70);
+    if (n >= 0.7 * max) await this.mailAlert(half, 70);
+    return true;
+  }
+
+  /** A counted mail of a part did not go out. */
+  mailBack(half: MailHalf): void {
+    this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - 1) WHERE k = ?", `${utcDay()}:mail:${half}`);
   }
 
   /** The mail did not go out: this try does not count. */
   mailRefund(half: MailHalf, person: string, base: string, ipHash: string): void {
     const day = utcDay();
-    for (const k of [`mail:${half}`, `mail-code:${person}`, ...ipHash.split(",").map((h) => `mail-ip:${h}`)]) this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - 1) WHERE k = ?", `${day}:${k}`);
+    for (const k of [`mail:${half}`, `mail-code:${person}`, ...ipHash.split(",").map((h) => `${half === "org" ? "mail-org-ip:" : "mail-ip:"}${h}`)]) this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - 1) WHERE k = ?", `${day}:${k}`);
     this.sql.exec("DELETE FROM mails_to WHERE rowid = (SELECT MAX(rowid) FROM mails_to WHERE base = ?)", base);
+  }
+
+  // ---------------------------------------------------------------- org mails (org-mail.ts)
+
+  private orgMailDesk: OrgMail | undefined;
+  private get orgMail(): OrgMail {
+    return (this.orgMailDesk ??= new OrgMail({
+      sql: this.sql,
+      limits: () => limitsFromEnv(this.env),
+      countOf: (k) => this.countOf(k),
+      countNets: (prefix, nets, max, add) => this.countNets(prefix, nets, max, add),
+      countToday: (k, max) => this.countToday(k, max),
+      mailCount: () => this.mailCount("org"),
+      alert: (level) => this.mailAlert("org", level),
+    }));
+  }
+  /** One org mail more, when every limit allows it (org-mail.ts). */
+  orgMailReserve(person: string, base: string, nets: string, o: { work: number; need: number; cleanAccount: boolean }): Promise<OrgMailAnswer> {
+    return this.orgMail.reserve(person, base, nets, o);
+  }
+  /** An org mail did not go out: this try does not count. */
+  orgMailRefund(person: string, base: string, nets: string, real: boolean): void {
+    this.orgMail.refund(person, base, nets, real);
+  }
+  /** The right code of an org mail came. */
+  orgMailAnswered(base: string, nets: string, day: string): void {
+    this.orgMail.answered(base, nets, day);
   }
 
   /** Once a day for each half and level. */
   private async mailAlert(half: MailHalf, level: 70 | 100): Promise<void> {
     if (!this.countToday(`mail-alert:${half}:${level}`, 1)) return;
-    const what = half === "new" ? "mails to new addresses" : "mails for logins";
+    const what = half === "new" ? "mails to new addresses" : half === "org" ? "mails with an org code" : "mails for logins";
     const text = `The relay used ${level}% of today's ${what} (LIMITS mailsPerDay). ${level < 100 ? "At 100%, peerlink sends no more of them until 00:00 UTC." : "peerlink sends no more of them until 00:00 UTC."}`;
-    await this.tellOperator(text, { percent: level, metric: half === "new" ? "mails_new" : "mails_login", level });
+    await this.tellOperator(text, { percent: level, metric: half === "new" ? "mails_new" : half === "org" ? "mails_org" : "mails_login", level });
+  }
+
+  // ---------------------------------------------------------------- orgs (o-..; org-book.ts)
+
+  private book: OrgBook | undefined;
+  /** One door for every question about the members of an org. Only another object of this relay can knock (a Durable Object has no public door). */
+  org(ask: OrgAsk): Promise<unknown> {
+    return (this.book ??= new OrgBook(this.sql, this.env, this.shard)).run(ask);
   }
 
   private async tellOperator(text: string, data: Record<string, string | number>): Promise<void> {

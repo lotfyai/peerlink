@@ -10,6 +10,7 @@
 //   accept <link>                     accept an invite link
 //   username [<name>]                 my username: show it, or choose it (one time, it never changes)
 //   email [<address>|off], <8 digits>  the checked mail address of my username (typed only, email.ts)
+//   org [all|<address>|leave [<name>]|prove]   my org: the list of colleagues, join, leave (org-command.ts)
 //   accept|deny <code>                answer a contact request
 //   block|unblock|remove <name>       stop a contact, undo it, delete a contact
 //   message <name>: <text>            send to the session they shared (one: there; several: choose)
@@ -43,6 +44,7 @@ import type { Wish } from "./wish.ts";
 import { rowLabel, rowWords, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
+import { askedText, codeLine, colleague, colleagueSaved, orgCommand, orgRow, ownLine as ownsLine, sameName } from "./org-command.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
 /** Plain words for a message timeline state. */
@@ -109,6 +111,8 @@ async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   const list = await loadContacts();
   // Only people here: a session of mine with the same name is not a contact.
   const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
+  // (A colleague of my org with the same username and another code: peerlink never guesses which one is meant.)
+  if (exact.length === 1) sameName(app, list.find((c) => isPerson(c, exact[0]!.contact_id))!, words);
   if (exact.length === 1) return list.find((c) => isPerson(c, exact[0]!.contact_id))!;
   if (exact.length > 1) throw new UserError(`"${words}" could mean more than one contact (${exact.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
   const blocked = nameMatches(list.filter((c) => c.blocked), words).exact[0];
@@ -120,6 +124,10 @@ async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   const part = words.split(/\s*[,،;]\s*|\s+(?:and|و)\s+|\s+/)[0]!;
   if (part !== words && nameMatches(list, part).exact.length === 1)
     throw new UserError(`"${words}" is not one contact, so nothing was done. Type one name: peerlink message ${short(nameMatches(list, part).exact[0]!)}: <text>${/[,،;]|\sand\s/.test(words) ? " (then the same for the next person)" : ""}`);
+  // A name of my org list: my own line that names a colleague makes that colleague a contact on my side (org-command.ts).
+  // An individual, and a name of another org, get the answer below as before.
+  const fromList = !r.exact.length && !r.similar.length ? await colleague(app, words) : null;
+  if (fromList) return fromList;
   throw new UserError(`${words} is not a contact yet. To connect with a person: peerlink invite`);
 }
 
@@ -130,6 +138,11 @@ async function whoList(app: SessionApp): Promise<Record<string, unknown>> {
     return { say: (await loadContacts()).some((c) => !c.blocked) ? "No contact shared a session with you yet. To ask for one: peerlink ask <name> for access" : "You have no contacts yet. To invite someone: peerlink invite" };
   const question = "Who gets the message?";
   return { say: question, choose: { question, options } };
+}
+
+/** A name of my org list, only looked at: nothing is saved. */
+async function peek(app: SessionApp, words: string): Promise<Contact | null> {
+  return colleague(app, words, true).catch(() => null);
 }
 
 /** One contact by its exact name or code, blocked or not (block, unblock, remove). */
@@ -193,9 +206,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   const gone = goneAnswer(input);
   if (gone) return { status: "not_done", say: gone };
   // The 8 digits from a mail ("peerlink 4821 7730"), before the rows of a list ("peerlink 2").
-  if (mailCodeOf(input.replace(/^\s*peerlink\s+/i, ""))) return app.emailWords(input.replace(/^\s*peerlink\s+/i, ""), typed);
+  if (mailCodeOf(input.replace(/^\s*peerlink\s+/i, ""))) return codeLine(app, input.replace(/^\s*peerlink\s+/i, ""), typed);
   // The person's own line: the hook handed it over, or the agent passed on exactly what the person typed.
   const ownLine = typed || app.typedCommand(input);
+  // Only the person's own line (or their yes) makes a colleague of the org list a contact; before that a name is only looked at.
+  ownsLine(app, agreed || ownLine);
   if (ownLine) input = await fromNumber(app, input);
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
@@ -325,8 +340,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (link && !link.implicit) return { say: `${link.name} is your other session, connected already. To send it a message: peerlink message ${link.name}: <text>` };
     const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
     const known = r.exact.length === 1 ? (await loadContacts()).find((c) => isPerson(c, r.exact[0]!.contact_id)) : undefined;
-    // (New keys: a new link is the way to connect again.)
-    if (known && !known.key_mismatch && !known.key_confirm) return { say: `${known.name} is already a contact. To send a message: peerlink message ${short(known)}: <text>\nTo let ${known.name} send to this session too, type in it: peerlink share with ${short(known)}` };
+    // (New keys: a new link is the way to connect again. Keys that nobody checked, as a colleague's from the org list: a link checks them.)
+    if (known && !known.key_mismatch && !known.key_confirm && known.verified !== "unverified") return { say: `${known.name} is already a contact. To send a message: peerlink message ${short(known)}: <text>\nTo let ${known.name} send to this session too, type in it: peerlink share with ${short(known)}` };
     const r2 = await invite(app, known);
     // (Words are not a name: the contact gets the username of the person who accepts.)
     return known ? r2 : { ...r2, say: `${String(r2.say)}\n  "${rest1}" is not saved: each person has their own username.` };
@@ -439,6 +454,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest1);
     const what = (as?.[1] ?? rest1).trim();
     if (parseAddress(what)) return as ? contactRequest(app, what, true, as[2]) : { say: `A contact needs a name.\n\n  Type a name for this person: peerlink accept ${what} as <name>` };
+    // "accept omar": omar is in my org list. My own line makes omar a contact on my side.
+    const named = /^@?[a-z][a-z0-9-]{3,19}$/i.test(what) ? await colleague(app, what) : null;
+    if (named) return { say: colleagueSaved(named) };
     // A "yes" behind the link is no answer: whoever wrote the link wrote it too. The question about another server comes
     // first, and its answer is a line of its own ("peerlink yes <host>").
     return app.acceptInvite(what.replace(/\s+yes$/i, ""));
@@ -447,6 +465,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "invite" && /^off(?:\s|$)/i.test(rest1)) return uninvite(app, rest1.replace(/^off\s*/i, ""));
   if (first === "uninvite") return newName(await uninvite(app, rest1), "peerlink invite off", typed);
   if (first === "email") return app.emailWords(rawRest, typed);
+  if (first === "org") return orgCommand(app, rest1, typed);
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
   if (first === "deny" && parseAddress(rest1)) return contactRequest(app, rest1, false);
   if (first === "block" || first === "unblock" || first === "remove") {
@@ -455,6 +474,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const addr = parseAddress(who);
     // A code that is not a contact can be blocked too (its contact requests stop).
     if (first === "block" && addr && !(await loadContacts()).some((c) => isPerson(c, addr.code))) return app.block(addr.code);
+    // A name of my org list that is no contact: the block goes by its code, and it stops that colleague's notices.
+    const listed = first === "block" && nameMatches(await loadContacts(), who).exact.length === 0 ? await peek(app, who) : null;
+    if (listed) return app.block(listed.code);
     const c = await anyContact(who);
     return first === "block" ? app.block(c.code) : first === "unblock" ? app.unblock(c) : app.removeContact(c);
   }
@@ -500,6 +522,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     }
     const c = await oneContact(app, rest1);
     const sent = await app.sendControl(c, "access_request");
+    // A colleague whose side nobody checked yet: the server gives one answer in every case, so this says only what is sure.
+    if (sent.status === "request_sent" && c.org && c.verified === "unverified") return { say: askedText(c.name) };
     if (sent.status === "request_sent")
       return { say: `${c.name} does not have you as a contact any more, so nothing was asked. Connect again: make a link with: peerlink invite` };
     await updateState((s) => {
@@ -699,7 +723,9 @@ async function sharePeople(app: SessionApp, words: string): Promise<{ people: Co
   const known = (await loadContacts()).filter((c) => !c.blocked);
   const said = rowWords(words);
   if (said.row && said.names && nameMatches(known, words).exact.length !== 1) return { people: await contactsIn(app, said.names), row: said.row };
-  return { people: await contactsIn(app, words), row: null };
+  const people = await contactsIn(app, words);
+  // Colleagues from the org list whose keys nobody checked: only "Ask first" is possible, so the three rows are not asked.
+  return { people, row: people.length && people.every((c) => c.org && c.verified === "unverified") ? "ask" : null };
 }
 
 /** "docs", "docs it's me": another session of mine on this computer (and no contact with that name), or null. */
@@ -791,6 +817,8 @@ async function share(app: SessionApp, names: string, typed = false): Promise<Rec
     if (!typed) await app.listFromAgent(r, !(await app.asked({ act: "open", who: picked.map((c) => c.name) })));
     return r;
   }
+  // (A colleague of the org list that is only looked at, not saved: sharing needs the person's own line.)
+  if (picked.some((c) => !c.sign_pk)) return { say: `${picked.find((c) => !c.sign_pk)!.name} is not a contact yet. To connect with a person: peerlink invite` };
   const one = picked.length === 1 ? short(picked[0]!) : "<name>";
   const shared = await app.shareWith(picked, row);
   // Somebody asked for access before: this is the yes.
@@ -964,7 +992,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   for (const { first: o, n } of grouped(good, (x) => `${whereOf(x)}|${stateOf(x)}`).slice(0, all ? 20 : 1)) rows.push(["Last message", `${whereOf(o)}, ${stateOf(o)}, ${ago(o.sent_at)}${times(n)}`]);
   for (const f of (st.files_sent ?? []).slice(-3).reverse()) if (all || f.state === "uploaded") rows.push(["Files", `${f.name} to ${f.to_name}: ${f.state === "uploaded" ? "not downloaded yet" : `${f.state}${f.note ? `, ${f.note}` : ""}`}`]);
   if (all) {
-    rows.push(["Blocked", blocked.map((c) => c.name)], ["You are", st.username ?? null], ["Ended invites", invites.length > open ? String(invites.length - open) : null]);
+    rows.push(["Blocked", blocked.map((c) => c.name)], ["You are", st.username ?? null], ["Org", await orgRow(app)], ["Ended invites", invites.length > open ? String(invites.length - open) : null]);
     // Started in a subfolder or a worktree: another session than the project's own one.
     const near = ep && !who.length ? (await allEndpoints()).find((e) => e.id !== ep.id && e.dir !== ep.dir && e.shares.length && !e.parked && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir))) : undefined;
     if (near) rows.push(["Near this folder", `${near.name} is shared with ${and(near.shares.map(nameOf))}`]);

@@ -65,8 +65,12 @@ function main(input) {
   // Sessions of peerlink 0.2.x have their own fast path; a shell that Codex started for the model: nobody typed this.
   if (process.env.PEERLINK_LAUNCHER || process.env.CODEX_TOOL_CALL_ID) return;
   if (codex && awake(input)) return;
+  // A prompt of only 8 digits, while a code of a mail waits for this account (run/code-open, or the older
+  // run/code-<conversation>): the runner takes it as that code. With no such file the line goes to the model as before.
+  const { prompt, session_id: id } = JSON.parse(input);
+  const bare = typeof prompt === "string" && /^\s*[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7}\s*$/u.test(prompt) && (existsSync(path.join(home, "run", "code-open")) || (typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id) && existsSync(path.join(home, "run", `code-${id}`))));
   // ("/peer status", "/peer-share sara": Claude Code. "$peerlink-message" is a row of Codex's "$" list.)
-  if (!/^\s*(?:peerlink(?:\s|$)|\/peer(?:[\s-]|$)|\$peerlink(?:[\s:-]|$)|peer\s+accept\s+https:\/\/peerlink-cli\.com\/i\/)/i.test(String(JSON.parse(input).prompt ?? ""))) return;
+  if (!bare && !/^\s*(?:peerlink(?:\s|$)|\/peer(?:[\s-]|$)|\$peerlink(?:[\s:-]|$)|peer\s+accept\s+https:\/\/peerlink-cli\.com\/i\/)/i.test(String(prompt ?? ""))) return;
   try {
     if (loadedHere()) return;
   } catch {

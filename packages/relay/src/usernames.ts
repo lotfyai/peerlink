@@ -21,6 +21,8 @@ const WORDS = new Set(
     "inbox msg save org mcp list always always-allow ask-first its-me mine myself service chat-app " +
     // words inside commands, and words for nobody in particular
     "again all and anybody anyone everybody everyone for from her him new nobody none not old one person run she someone somebody the them they this to who with yes you your " +
+    // words of an org ("peerlink org leave")
+    "orgs company leave join member members colleague individual paid plan " +
     // fake mail, and file names that Windows cannot make
     "abuse no-reply aux con nul prn"
   ).split(" "),

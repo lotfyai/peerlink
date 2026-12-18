@@ -18,6 +18,8 @@ import { loadState } from "./store.ts";
 import { emailCode, emailNow, emailReport, emailStart } from "./email.ts";
 import { FOR_EVER, claimUsername, fetchUsername, neverChanges, usernameProblem, type Username } from "./usernames.ts";
 import { usernameLike, usernameOf } from "@peerlink/protocol";
+import { localStays, orgAtSetup, orgScreen } from "./org-terminal.ts";
+import type { OrgIo } from "./org.ts";
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode"];
 
@@ -158,7 +160,14 @@ export async function runSetup(typed: string[]): Promise<void> {
   // An agent that is too old was left out while the other one works: say it.
   const warnings = [...(found?.old ?? []).map((o) => `${o}. Then run setup again.`), ...(r.warnings ?? [])];
   if (r.ok && tty) compact?.clear();
+  const before = r.ok ? await loadState().catch(() => null) : null;
   const username = r.ok ? await chooseUsername(wantedName, tty) : { lines: [] };
+  // One line after the username: the work mail address (Enter keeps Individual). Setup's own work is complete before it,
+  // and it never fails because of this step. Only at the setup that chose the username (a second setup does not ask again),
+  // or while a code of an org mail still waits. Not with --username (a script).
+  if (r.ok && tty && wantedName === undefined && username.name && (!before?.username || before.org?.open)) {
+    if (await orgAtSetup(terminalIo(), tty)) line();
+  }
   // A server with no usernames, and nobody chose the name that contacts see.
   const notes = [...(r.notes ?? []), ...username.lines, ...(r.nameIsLogin && username.name === undefined && !username.lines.length ? [`Your contacts see the name "${r.name}". To change it: peerlink setup --name <name>`] : [])];
   // peerlink commands in every Claude Code and Codex session: added in setup's main step (no question).
@@ -350,7 +359,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
     for (const l of wrap(
       `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
         args.includes("--local")
-          ? "Your peerlink account stays on the server (--local): peerlink does not contact the server."
+          ? `Your peerlink account stays on the server (--local): peerlink does not contact the server.${saved?.org && !saved.org.open ? ` ${localStays(username)}` : ""}`
           : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""}${email && !args.includes("--forget") ? " The server keeps a coded form of your checked mail address; to delete that too, run: peerlink uninstall --forget" : ""}`
       }`,
     ))
@@ -402,6 +411,29 @@ export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<S
   // What waited at the server counts for this command too (Sara shared a session a moment ago).
   await app.caughtUp();
   return app;
+}
+
+/** How a terminal asks one line and shows an answer (org.ts): the answer in the one form, painted where the window can. */
+function terminalIo(): OrgIo {
+  return {
+    ask: (question) => askLine(question),
+    show: (text) => {
+      // A screen (a result, then facts) stands alone; a sentence is one line.
+      if (text.includes("\n")) process.stdout.write(`\n${paintAnswer(clearLines(text))}\n\n`);
+      else for (const l of wrap(text)) line(l);
+    },
+    busy: async (label, work) => {
+      const s = step(label);
+      return work.finally(() => s.clear());
+    },
+  };
+}
+
+/** `peerlink org` and `peerlink org <address>` in a terminal: the list, or the two questions (the code question stays open). */
+export async function orgInTerminal(address?: string): Promise<void> {
+  line();
+  await orgScreen(terminalIo(), address);
+  line();
 }
 
 /**

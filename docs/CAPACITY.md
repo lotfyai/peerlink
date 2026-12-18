@@ -46,7 +46,8 @@ Assumed for one active person and day: 10 logins, 60 turns of an agent, 20 messa
 - **Now:** the counters are the busiest shared object, with 1,000 calls a second at about 10,000 messages a second. One million active people a day are about 700 messages a second in the busiest hour. Before that number, the cost and the two limits below count.
 - **Files:** all waiting files together, 5 GB (`LIMITS` `bucketBytes`). A file waits until it is downloaded, at most 24 hours.
 - **One address** (one office, one mobile network that hides many people behind one IPv4 address): registered people together 3,000 requests a minute and 40,000 a day, and 80,000 calls inside their mailboxes: enough for more than 1,000 active people. Requests of nobody known: 300 a minute and 5,000 a day. New people from one address: 100 sign-ups and 20 new usernames a day (`newCodesPerIpDay`, `newUsernamesPerIpDay`). For a launch in a country where mobile networks share addresses, 20 usernames is the first limit that people meet.
-- **Mail:** 90 a day, so a month stays under the 3,000 that Workers Paid includes (`mailsPerDay`), when the verified email is on.
+- **Mail:** 90 a day, so a month stays under the 3,000 that Workers Paid includes (`mailsPerDay`), when the verified email is on. Three parts, so that an attack on one leaves the others: 25 for the mail of a username, 40 for org codes, 25 for logins. Every mail is counted before it leaves. Of the 40 org codes, 16 are kept for a clean request with more work, so outsiders cannot use up the day (SECURITY.md, "Mail as a target").
+- **Orgs:** a look at the list is two object requests (the member's mailbox and the org's object); an account has 10 a day. The lists of public mail domains add 772 KiB to the Worker (281 KiB compressed).
 
 ## At a limit
 

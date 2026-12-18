@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -176,11 +176,16 @@ async function main() {
         block(unknownWord(first[1], first[2].split("\n")[0] ?? ""), true);
         return;
       }
+      // A line of only 8 digits, typed while a code of a mail waits for this account (the address was typed in any
+      // conversation, in a terminal or at setup): it is that code, and the model reads neither the line nor the answer.
+      // With no open code, a line of digits goes to the model as before. (The one line with no root that peerlink takes
+      // besides the pasted invite: the owner's order for the code of a mail, DESIGN-org 6.2 and F-O01.)
+      const bare = helper !== null && bareCode(input.prompt) && codeWaits(input.session_id) && userTyped(input.prompt);
       // A word that peerlink has no more ("peerlink task sara: ..."): the helper answers it with one fixed text.
       const gone = goneLine(said);
-      const typedPeerlink = Boolean(gone) || AFTER_PEERLINK.test(said);
+      const typedPeerlink = Boolean(gone) || AFTER_PEERLINK.test(said) || bare;
       // ("msg" is the short word of "message"; only after the root.)
-      const fastArgs = gone ?? (typedPeerlink ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : said);
+      const fastArgs = bare ? said : gone ?? (typedPeerlink ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : said);
       // A pasted message (Claude Code wraps a paste; after "peerlink message" line breaks are the
       // text's) never goes on to the model: the model would have to copy all of it.
       // A short prompt can be the yes to a question that a "!" command of the person printed.
@@ -193,11 +198,11 @@ async function main() {
         block(form.say, true);
         return;
       }
-      if (codexOk && helper && isCommand && fastArgs && (gone || FAST.test(fastArgs) || (typedPeerlink && PREFIXED_COMMAND.test(fastArgs))) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+      if (codexOk && helper && (isCommand || bare) && fastArgs && (gone || FAST.test(fastArgs) || (typedPeerlink && PREFIXED_COMMAND.test(fastArgs))) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {
-          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt), root };
+          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt), root, ...(bare ? { bare_code: true } : {}) };
         } catch {
           /* the run folder cannot be written: answered below */
         }
@@ -213,6 +218,11 @@ async function main() {
           // read that later. A blocked prompt's text is only for the person.
           const waiting = isCodexHook() ? [] : await personNotices(helper);
           block([r.say, ...waiting].join("\n"), isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say)));
+          return;
+        }
+        // The digits while a code waits: never given to the model, also when the helper did not answer.
+        if (bare && !(r && typeof r === "object" && r.handled === false)) {
+          block("peerlink did not answer, so this line was not used, and your agent did not get it.\n\n  To use the code: peerlink <the 8 digits>");
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {

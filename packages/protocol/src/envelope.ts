@@ -220,7 +220,8 @@ export interface ReceiptPlain extends BoundFields {
  */
 export interface ControlPlain extends BoundFields {
   t: "control";
-  op: "share" | "unshare" | "access_request" | "access_answer" | "linked";
+  /** share_ask: "tell me again which sessions you share with me" (a share that was told while no helper of mine was open). It changes nothing at the receiver. */
+  op: "share" | "unshare" | "access_request" | "access_answer" | "linked" | "share_ask";
   /** share, unshare, access_answer (allowed): the sender's endpoint id. linked (between two sessions
    * of one person): the session that made the invite link. */
   endpoint?: string;

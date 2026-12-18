@@ -16,7 +16,7 @@ import { SessionApp } from "./session-app.ts";
 import { WOKEN_RULES, createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
-import { emailScreen, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
+import { emailScreen, orgInTerminal, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { claudePid, clearLines, inTerminal } from "../../../plugin/hooks/lib.mjs";
 import { sleepingInFront } from "./codex-front.ts";
@@ -56,6 +56,8 @@ OpenCode, for now:
 In the terminal:
   peerlink username <name>     choose your username, one time (people see it when you invite them)
   peerlink email               check a mail address (for your username on another computer)
+  peerlink org                 your org: see the usernames of your colleagues; join with a work mail address
+                               (peerlink org leave: leave it)
   peerlink invite              make an invite link
   peerlink accept <link>       accept an invite link (then share a session with that person, in the session)
   peerlink message sara: hi    the session words work here too (reply, files, ...); share and unshare: in the session;
@@ -282,7 +284,7 @@ async function statusLine(): Promise<void> {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "save", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email", "mcp", "webhook", "webhooks"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "save", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email", "org", "mcp", "webhook", "webhooks"]);
 /** These belong to one session, so a terminal can only say where to type them. */
 const OF_ONE_SESSION = /^(?:share|rename|webhooks?|mcp)\b/i;
 
@@ -294,7 +296,7 @@ function needsPerson(words: string): boolean {
   const tty = (process.stdin.isTTY && process.stdout.isTTY) || (TEST_BUILD && process.env.PEERLINK_TEST_TTY === "1");
   if (tty) return false;
   // An address or a mail code is not repeated.
-  const line = /^email\s/i.test(words) ? "peerlink email <address>" : mailCodeOf(words) ? "peerlink <the 8 digits>" : `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
+  const line = /^email\s/i.test(words) ? "peerlink email <address>" : /^org\s+(?!(?:all|leave|prove)\b)/i.test(words) ? "peerlink org <your work mail address>" : mailCodeOf(words) ? "peerlink <the 8 digits>" : `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
   process.stderr.write(
     OF_ONE_SESSION.test(words)
       ? `Nothing was done: this command belongs to one session, and no session runs it here.\nIn the chat box of that Claude Code or Codex session, type: ${line}\n`
@@ -348,7 +350,7 @@ async function main(): Promise<void> {
   // "peerlink 2: hello": a row of the list that "peerlink message" showed here. "peerlink 4821 7730": the code from a mail.
   const ofSession = SESSION_WORDS.has(cmd.toLowerCase()) || cmd === "invite" || cmd === "status" || /^\d{1,2}:?$/.test(cmd) || mailCodeOf(typed) !== null;
   // Reading (requests, files) is fine from a script; the rest needs a person, or the session around this shell.
-  const readOnly = cmd === "status" || cmd === "requests" || cmd === "sessions" || (/^(?:message|username|email|mcp|files)$/i.test(cmd) && !rest.length);
+  const readOnly = cmd === "status" || cmd === "requests" || cmd === "sessions" || (/^(?:message|username|email|org|mcp|files)$/i.test(cmd) && !rest.length) || (/^org$/i.test(cmd) && rest.length === 1 && /^(?:all|prove)$/i.test(rest[0]!));
   // The message that waits for a yes: shown and answered here only for a person at a terminal. (Inside an agent's shell
   // it is refused below, as every tool call of an agent is.)
   if (/^(?:inbox|yes|no)$/i.test(cmd) && (rest.length === 0 || (rest.length === 1 && /^#[0-9A-Za-z]{6,26}$/.test(rest[0]!)))) {
@@ -419,6 +421,12 @@ async function main(): Promise<void> {
       return runTerminalCommand("invite", rest.join(" ").trim() || undefined);
     case "status":
       return runTerminalCommand("status", /^all$/i.test(rest[0] ?? "") ? "all" : undefined);
+    case "operator": {
+      // For the operator of a server: pause, open, empty an org, remove a member (org-terminal.ts).
+      const { operatorCommand } = await import("./org-terminal.ts");
+      process.exitCode = await operatorCommand(rest, (l) => void process.stdout.write(`${l}\n`));
+      return;
+    }
     case "whoami":
       return whoami();
     case "stats":
@@ -456,6 +464,8 @@ async function main(): Promise<void> {
           return;
         }
         if (cmd === "email" && !rest.length && process.stdin.isTTY && process.stdout.isTTY) return emailScreen();
+        // `peerlink org` and `peerlink org <address>` typed by a person: the question for the code stays open here.
+        if (cmd === "org" && rest.length <= 1 && !/^(?:all|leave|prove)$/i.test(rest[0] ?? "") && process.stdin.isTTY && process.stdout.isTTY) return orgInTerminal(rest[0]);
         return runTerminalCommand("do", typed);
       }
       if (cmd === "claude" || cmd === "codex") {

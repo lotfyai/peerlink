@@ -77,6 +77,8 @@ import { projectDir, stableSessionName } from "./session-name.ts";
 import { windowOf } from "./window.ts";
 import { emailCommand } from "./email.ts";
 import { CHOOSE_USERNAME, FOR_EVER, NO_USERNAMES, claimUsername, fetchUsername, neverChanges, saveUsername, usernameProblem, type Username } from "./usernames.ts";
+import { colleagueNotice, uncheckedText } from "./org-command.ts";
+import type { SessionApp } from "./session-app.ts";
 import { isPerson } from "./store.ts";
 import { chatApp, chatRow, forgetAllMcp } from "./mcp-store.ts";
 import { checkQuestion, fileForChat, onConnected, sendAnswer, syncMcp } from "./mcp.ts";
@@ -1113,6 +1115,9 @@ export class PeerApp {
     // Only saved contacts reach the session. The relay should hold messages from other codes as
     // contact requests; a relay that delivers one anyway (and supplies its keys) is not trusted.
     const c = await this.contactOf(env.from, null);
+    // A hidden notice of a colleague who is no contact (org-command.ts): one line for the person, when that code is in my
+    // own org list. Nothing is saved, and nothing reaches the model.
+    if (!c && env.session === CONTROL_SESSION && (await colleagueNotice(this as unknown as SessionApp, env, (line) => this.onColleagueNotice(line)).catch(() => false))) return null;
     if (!c) {
       this.droppedUnknown += 1;
       throw new Error(`message from ${env.from}, which is not a saved contact (dropped)`);
@@ -2747,6 +2752,12 @@ export class PeerApp {
   noticeWaits = false;
 
   /**
+   * The typed line that a hook handed over now (org-command.ts): the agent's conversation, and whether the line was only
+   * the 8 digits of a mail code. null: no hook said it (a terminal, a tool call).
+   */
+  hookLine: { session: string | null; bare: boolean } | null = null;
+
+  /**
    * Tell a contact about a share, an unshare or an answer. What is true on this computer applies at once; a
    * notice that cannot go now (no connection, or their keys changed and are not confirmed) waits for later.
    */
@@ -2838,6 +2849,46 @@ export class PeerApp {
   /** Extension point: someone asks for access. It never enters a session: the bar shows it until it is answered. */
   protected onAccessRequest(_c: Contact): void {}
 
+  /** Extension point: one line about a colleague of my org who is no contact (for the person only, never the model). */
+  protected onColleagueNotice(_line: string): void {}
+
+  /** A contact asked what I share with them (share_ask): each share is told again. At most one time in 30 seconds for a contact. */
+  private sharesAsked = new Map<string, number>();
+  private async tellSharesTo(c: Contact): Promise<void> {
+    if (c.blocked || Date.now() - (this.sharesAsked.get(c.code) ?? 0) < 30_000) return;
+    if (this.sharesAsked.size > 500) this.sharesAsked.clear();
+    this.sharesAsked.set(c.code, Date.now());
+    for (const ep of (await allEndpoints()).filter((e) => e.shares.includes(c.code) && !e.parked && !(e.window && folderGone(e)))) {
+      const row = ep.rows && Object.hasOwn(ep.rows, c.code) ? ep.rows[c.code]?.row : undefined;
+      await this.tellContact(c, "share", { endpoint: ep.id, name: ep.name, ...(row === "always" || row === "me" ? { access: row } : {}) });
+    }
+  }
+
+  /**
+   * A colleague of my org list becomes my contact, by my own line that names them (org-command.ts). The keys come from the
+   * server, so they count as not checked ("unverified"): "Ask first" works, and a strong row needs one invite link. Nothing
+   * is written on the other side.
+   */
+  async saveColleague(name: string, code: string, org: string): Promise<Contact> {
+    this.assertUserTurn("saving a contact");
+    this.requireConn();
+    const relay = this.identity.relay!;
+    const keys = await this.relayFor(relay).getKeys(code);
+    if (!keys) throw new UserError(`${name} is not on the peerlink server any more, so nothing was done.`);
+    // (No check that the code is made of these keys: a colleague who made new keys has a code that does not fit them.)
+    const saved = await this.storeContact({ name, code, relay, sign_pk: keys.sign_pk, box_pk: keys.box_pk, verified: "unverified", org });
+    await this.allowAtHome(code);
+    return saved;
+  }
+
+  /** Ask a contact one time which sessions they share with me, and wait a moment for the answer (it comes as share notices). */
+  async askShares(c: Contact, waitMs = 2500): Promise<void> {
+    const have = async () => ((await loadState()).reachable ?? []).some((r) => isPerson(r, c.code));
+    if (await have()) return;
+    await this.sendControl(c, "share_ask");
+    for (const end = Date.now() + waitMs; Date.now() < end && !(await have()); ) await new Promise((r) => setTimeout(r, 100));
+  }
+
   /** Extension point: a contact shared a session with this person (for the person only, never the model). */
   protected onSharedWithMe(_c: Contact, _session: string): void {}
   private sharesShown = new Set<string>();
@@ -2890,6 +2941,8 @@ export class PeerApp {
         isNew = !denied;
       });
       if (isNew) this.onAccessRequest(c);
+    } else if (p.op === "share_ask") {
+      await this.tellSharesTo(c);
     } else if (p.op === "access_answer") {
       const name = typeof p.name === "string" ? cleanSessionName(p.name) : undefined;
       await updateState((s) => {
@@ -2977,6 +3030,8 @@ export class PeerApp {
     if (row !== "ask")
       for (const c of contacts) {
         await this.assertKeysConfirmed(c);
+        // (A colleague from my org list: the server gave the keys.)
+        if (c.verified === "unverified" && c.org) throw new UserError(uncheckedText(c.name));
         if (c.verified === "unverified")
           throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} was added by a code, so nobody checked their keys.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect with a link", `peerlink invite ${shortName(c)}`) }));
       }

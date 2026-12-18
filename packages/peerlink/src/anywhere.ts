@@ -10,6 +10,7 @@
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
 import { PRIVATE_LINE, typedCommand, clearLines, codexFit, hookJson, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { onlyCode, waitsForCode } from "./org.ts";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { anyShell, hookShimPath, shimCommand } from "./install.ts";
 import { spawnSync } from "node:child_process";
@@ -186,6 +187,8 @@ export function anywhereForm(input: unknown): { kind: AnywhereKind; words: strin
   if (/^(status|help)$/i.test(w)) return { kind: w.toLowerCase() as AnywhereKind, words: w.toLowerCase() };
   if (new RegExp(`^(?:invite|add|connect)(?: +${NAME})?$`, "iu").test(one)) return { kind: "invite", words: one };
   if (/^email$/i.test(one) || PRIVATE_LINE.test(w)) return { kind: "email", words: w };
+  // The org: its list, leaving it, the proof of its domain. (A line with an address is a private line, above.)
+  if (/^org(?: +(?:all|prove|leave(?: +@?[a-z0-9][a-z0-9-]{0,39})?))?$/i.test(one)) return { kind: "email", words: one };
   if (/^username(?: +@?[\p{L}\p{N}._@-]{1,60}(?: +yes)?)?$/iu.test(one)) return { kind: "username", words: one };
   if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME}| +yes)?$`, "iu").test(one)) return { kind: "accept", words: one };
   // The person's own yes to the question about another peerlink server, a line of its own ("peerlink yes relay.example.com").
@@ -314,7 +317,7 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
 }
 
 /** Run the command with a 20 s limit, and always stop the one-shot app. */
-async function runWithLimit(form: { kind: AnywhereKind; words: string }, project: { dir: string; agent: string | null; conv: string | null } | null): Promise<string> {
+async function runWithLimit(form: { kind: AnywhereKind; words: string }, project: { dir: string; agent: string | null; conv: string | null } | null, line: { session: string | null; bare: boolean } | null = null): Promise<string> {
   const held: { app: SessionApp | null } = { app: null };
   const work = (async (): Promise<string> => {
     const { terminalApp } = await import("./cli-flows.ts");
@@ -324,6 +327,8 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
     held.app = await terminalApp({ offlineOk: form.kind === "status" });
     // The command belongs to this project's session: answers wait for it until peerlink loads there.
     if (project) await held.app.actAs(project.dir, project.agent, agentPid, project.conv);
+    // The person typed this line in that conversation (for the code of a mail: org-command.ts).
+    held.app.hookLine = line;
     const say = await runForm(held.app, runCommand, form);
     // The next step that peerlink names is a new conversation, or the id of this one is not known: then the next start
     // in this folder has this session, one time. (Else the same conversation, opened again, finds it.)
@@ -414,7 +419,11 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
     return null;
   }
   if (input.hook_event_name !== "UserPromptSubmit") return null;
-  const form = anywhereForm(input.prompt);
+  // A line of only 8 digits, while this conversation waits for the code of a mail (org.ts): it is that code. Else it is a
+  // prompt for the model, as before.
+  const digits = onlyCode(input.prompt);
+  const bare = digits !== null && waitsForCode(input.session_id);
+  const form = bare ? { kind: "email" as const, words: digits } : anywhereForm(input.prompt);
   const { say: cannot } = typedCommand(input.prompt);
   if (!form && !cannot) return null;
   if (!(await typedByPerson(input))) return null;
@@ -451,7 +460,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // Commands about this session itself ("share with sara", "mcp start") are done now, as this session; peerlink loads after
   // it. Only what needs the running helper (a file that waits there, its self-check) asks for the load first.
   if (form.kind === "load" && (!ready || NEEDS_HELPER.test(form.words))) return block(ready ? loadFirst(form.words, codex, input.session_id) : next);
-  const text = form.kind === "help" ? helpText(null, rootHere(input, codex), true) : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null, conv: isConversationId(input.session_id) ? input.session_id : null } : null);
+  const text = form.kind === "help" ? helpText(null, rootHere(input, codex), true) : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null, conv: isConversationId(input.session_id) ? input.session_id : null } : null, { session: isConversationId(input.session_id) ? input.session_id : null, bare });
   await syncCodexSkills().catch(() => {});
   if (codex && OPEN_QUESTION.test(text)) return block(text);
   // Codex has no bar for this: each answer says the state of this session.

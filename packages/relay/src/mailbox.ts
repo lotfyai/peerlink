@@ -37,6 +37,7 @@ import {
 } from "@peerlink/protocol";
 import { RelayError, isYoung, limitsFromEnv, netFactor, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import { EmailDesk, type EmailState } from "./email.ts";
+import { OrgDesk, codeColumns } from "./org.ts";
 import { again, codes, global, keys as addresses, names, nets as networks, stats } from "./shards.ts";
 import {
   SIGNING_KINDS,
@@ -128,6 +129,8 @@ export interface DeliverOpts {
   waitMs?: number;
   /** The networks the sender writes from, as daily hashes (for contact requests). */
   net?: string;
+  /** The org of the sender, for a hidden notice only. The sender's mailbox says it (the relay's code), never a client. */
+  org?: string;
 }
 
 /** What the person who accepts a link gets about its owner. `username`: null for none; absent on a relay with no usernames. */
@@ -145,6 +148,9 @@ const keysHash = (k: { sign_pk: string; box_pk: string }): Promise<string> => sh
 const DAY_MS = 24 * 3600 * 1000;
 /** A session that did not connect for this long is forgotten (its random id and last-seen time). */
 const SESSION_KEEP_MS = 30 * DAY_MS;
+
+/** What only the operator's code can ask about an org (org.ts). */
+const ORG_OPERATOR = ["org_close", "org_open", "org_reset", "org_remove", "org_sweep"];
 
 /** Ops a client may run through POST /op with a signed request (no WebSocket needed). */
 export const HTTP_OPS = new Set([
@@ -169,6 +175,12 @@ export const HTTP_OPS = new Set([
   "email_code",
   "email_get",
   "email_off",
+  "org_start",
+  "org_get",
+  "org_list",
+  "org_leave",
+  "org_prove",
+  ...ORG_OPERATOR,
 ]);
 
 function str(v: unknown, name: string, max = 4096): string {
@@ -924,6 +936,13 @@ export class MailboxBase extends DurableObject<Env> {
           await this.scheduleAlarm();
           return r;
         }
+        if (inner === "org_start") {
+          // Near the end of the month, joining waits as other new things do. (A list and a leave still answer.)
+          await this.month(NEW_PEOPLE, "new org members");
+          const r = await this.orgs.start((args.args as Record<string, unknown>) ?? {}, str(args.net, "net", 100));
+          await this.scheduleAlarm();
+          return r;
+        }
         // `net` is the Worker's word, never the client's.
         return this.op(inner, { ...((args.args as Record<string, unknown>) ?? {}), net: args.net }, null);
       }
@@ -976,7 +995,24 @@ export class MailboxBase extends DurableObject<Env> {
       case "email_get":
         return this.emailMeta(await this.desk.state(this.requireKeys().code));
       case "email_code":
+        // One open code at a time: the newest mail says what the 8 digits are for.
+        if (this.orgs.takesCode()) return this.orgs.code(args);
         return this.emailMeta(await this.desk.code(this.requireKeys().code, args));
+      case "org_get":
+        return this.orgs.get(args);
+      case "org_list":
+        return this.orgs.list(args);
+      case "org_leave":
+        return this.orgs.leave(args);
+      case "org_prove":
+        return this.orgs.prove(args);
+      case "org_close":
+      case "org_open":
+      case "org_reset":
+      case "org_remove":
+      case "org_sweep":
+        if (!this.env.OPERATOR_CODE || this.requireKeys().code !== this.env.OPERATOR_CODE) throw new RelayError(403, "forbidden", "only the relay operator can do this");
+        return this.orgs.operator(op, args);
       case "email_off":
         return this.emailMeta(await this.desk.off(this.requireKeys().code, args));
       case "unregister":
@@ -999,6 +1035,8 @@ export class MailboxBase extends DurableObject<Env> {
     const me = this.requireKeys();
     for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) await this.forgetHooks(h.hash, h.prev_hash);
     for (const { hash } of this.sql.exec<{ hash: string }>("SELECT hash FROM invites UNION SELECT hash FROM invites_used").toArray()) await again(async () => addresses(this.env, hash).deleteInvite(hash));
+    // The member row of an org goes before the account (org.ts): when its object does not answer, nothing was deleted yet.
+    await this.orgs.gone();
     const gone = await keysHash(me);
     await again(async () => codes(this.env, me.code).codeLeft(me.code, gone));
     await again(async () => global(this.env).emailLeft(me.code, forget));
@@ -1937,7 +1975,50 @@ export class MailboxBase extends DurableObject<Env> {
 
   private deskOnce: EmailDesk | undefined;
   private get desk(): EmailDesk {
+    if (!this.deskOnce) codeColumns(this.sql);
     return (this.deskOnce ??= new EmailDesk(this.sql, this.env, this.limits));
+  }
+
+  // ---------------------------------------------------------------- orgs (org.ts)
+
+  private orgsOnce: OrgDesk | undefined;
+  private get orgs(): OrgDesk {
+    if (!this.orgsOnce) void this.desk;
+    return (this.orgsOnce ??= new OrgDesk({ sql: this.sql, env: this.env, limits: this.limits, code: () => this.requireKeys().code, username: () => this.myUsername(), purge: () => this.desk.purge() }));
+  }
+
+  /** From another object of this relay: this account was taken off the list of that org (a Durable Object has no public door). */
+  orgForgotten(id: string): void {
+    this.req();
+    if (this.keys()) this.orgs.forgotten(id);
+  }
+
+  /** First notices to colleagues that this code sent today, counted here (in memory: the same colleague one time). */
+  private orgTold = { day: "", codes: new Set<string>() };
+
+  /** For a hidden notice: my org, while today's number of new colleagues is not used up. */
+  private orgOfNotice(): { org?: string } {
+    const id = this.orgs.activeId();
+    if (!id) return {};
+    const n = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", `org-new:${utcDay()}`).toArray()[0]?.n ?? 0;
+    return n < this.limits.orgNewContactsPerDay ? { org: id } : {};
+  }
+
+  /**
+   * A hidden notice of a colleague who is no contact here (a share, a request for access): it goes to the sessions that are
+   * open now, and nothing is kept for a closed one. The answer is the one of a dropped notice, at the same speed: the sender
+   * learns nothing. (The helper shows one line for the person, and only when that code is in its own org list.)
+   */
+  private orgNotice(env: Envelope): DeliverResult & { orgNew: true } {
+    const frame = (seq: number) => `{"t":"env","seq":${seq},"env":${JSON.stringify(env)}}`;
+    for (const s of this.sockets()) {
+      try {
+        s.ws.send(frame(-(1 + Math.floor(Math.random() * 2 ** 46))));
+      } catch {
+        /* closed under us */
+      }
+    }
+    return { status: "request_sent", id: env.id, session: null, orgNew: true };
   }
 
   /** The Directory's answer into this mailbox's copy: a login costs no extra request. */
@@ -2091,8 +2172,8 @@ export class MailboxBase extends DurableObject<Env> {
       if (requestToo && reserved) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
     };
 
-    const o = { ...opts, noNewRequests: reqOut >= this.limits.requestsPerSenderDay };
-    let result: DeliverResult & { accepted?: true };
+    const o = { ...opts, noNewRequests: reqOut >= this.limits.requestsPerSenderDay, ...(env.session === CONTROL_SESSION ? this.orgOfNotice() : {}) };
+    let result: DeliverResult & { accepted?: true; orgNew?: true };
     try {
       if (env.to === me.code) result = await this.deliver(env, o);
       else result = await this.other(env.to).deliver(env, o);
@@ -2103,6 +2184,14 @@ export class MailboxBase extends DurableObject<Env> {
     // Between Mailboxes only: the client never learns it (a blocked sender must not learn that it is blocked).
     const accepted = result.accepted === true;
     delete result.accepted;
+    // The same: a first notice to a colleague counts for today (10 new colleagues a day), and the client never learns it.
+    if (result.orgNew) {
+      const day = utcDay(now);
+      if (this.orgTold.day !== day) this.orgTold = { day, codes: new Set() };
+      if (!this.orgTold.codes.has(env.to)) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", `org-new:${day}`, now + 2 * 24 * 3600 * 1000);
+      this.orgTold.codes.add(env.to);
+    }
+    delete result.orgNew;
     // The new-request slot counts only when a new request was made.
     if (result.status !== "request_sent" && reserved) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
     if (result.status === "request_sent" && known) countRequest();
@@ -2159,7 +2248,7 @@ export class MailboxBase extends DurableObject<Env> {
   protected async afterSend(_env: Envelope, _result: DeliverResult, _opts: DeliverOpts): Promise<void> {}
 
   /** RPC from the sender's Mailbox. `accepted`: this code accepted the sender (for the sender's Mailbox only). */
-  async deliver(env: Envelope, opts: DeliverOpts = {}): Promise<DeliverResult & { accepted?: true }> {
+  async deliver(env: Envelope, opts: DeliverOpts = {}): Promise<DeliverResult & { accepted?: true; orgNew?: true }> {
     this.req();
     const me = this.requireKeys();
     if (env.to !== me.code) throw new RelayError(400, "bad_request", "wrong mailbox");
@@ -2171,8 +2260,10 @@ export class MailboxBase extends DurableObject<Env> {
         return env.session === CONTROL_SESSION ? { status: "request_sent", id: env.id, session: null } : this.storeRequest(env, opts, true);
       return env.session === CONTROL_SESSION ? MailboxBase.unseen(env) : this.inSameTime(async () => MailboxBase.unseen(env));
     }
-    // A hidden notice (share, rename, access) from someone who is not a contact is no contact request.
-    if (state === null && env.session === CONTROL_SESSION) return { status: "request_sent", id: env.id, session: null };
+    // A hidden notice (share, rename, access) from someone who is not a contact is no contact request. It is dropped, but
+    // for a colleague: both are members of one org now. Two ids are compared inside this object and no other object is
+    // asked, so the answer and its time are the same for a stranger, for a member of another org and for an individual.
+    if (state === null && env.session === CONTROL_SESSION) return opts.org !== undefined && opts.org === this.orgs.activeId() ? this.orgNotice(env) : { status: "request_sent", id: env.id, session: null };
     if (state === null) return this.storeRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
     // Not shared with the sender (an answer, a hidden notice, no session named): open or closed, the answer is the same.

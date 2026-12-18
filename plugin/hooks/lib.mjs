@@ -305,10 +305,37 @@ export function clearLines(say, width = 78) {
 }
 
 /**
- * A line (after the word peerlink) with a mail address or the code from the mail: "email sara@...", "4821 7730". The model
- * must never read it, so its prompt is blocked and left out of the history, never only stopped.
+ * A line (after the word peerlink) with a mail address or the code from the mail: "email sara@...", "org omar@...",
+ * "4821 7730". The model must never read it, so its prompt is blocked and left out of the history, never only stopped.
+ * (After "org", one word that is not a word of the command is an address, also with a wrong form; and every line with an @.
+ * A sentence about the org, "peerlink org is slow, find out why", is for the model.)
  */
-export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu;
+export const PRIVATE_LINE = /^(?:email\s+\S|org\s+(?!(?:all|leave|prove)(?:\s|$))(?:\S+$|\S*@)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu;
+
+/** A whole prompt that is only the 8 digits of a mail code: spaces and one hyphen between them, and nothing else. */
+export function bareCode(prompt) {
+  if (typeof prompt !== "string" || prompt.length > 40 || !/^[\s\d\u0660-\u0669\u06f0-\u06f9-]+$/u.test(prompt)) return false;
+  return (prompt.match(/-/g) ?? []).length <= 1 && (prompt.match(/[\d\u0660-\u0669\u06f0-\u06f9]/gu) ?? []).length === 8;
+}
+
+/**
+ * Does a code of a mail wait? peerlink wrote run/code-open when a mail with a code went out for this account (the address
+ * was typed in any conversation, in a terminal or at setup), and run/code-<conversation> (the older form) for one
+ * conversation: the end time, and no code. Only then a typed line of only 8 digits is that code, in every conversation of
+ * the account; at every other time such a line goes to the model as before. A broken or old file takes nothing.
+ */
+export function codeWaits(sessionId, now = Date.now()) {
+  const fresh = (name) => {
+    try {
+      const until = Number(readFileSync(path.join(home(), "run", name), "utf8").trim());
+      return Number.isFinite(until) && until > now && until < now + 16 * 60_000;
+    } catch {
+      return false;
+    }
+  };
+  if (fresh("code-open")) return true;
+  return typeof sessionId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(sessionId) && fresh(`code-${sessionId}`);
+}
 
 /**
  * A typed command in every form that a person can give it, as "peerlink <words>": "/peer status" and "/peer-share sara"
@@ -399,14 +426,14 @@ export const rooted = (line) => typeof line === "string" && /^peerlink(?=\s|$)/i
 export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 /** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
-export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|invite|uninvite|add|accept|message|reply|share|unshare|block|unblock|send|files?|stop|allow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|invite|uninvite|add|accept|message|reply|share|unshare|block|unblock|send|files?|stop|allow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|org|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
  * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|yes\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|org(?:\s+\S+|\s+leave\s+\S{1,40}|\s+\S*@.*)?$|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|yes\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * A line with a word that peerlink has no more (root.mjs GONE: the task words), after the root: the words for the helper,

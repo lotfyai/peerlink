@@ -69,12 +69,41 @@ case $rest in
   '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-*) rest="\"peerlink ${rest#???????????}" ;;
   '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]' '* | '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]'"'*) rest="\"${rest#??}" ;;
 esac
+# A prompt of only 8 digits, while a code of a mail waits for this account (peerlink wrote run/code-open, or the older
+# run/code-<conversation>): the runner takes it as that code. One test of a file, and only for a prompt of only digits; with
+# no such file the line goes to the model as before.
+bare=
+# (While a code waits, a short prompt with no Latin letter starts the runner too: digits of other scripts, "٤٨٢١ ٧٧٣٠".)
+if [ -f "$home/run/code-open" ]; then
+  code=${rest#\"}
+  code=${code%%\"*}
+  case $code in *[A-Za-z]* | '') ;; *) [ "${#code}" -le 60 ] && bare=1 ;; esac
+fi
+case $rest in
+  '"'[0-9]*)
+    code=${rest#\"}
+    code=${code%%\"*}
+    case $code in
+      *[!0-9\ -]*) ;;
+      *)
+        digits=$(printf '%s' "$code" | tr -cd '0-9')
+        if [ "${#digits}" -eq 8 ] && [ -f "$home/run/code-open" ]; then
+          bare=1
+        elif [ "${#digits}" -eq 8 ]; then
+          id=${input#*'"session_id":'}
+          id=${id# }
+          id=${id#'"'}
+          id=${id%%'"'*}
+          case $id in '' | *[!A-Za-z0-9_-]*) ;; *) [ -f "$home/run/code-$id" ] && bare=1 ;; esac
+        fi ;;
+    esac ;;
+esac
 # The prompt starts with the word peerlink.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
 # A message or reply may carry line breaks (a paste); every other command is one line. (A task line of an earlier
 # version too: tasks are gone, and the runner answers it with one fixed text. And the line of an invite that a paste
 # broke in two: the runner joins the link again.)
-case $rest in
+[ -n "$bare" ] || case $rest in
   $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '* | $p[Aa][Cc][Cc][Ee][Pp][Tt]' '* | $p[0-9]:* | $p[0-9][0-9]:*) ;;
   *'\n'* | *'\r'*) exit 0 ;;
   $p* | ${p% }'"'*) ;;

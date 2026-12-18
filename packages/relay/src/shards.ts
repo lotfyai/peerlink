@@ -5,6 +5,7 @@
 //   n-<xx>  usernames (a name is unique)           xx: of the hash of the name's look-alike form    (256 objects)
 //   c-<xx>  what one code owns on the whole relay  xx: the last 2 characters of the code            (1,024 objects)
 //   i-<xx>  counts of one network and day          xx: of the hash of its largest network           (256 objects)
+//   o-<xx>  the members of orgs (org-book.ts)       xx: the first 2 characters of the org's id        (256 objects)
 //   stats   the usage counters (a sample)
 //   global  bytes in the file bucket and the verified email (a few requests a day for each person, or none), and the
 //           copy of the rows above for the way back to an older relay (DIRECTORY_MIRROR)
@@ -22,6 +23,10 @@ export const nameShard = async (name: string): Promise<string> => `n-${(await sh
 export const codeShard = (code: string): string => `c-${(normalizeCode(code) ?? code).slice(-2).toLowerCase()}`;
 /** `nets`: ipHash(). The /64, the /56 and the /48 of one address are counted together, so they live in one object. */
 export const netShard = (nets: string): string => `i-${nets.split(",").pop()!.slice(0, 2)}`;
+
+/** `id`: the keyed hash of the org's mail domain. All members of one org are in one object: a list is one request. */
+export const orgShard = (id: string): string => `o-${id.slice(0, 2)}`;
+export const orgs = (env: Env_, id: string) => env.DIRECTORY.getByName(orgShard(id));
 
 export const keys = (env: Env_, hash: string) => env.DIRECTORY.getByName(keyShard(hash));
 export const names = async (env: Env_, name: string) => env.DIRECTORY.getByName(await nameShard(name));
