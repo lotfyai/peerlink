@@ -46,7 +46,8 @@ const lastScreen = (out: string): string =>
     .map((l) => l.split("\r").at(-1)!.replace(/\x1b\[[0-9;]*[A-Za-z]/g, ""))
     .join("\n")
     .replaceAll(tmp, "<tmp>")
-    .replaceAll(VERSION, "<version>")
+    // (Only this version as a whole: a release "0.3.0" is also the start of an older test version "0.3.0-rc.17".)
+    .replace(new RegExp(`${VERSION.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![-.]?[0-9A-Za-z])`, "g"), "<version>")
     .replace(/\n{3,}/g, "\n\n");
 
 /** One test person: own peerlink folder, own command folder, own agents' folders, and PATH = what the test gives. */
