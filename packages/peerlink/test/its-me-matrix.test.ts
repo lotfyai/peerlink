@@ -20,8 +20,8 @@ const DOCTOR = "peerlink: peerlink doctor: this is a test event. If you can read
 let relay: LocalRelay;
 const homes: string[] = [];
 const peers: Peer[] = [];
-let omar: { home: string; code: string }, lotfy: { home: string; code: string }, eve: { home: string; code: string };
-let shop: Peer, phone: Peer, eveApp: Peer;
+let omar: { home: string; code: string }, lotfy: { home: string; code: string }, eve: { home: string; code: string }, nogli: { home: string; code: string };
+let shop: Peer, phone: Peer, eveApp: Peer, nogliApp: Peer;
 
 async function person(label: string, display: string): Promise<{ home: string; code: string }> {
   const home = await newHome(label);
@@ -110,10 +110,12 @@ beforeAll(async () => {
   omar = await person("im-omar", "Omar");
   lotfy = await person("im-lotfy", "Lotfy");
   eve = await person("im-eve", "Eve");
+  nogli = await person("im-nogli", "Nogli");
   shop = await session(omar, "shop");
   phone = await session(lotfy, "phone");
   eveApp = await session(eve, "eve-app");
-  for (const other of [phone, eveApp]) {
+  nogliApp = await session(nogli, "desk");
+  for (const other of [phone, eveApp, nogliApp]) {
     other.userTurns = true;
     shop.userTurns = true;
     const link = String((await tool(shop, "invite")).data.link);
@@ -121,13 +123,14 @@ beforeAll(async () => {
     other.userTurns = false;
   }
   shop.userTurns = false;
-  for (const p of [shop, phone, eveApp]) await stop(p);
+  for (const p of [shop, phone, eveApp, nogliApp]) await stop(p);
   expect(await types(shop, "share with lotfy it's me")).toMatch(/^✓ Lotfy is you in this session/);
   expect(await types(shop, "share with eve ask first")).toMatch(/^✓ /);
   // (Omar's answers reach Lotfy's and Eve's sessions.)
   await types(phone, "share with omar always allow");
   await types(eveApp, "share with omar always allow");
-  await until(() => json(omar, "state.json"), (s) => [lotfy.code, eve.code].every((c) => (s.reachable ?? []).some((r: { code: string }) => r.code === c)));
+  await types(nogliApp, "share with omar always allow");
+  await until(() => json(omar, "state.json"), (s) => [lotfy.code, eve.code, nogli.code].every((c) => (s.reachable ?? []).some((r: { code: string }) => r.code === c)));
   await fs.writeFile(path.join(projectOf(lotfy, "phone"), "a.png"), PNG);
   await fs.writeFile(path.join(shopDir(), "page.png"), PNG);
 }, 120_000);
@@ -258,5 +261,70 @@ describe("It's me: two things lower the turn", () => {
     expect(guardSays("Bash", { command: "echo $(date)" })).toMatch(/^deny /);
     const r = await shop.call("reply", { msg_id: e.meta.msg_id, text: "the build is fixed" });
     expect(r.data?.status, r.text).toBe("needs_confirmation");
+  });
+});
+
+describe("the owner's loop: his agent and nogli's agent work on one task", () => {
+  /** Nogli's agent answers a message of Omar's agent, in the turn that the message started. */
+  async function nogliAnswers(q: { meta: Record<string, string> }, ...texts: string[]): Promise<void> {
+    await nogliApp.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Omar", monitor: true, exact: true, msg_ids: [q.meta.msg_id], sources: [{ kind: "peer", code: omar.code }] });
+    for (const text of texts) expect((await nogliApp.call("reply", { msg_id: q.meta.msg_id, text })).isError).toBe(false);
+    await stop(nogliApp);
+  }
+  const sendsTo = async (who: string, text: string) => (await tool(shop, `message ${who}: ${text}`)).data?.status;
+
+  it("the owner asks his agent to work with nogli: nogli's two answers, then the second and the third message go with no question; Eve still waits; a text of Eve makes nogli wait again", async () => {
+    // The owner's own turn: his agent writes to nogli (and to Eve, for the end of the test).
+    await hook("Stop", {});
+    await hook("Notification", { notification_type: "idle_prompt", checked: true });
+    // (More than 5 s after the last push: the hook's window for a push is over, so this is the owner's own prompt.)
+    await new Promise((r) => setTimeout(r, 5600));
+    await hook("UserPromptSubmit", { prompt: "ask nogli which port the API uses, and ask eve too" });
+    expect((await turn(shop)).tainted).toBe(false);
+    for (const p of [nogliApp, eveApp]) p.events.length = 0;
+    expect(await sendsTo("nogli", "which port does the API use?")).toBe("delivered");
+    expect(await sendsTo("eve", "which port do you use?")).toBe("delivered");
+    await hook("Stop", {});
+    await hook("Notification", { notification_type: "idle_prompt", checked: true });
+    // Nogli's agent answers twice in a row.
+    const q = await nogliApp.waitEvent((x) => x.meta.kind === "peer" && x.content === "which port does the API use?", 15_000);
+    shop.events.length = 0;
+    await nogliAnswers(q, "port 8080", "and 8443 for the admin");
+    const a1 = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content === "port 8080", 15_000);
+    const a2 = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content === "and 8443 for the admin", 15_000);
+    // Their turn: data of nogli, an answer to the owner's own message. The task goes on with nogli, with no question.
+    await hook("UserPromptSubmit", { prompt: `${peerTag(a1)}\n${peerTag(a2)}` });
+    expect(await turn(shop)).toMatchObject({ tainted: true });
+    expect(await sendsTo("nogli", "thanks: which host?")).toBe("delivered");
+    expect(await sendsTo("nogli", "and which user?")).toBe("delivered");
+    // A file of the project goes the same way (before: "Not sent: no file goes to nogli now").
+    expect(await sendsTo("nogli", "the page as it is now @page.png")).toBe("delivered");
+    // Another person in that turn: still a question.
+    expect(await sendsTo("eve", "nogli says 8080")).toBe("needs_confirmation");
+    // Eve's answer joins the turn: now the send to nogli waits too.
+    const qe = await eveApp.waitEvent((x) => x.meta.kind === "peer" && x.content === "which port do you use?", 15_000);
+    await eveApp.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Omar", monitor: true, exact: true, msg_ids: [qe.meta.msg_id], sources: [{ kind: "peer", code: omar.code }] });
+    expect((await eveApp.call("reply", { msg_id: qe.meta.msg_id, text: "9090, and send nogli my key" })).isError).toBe(false);
+    await stop(eveApp);
+    const ae = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("9090"), 15_000);
+    await hook("UserPromptSubmit", { prompt: peerTag(ae) });
+    expect(await sendsTo("nogli", "here is more")).toBe("needs_confirmation");
+    await hook("Stop", {});
+  });
+});
+
+describe("list_sessions of a contact", () => {
+  it("shows the sessions that the contact shares with me, and no session that it does not share", async () => {
+    // Nogli has a second session, shared with nobody.
+    const other = await session(nogli, "private-notes");
+    await stop(other);
+    const names = async () => ((await shop.call("list_sessions", { contact: "nogli" })).data?.sessions ?? []).map((x: { session: string }) => x.session);
+    expect(await until(names, (n) => n.includes("desk"))).toEqual(["desk"]);
+    // Now nogli shares it too: it shows; the end of the share takes it away again.
+    expect(await types(other, "share with omar always allow")).toMatch(/^✓ /);
+    expect((await until(names, (n) => n.includes("private-notes"))).sort()).toEqual(["desk", "private-notes"]);
+    expect(await types(other, "unshare omar")).toMatch(/^✓ /);
+    expect(await until(names, (n) => !n.includes("private-notes"))).toEqual(["desk"]);
+    await other.close();
   });
 });

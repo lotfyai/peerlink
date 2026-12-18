@@ -566,10 +566,11 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     await write(alice, "four");
     await w.waitWoken(before + 1);
     await w.add(step("SYSTEM_MESSAGE", "SYSTEM"));
-    // (The strong row ended when the window closed: the message asks the person first, and its line has no text.)
+    // (The shared conversation is a topic: it kept its share and its row while the window was closed, so the message is
+    // done at once, and its line has the text.)
     const woke = await w.read(await w.hook("PreInvocation"));
-    expect(woke.shown).toContain("a message from Alice waits for the user's yes");
-    expect(woke.shown).not.toContain("four");
+    expect(woke.shown).toMatch(/new message from Alice\b.*"four"/);
+    expect(woke.shown).not.toContain("waits for the user's yes");
   }, 60_000);
 });
 

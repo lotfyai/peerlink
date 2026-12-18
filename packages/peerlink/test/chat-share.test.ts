@@ -553,12 +553,12 @@ describe("closed, busy, and the end of a share", () => {
     await until(async () => (await listSessions(claude)).sessions?.length === 0, "the list is empty");
     expect((await askSession(claude, "shop", "hello?")).state).toBe("not_shared");
     expect(shop.events.filter((e) => e.meta.chat_app === "true")).toEqual([]);
-    // "the same conversation again": the earlier conversation has its share back, and its "It's me" ended with the new
-    // conversation: it asks first.
+    // "the same conversation again": the earlier conversation (a topic) has its share back, and its "It's me" too (the
+    // owner's rule: a topic keeps its shares and their rows as they are, also while it is parked).
     await shop.close();
     shop = await session("shop", { CLAUDE_CODE_SESSION_ID: first.conv });
     await until(async () => (await listSessions(claude)).sessions?.[0]?.state === "open", "the share is back");
-    expect((await endpoint("shop")).rows).toBeUndefined();
+    expect(Object.values((await endpoint("shop")).rows ?? {}).map((r) => (r as { row: string }).row)).toEqual(["me"]);
     expect((await answered(claude, shop, "shop", "back again", "yes")).got.answer).toBe("yes");
   }, 90_000);
 });

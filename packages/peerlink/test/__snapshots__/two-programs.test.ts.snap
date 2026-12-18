@@ -11,7 +11,7 @@ exports[`A1: setup from a global npm install, with npm's folder first on PATH > 
       /peer accept <link>   you got an invite link
       /peer                 all commands, in a list
 
-    A session that is open already: start it again first.
+    A session that is open already: open the same conversation again.
 
   ! Your terminal starts another peerlink first: 0.3.0-rc.17 at
     <tmp>/a1-old/npm/bin/peerlink
@@ -32,7 +32,7 @@ exports[`A1: setup from a global npm install, with npm's folder first on PATH > 
       /peer accept <link>   you got an invite link
       /peer                 all commands, in a list
 
-    A session that is open already: start it again first.
+    A session that is open already: open the same conversation again.
 
 "
 `;
@@ -48,7 +48,7 @@ exports[`A2: an older launcher stands first on PATH > setup run from the new glo
       /peer accept <link>   you got an invite link
       /peer                 all commands, in a list
 
-    A session that is open already: start it again first.
+    A session that is open already: open the same conversation again.
 
 "
 `;

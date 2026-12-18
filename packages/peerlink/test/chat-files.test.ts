@@ -288,24 +288,15 @@ describe("a file for the chat", () => {
     // The link of before stays dead: the helper that had its message is gone.
     expect((await curl(`${open.link}/later.txt`, "2")).status).toBe(410);
     expect(shop.events.filter((e) => e.meta.chat_app === "true")).toEqual([]);
-    // The strong row ended with the session: a message with a file asks the person first. The file waits in the memory of
-    // the session's helper: nothing of it is on this computer's disk before the yes, and no list names it.
+    // The topic kept its strong row with its share (the owner's rule): a message with a file is done at once, and its file
+    // is saved with it.
     const asks = await link("sent after the restart");
     expect((await curl(`${asks.link}/asked.txt`, "3")).status).toBe(200);
-    const waited = await shop.waitEvent((x) => x.meta.chat_app === "true");
-    expect(waited.meta.access).toBe("wait");
-    expect(JSON.stringify(waited)).not.toMatch(/asked\.txt|sent after the restart/);
-    expect(await typed("inbox")).toContain("  │ With one file. It is saved after your yes.");
-    expect((await filesIn()).map((f) => f.name)).not.toContain("asked.txt");
-    // (Everything under peerlink's folder and the project: the file's name is nowhere.)
-    const onDisk = async (): Promise<string> => JSON.stringify([...(await fs.readdir(home, { recursive: true })), ...(await fs.readdir(dir, { recursive: true }))]);
-    expect(await onDisk()).not.toContain("asked.txt");
-    // After the yes it is saved where nothing opens or runs, and the agent gets the message with the file's line.
-    shop.events.length = 0;
-    expect(await typed("yes")).toMatch(/^✓ You said yes to claude chat/);
-    const afterYes = await shop.waitEvent((e) => e.meta.access === "yes", 20_000);
-    expect(afterYes.content).toMatch(/^sent after the restart\n\nFile: asked\.txt \(/);
-    expect((await filesIn()).map((f) => f.name)).toContain("asked.txt");
+    const done = await shop.waitEvent((x) => x.meta.chat_app === "true");
+    expect(done.meta.access).not.toBe("wait");
+    // It is saved where nothing opens or runs, and the agent gets the message with the file's line.
+    expect(done.content).toMatch(/^sent after the restart\n\nFile: asked\.txt \(/);
+    await until(async () => (await filesIn()).some((f) => f.name === "asked.txt"));
     expect(JSON.stringify(await fs.readdir(received(), { recursive: true }))).toContain("asked.txt");
     await shop.signal({ event: "Stop", last: "ok" });
     await typed("share with claude chat it's me");
