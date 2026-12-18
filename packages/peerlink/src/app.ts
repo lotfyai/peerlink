@@ -2655,7 +2655,8 @@ export class PeerApp {
         ],
         notes: open.length ? [`Not downloaded yet: ${open.length === 1 ? "1 file" : `${open.length} files`}.`] : [],
       }),
-      ...(open.length ? { choose: { question: "Files", options: open.map((f) => ({ label: `${f.name}   ${sizeText(f.size)}, from ${f.from_name}`, then: `get ${handle(f)}` })) } } : {}),
+      // (An older file with the same name keeps its id in its row: the number gets that one.)
+      ...(open.length ? { choose: { question: "Files", options: open.map((f) => ({ label: `${f.name}   ${sizeText(f.size)}, from ${f.from_name}${handle(f) === f.name ? "" : `, ${handle(f)}`}`, then: `get ${handle(f)}` })) } } : {}),
     };
   }
 

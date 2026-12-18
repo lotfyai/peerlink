@@ -430,7 +430,9 @@ describe("files", () => {
     const got: string[] = [];
     const download = vi.spyOn(inner, "downloadOne").mockImplementation(async (f: unknown) => (got.push((f as FileIn).name, (f as FileIn).id), { say: "saved" }));
     await app.getFile("report-2"); // at once: the person asked for it
-    expect((await app.listFiles()).say).toContain(`from Sara, get #${older.id.slice(-8)}`);
+    // (A number for each file that waits; the older report.md keeps its id in its row, and its number gets that one.)
+    const rows = ((await app.listFiles()) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options;
+    expect(rows.find((o) => o.then === `get #${older.id.slice(-8)}`)?.label).toMatch(new RegExp(`^report\\.md .*, from Sara, #${older.id.slice(-8)}$`));
     await app.getFile(`#${older.id.slice(-8)}`);
     expect([got[0], got[3]]).toEqual(["report-2.md", older.id]);
     download.mockRestore();
