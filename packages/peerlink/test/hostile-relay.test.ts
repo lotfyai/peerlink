@@ -1,5 +1,6 @@
 // A relay that lies. The helper runs in
 // this process and gets envelopes straight from the "relay" (this test), with no real relay.
+import type { Identity } from "../src/identity.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHmac } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -325,6 +326,47 @@ describe("a relay that lies", () => {
     app.conn = before;
     await fs.rm(nHome, { recursive: true, force: true });
     await fs.rm(xHome, { recursive: true, force: true });
+  });
+
+  it("S9: an invite's end is judged by the accepter's own time, keyed with the link's secret: a relay's wrong clock or a moved time does not keep a dead link alive", async () => {
+    const { loadOrCreateIdentity } = await import("../src/identity.ts");
+    const { loadState, updateState } = await import("../src/store.ts");
+    const { inviteAtCheck, inviteCheck, keyFingerprint, keysFromB64, fromB64: fb } = await import("@peerlink/protocol");
+    const homes = await Promise.all(["pl-tara-", "pl-uma-", "pl-vic-"].map((n) => fs.mkdtemp(path.join(os.tmpdir(), n))));
+    const people = [];
+    for (const [i, n] of ["Tara", "Uma", "Vic"].entries()) {
+      process.env.PEERLINK_HOME = homes[i]!;
+      people.push((await loadOrCreateIdentity({ relay: "https://relay.test", displayName: n })).identity);
+    }
+    process.env.PEERLINK_HOME = home;
+    const [tara, uma, vic] = people as [Identity, Identity, Identity];
+    const blocked: string[] = [];
+    const before = app.conn;
+    app.conn = { ack: () => {}, request: async (op: string, a: Record<string, unknown>) => (op === "create_invite" ? { token: a.token, expires: Date.now() + 3_600_000 } : (op === "block" && blocked.push(String(a.code)), {})) };
+    /** A link that ended a minute ago by MY clock; the relay's notice says that it was accepted two hours ago. */
+    const lateAccept = async (who: Identity, at: (key: Uint8Array) => Record<string, unknown>) => {
+      await app.createInvite();
+      const st = await loadState();
+      const [tokenHash, inv] = Object.entries(st.invites as Record<string, { secret: string; claimed?: number }>).find(([, i]) => !i.claimed)!;
+      await updateState((x) => void (x.invites[tokenHash]!.expires = Date.now() - 60_000));
+      const key = deriveKey(fb(inv.secret), "invite");
+      const fp = keyFingerprint(keysFromB64(who.publicKeysB64));
+      return deliver(sealed("system", "relay", { t: "system", ts: Date.now() - 2 * 3_600_000, event: "invite_accepted", text: "", data: { token_hash: tokenHash, relay: "https://relay.test", code: who.code, ...who.publicKeysB64, payload: inviteCheck(key, who.code, fp), ...at(key) } }));
+    };
+    const fpOf = (who: Identity) => keyFingerprint(keysFromB64(who.publicKeysB64));
+    // The accepter accepted now (after the end): its keyed time says so, whatever the relay's clock says.
+    const now = Date.now();
+    const late = await lateAccept(tara, (key) => ({ at: String(now), at_check: inviteAtCheck(key, tara.code, fpOf(tara), now) }));
+    expect(late.map((e) => e.content).join("\n")).toContain("after it expired, so peerlink did not connect them");
+    // The relay moves the keyed time back: it does not fit, so it is a false accept.
+    const moved = await lateAccept(uma, (key) => ({ at: String(now - 2 * 3_600_000), at_check: inviteAtCheck(key, uma.code, fpOf(uma), now) }));
+    expect(moved.map((e) => e.content).join("\n")).toContain("their keys did not match, so they were blocked");
+    // A peerlink of 0.3.0-rc.19 or older sends no keyed time: the relay's time of the notice counts, as before.
+    const older = await lateAccept(vic, () => ({}));
+    expect(older.map((e) => e.content).join("\n")).not.toContain("after it expired");
+    expect(blocked).toEqual([tara.code, uma.code]);
+    app.conn = before;
+    for (const h of homes) await fs.rm(h, { recursive: true, force: true });
   });
 
   it("a relay that passes a contact's message to a session that is not shared with that contact: refused here, and counted for doctor", async () => {

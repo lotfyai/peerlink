@@ -222,14 +222,17 @@ describe("delivery", () => {
     b0.close();
     await sleep(30);
     const ac = await connect(a, "main");
-    expect((await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf" })).status).toBe(200);
+    // (The accepter's own time of the accept, keyed with the link's secret: passed on as it came, S9.)
+    const at = Date.now() - 5000;
+    const atCheck = "5e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf";
+    expect((await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf", at, at_check: atCheck })).status).toBe(200);
     expect((await ac.req("send", { env: peerEnvelope(a, b, "hello", "work") })).data).toMatchObject({ status: "offline" });
     expect(await count(b.code, "envelopes")).toBe(0);
     const bc = await connect(b, "work");
     await sleep(200);
     expect(bc.frames.filter((x) => x.t === "env")).toEqual([]);
     const done = (await bc.req("invites_done")).data as { used: Array<Record<string, unknown>> };
-    expect(done.used).toEqual([expect.objectContaining({ code: a.code, sign_pk: a.signPk ? expect.any(String) : expect.any(String), payload: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf", relay: ORIGIN })]);
+    expect(done.used).toEqual([expect.objectContaining({ code: a.code, sign_pk: a.signPk ? expect.any(String) : expect.any(String), payload: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf", relay: ORIGIN, at, at_check: atCheck })]);
     // A helper connected the person: the keys and the check value go; the row stays for a second try of the same person.
     await bc.req("invite_seen", { hash: done.used[0]!.token_hash });
     expect(((await bc.req("invites_done")).data as { used: unknown[] }).used).toEqual([]);

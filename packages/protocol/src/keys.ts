@@ -64,6 +64,14 @@ export function inviteCheck(linkKey: Uint8Array, code: string, fingerprint: stri
   return toHex(hmac(sha256, linkKey, utf8(`peerlink-invite-check-v1\n${code}\n${fingerprint}`)));
 }
 
+/**
+ * The time of an accept, keyed with the link's secret by the accepter (`at`: its own clock, ms): the server cannot move it, so
+ * the inviter judges the link's end by it, not by the server's clock (sixth pass S9).
+ */
+export function inviteAtCheck(linkKey: Uint8Array, code: string, fingerprint: string, at: number): string {
+  return toHex(hmac(sha256, linkKey, utf8(`peerlink-invite-at-v1\n${code}\n${fingerprint}\n${at}`)));
+}
+
 export function keyFingerprint(keys: PublicKeys): string {
   const h = sha256(concat(utf8("peerlink-fp-v1\n"), keys.sign, keys.box));
   return toB64url(h.subarray(0, 16));

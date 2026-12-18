@@ -324,7 +324,7 @@ export class MailboxBase extends DurableObject<Env> {
     `);
     // (0.3.0: an accepted invite is a small row, not a notice that waits; see acceptInvite.)
     const usedCols = new Set(this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('invites_used')").toArray().map((c) => c.name));
-    for (const [col, type] of [["theirs", "TEXT"], ["sign_pk", "TEXT"], ["box_pk", "TEXT"], ["relay", "TEXT"], ["username", "TEXT"], ["their_name", "TEXT"], ["at", "INTEGER"], ["seen", "INTEGER NOT NULL DEFAULT 0"]] as const)
+    for (const [col, type] of [["theirs", "TEXT"], ["sign_pk", "TEXT"], ["box_pk", "TEXT"], ["relay", "TEXT"], ["username", "TEXT"], ["their_name", "TEXT"], ["at", "INTEGER"], ["seen", "INTEGER NOT NULL DEFAULT 0"], ["at_check", "TEXT"]] as const)
       if (!usedCols.has(col)) this.sql.exec(`ALTER TABLE invites_used ADD COLUMN ${col} ${type}`);
     // (The display name of an invite, sealed with the link's secret: only who has the link can open it.)
     if (!this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('invites')").toArray().some((c) => c.name === "name")) this.sql.exec("ALTER TABLE invites ADD COLUMN name TEXT");
@@ -1068,7 +1068,7 @@ export class MailboxBase extends DurableObject<Env> {
       case "invite_seen": {
         // A helper of mine connected the person: the accepter's keys and check value go; the row stays until the link's
         // end, for the same person's second try after a lost answer.
-        this.sql.exec("UPDATE invites_used SET seen = 1, theirs = NULL, sign_pk = NULL, box_pk = NULL, relay = NULL, username = NULL, their_name = NULL WHERE hash = ?", str(args.hash, "hash", 64));
+        this.sql.exec("UPDATE invites_used SET seen = 1, theirs = NULL, sign_pk = NULL, box_pk = NULL, relay = NULL, username = NULL, their_name = NULL, at_check = NULL WHERE hash = ?", str(args.hash, "hash", 64));
         return { ok: true };
       }
       case "username_get":
@@ -2051,14 +2051,17 @@ export class MailboxBase extends DurableObject<Env> {
     if (!this.hasRoomFor(inv.code)) throw new RelayError(429, "rate_limited", `you have ${this.limits.maxContacts} contacts, the most for one person. Remove one, then accept the link again`);
     // Each side gets the other one's username from the relay's own list, never from what a client says.
     const username = this.usernamesOn() ? this.myUsername() : undefined;
-    const owner = (await this.other(inv.code).acceptInvite(hash, me, relay, payload, username, sealedName(args.name))) as InviteOwner;
+    // (The accepter's own time of the accept, keyed with the link's secret: the inviter judges the link's end by it. S9.)
+    const at = Number(args.at);
+    const atCheck = typeof args.at_check === "string" && /^[0-9a-f]{64}$/.test(args.at_check) && Number.isSafeInteger(at) && at > 0 ? { at, check: args.at_check } : null;
+    const owner = (await this.other(inv.code).acceptInvite(hash, me, relay, payload, username, sealedName(args.name), atCheck)) as InviteOwner;
     // Messages from the inviter must not land in "requests".
     this.setContact(owner.code, "allowed");
     return owner;
   }
 
   /** In the OWNER's mailbox: consume the token, allow the accepter, tell the owner. */
-  async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string, theirName?: string | null, sealed: string | null = null): Promise<InviteOwner> {
+  async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string, theirName?: string | null, sealed: string | null = null, atCheck: { at: number; check: string } | null = null): Promise<InviteOwner> {
     this.req();
     const me = this.requireKeys();
     const mine = this.usernamesOn() ? { username: this.myUsername() } : {};
@@ -2076,26 +2079,26 @@ export class MailboxBase extends DurableObject<Env> {
     // keys, the server, the username (all of it account data that this server has anyway) and the accepter's check value.
     // No words, and no notice that waits: an open helper hears it at once (tell), a closed one asks at its login.
     this.sql.exec(
-      "INSERT OR REPLACE INTO invites_used (hash, code, payload, expires, theirs, sign_pk, box_pk, relay, username, their_name, at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-      hash, accepter.code, row.payload, row.expires, payload, accepter.sign_pk, accepter.box_pk, relay, theirName ?? null, sealed, now,
+      "INSERT OR REPLACE INTO invites_used (hash, code, payload, expires, theirs, sign_pk, box_pk, relay, username, their_name, at, seen, at_check) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+      hash, accepter.code, row.payload, row.expires, payload, accepter.sign_pk, accepter.box_pk, relay, theirName ?? null, sealed, atCheck?.at ?? now, atCheck?.check ?? null,
     );
     this.setContact(accepter.code, "allowed");
-    await this.tell("invite_accepted", `${accepter.code} accepted your invite.`, MailboxBase.acceptedData(hash, { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, theirs: payload, username: theirName, name: sealed }), null);
+    await this.tell("invite_accepted", `${accepter.code} accepted your invite.`, MailboxBase.acceptedData(hash, { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, theirs: payload, username: theirName, name: sealed, atCheck }), null);
     return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload, ...(row.name ? { name: row.name } : {}), ...mine };
   }
 
-  private static acceptedData(hash: string, r: { code: string; sign_pk: string; box_pk: string; relay: string; theirs: string; username: string | null | undefined; name?: string | null }): Record<string, string> {
+  private static acceptedData(hash: string, r: { code: string; sign_pk: string; box_pk: string; relay: string; theirs: string; username: string | null | undefined; name?: string | null; atCheck?: { at: number; check: string } | null }): Record<string, string> {
     // (username: null says "this person has no username" on a relay with usernames; no field: a relay without them.)
-    return { code: r.code, sign_pk: r.sign_pk, box_pk: r.box_pk, relay: r.relay, payload: r.theirs, token_hash: hash, ...(r.username !== undefined ? { username: r.username } : {}), ...(r.name ? { name: r.name } : {}) } as Record<string, string>;
+    return { code: r.code, sign_pk: r.sign_pk, box_pk: r.box_pk, relay: r.relay, payload: r.theirs, token_hash: hash, ...(r.username !== undefined ? { username: r.username } : {}), ...(r.name ? { name: r.name } : {}), ...(r.atCheck ? { at: String(r.atCheck.at), at_check: r.atCheck.check } : {}) } as Record<string, string>;
   }
 
   /** The inviter's helper at its login: the links of mine that people used, which no helper of mine has taken yet. */
   private invitesDone(): { used: Array<Record<string, string | number>> } {
     this.sql.exec("DELETE FROM invites_used WHERE expires < ?", Date.now());
-    const rows = this.sql.exec<{ hash: string; code: string; theirs: string | null; sign_pk: string | null; box_pk: string | null; relay: string | null; username: string | null; their_name: string | null; at: number | null }>(
-      "SELECT hash, code, theirs, sign_pk, box_pk, relay, username, their_name, at FROM invites_used WHERE seen = 0 AND theirs IS NOT NULL ORDER BY at LIMIT 50",
+    const rows = this.sql.exec<{ hash: string; code: string; theirs: string | null; sign_pk: string | null; box_pk: string | null; relay: string | null; username: string | null; their_name: string | null; at: number | null; at_check: string | null }>(
+      "SELECT hash, code, theirs, sign_pk, box_pk, relay, username, their_name, at, at_check FROM invites_used WHERE seen = 0 AND theirs IS NOT NULL ORDER BY at LIMIT 50",
     ).toArray();
-    return { used: rows.map((r) => ({ ...MailboxBase.acceptedData(r.hash, { code: r.code, sign_pk: r.sign_pk!, box_pk: r.box_pk!, relay: r.relay!, theirs: r.theirs!, username: this.usernamesOn() ? r.username : undefined, name: r.their_name }), at: r.at ?? 0 })) };
+    return { used: rows.map((r) => ({ ...MailboxBase.acceptedData(r.hash, { code: r.code, sign_pk: r.sign_pk!, box_pk: r.box_pk!, relay: r.relay!, theirs: r.theirs!, username: this.usernamesOn() ? r.username : undefined, name: r.their_name, atCheck: r.at_check && r.at ? { at: r.at, check: r.at_check } : null }), at: r.at ?? 0 })) };
   }
 
   // ---------------------------------------------------------------- send and deliver
