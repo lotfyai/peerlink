@@ -34,7 +34,7 @@ import { copyToClipboard } from "./clipboard.ts";
 import { hookTrouble, listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
 import { chatHint, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
-import { chatApp } from "./chat-store.ts";
+import { chatApp, chatApps, usedChat } from "./chat-store.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
@@ -1072,20 +1072,9 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
     const both = await twoThings(app, words, named[0]!, tail);
     if (both) return both;
   }
-  if (!names) {
-    const open = contacts.filter((c) => !ep.shares.includes(c.code));
-    // One list for everybody who can get this session: the contacts, the colleagues of my org (Ask first only), then a chat
-    // app and a service.
-    const mates = (await colleaguesToShare(app).catch(() => [] as string[])).slice(0, 12).map((name) => ({ label: `${name} (colleague, Ask first)`, then: `share ${name}` }));
-    const others = [
-      { label: "A chat app (Claude, ChatGPT)", then: "mcp start" },
-      { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
-    ];
-    return {
-      say: `Share "${ep.name}" with whom?`,
-      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: [...open.map((c) => ({ label: c.name, then: `share ${short(c)}` })), ...mates, ...others] },
-    };
-  }
+  // "share more 17": the next people of the list (its row "More people"). A contact with that name wins.
+  const page = /^more\s+(\d{1,4})$/i.exec(names);
+  if (!names || (page && !nameMatches(contacts, names).exact.length)) return shareList(app, ep, contacts, page ? Number(page[1]) : 0);
   // Another session of mine on this computer ("share with docs"): it is "me" here, with no list (it is my own account).
   const mineHere = await ownLink(app, names);
   if (mineHere) {
@@ -1142,6 +1131,42 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   // (OpenCode: where the person reads and answers a message that asks first: MAJOR-6.)
   const where = row === "ask" ? app.terminalOnly() : null;
   return { say: sharedSay(shared, row, one, [later(app, and(shared)), where].filter(Boolean).join(" ") || null) };
+}
+
+/** At most this many rows in one list (pick.ts shows no more). */
+const ROWS = 20;
+
+/**
+ * The people of a list, from `from` on, and the rows that always stay (`tail`): with more people than fit, a row "More
+ * people" before the tail shows the next ones (`more`: its line, with the number of the first one there).
+ */
+function fitRows(people: Array<{ label: string; then: string }>, tail: Array<{ label: string; then: string }>, from: number, more: (next: number) => string, max = ROWS): Array<{ label: string; then: string }> {
+  const start = Math.min(Math.max(0, from), Math.max(0, people.length - 1));
+  if (people.length - start + tail.length <= max) return [...people.slice(start), ...tail];
+  const room = max - tail.length - 1;
+  const left = people.length - start - room;
+  return [...people.slice(start, start + room), { label: `More people (${left} more)`, then: more(start + room) }, ...tail];
+}
+
+/**
+ * "share" with no name: one list for everybody who can get this session. The contacts, the colleagues of my org (Ask first
+ * only), each chat app that is connected and does not have this session yet, then a new chat app and a service. One choice:
+ * a row is one line. With more people than fit, "More people" shows the next ones; the last rows stay.
+ */
+async function shareList(app: SessionApp, ep: { name: string; shares: string[]; chats?: string[] }, contacts: Contact[], from: number): Promise<Record<string, unknown>> {
+  const open = contacts.filter((c) => !ep.shares.includes(c.code)).map((c) => ({ label: c.name, then: `share ${short(c)}` }));
+  const mates = (await colleaguesToShare(app).catch(() => [] as string[])).map((name) => ({ label: `${name} (colleague, Ask first)`, then: `share ${name}` }));
+  const apps = usedChat() ? (await chatApps()).filter((a) => !ep.chats?.includes(a.id)) : [];
+  const connected = usedChat() && (await chatApps()).length > 0;
+  // A chat app that is connected: its row shares this session with it (the three rows next). None: the row says that it
+  // connects one first, and that is what it does (mcp start); the chat app gets a session when one is shared with it.
+  const tail = [
+    ...apps.map((a) => ({ label: `${a.name}   chat app`, then: `share ${a.name}` })),
+    { label: connected ? "Another chat app (Claude, ChatGPT): connect it first" : "A chat app (Claude, ChatGPT): connect one first", then: "mcp start" },
+    { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
+  ];
+  const question = `Share "${ep.name}" with whom?`;
+  return { say: question, choose: { question, multi: false, options: fitRows([...open, ...mates], tail, from, (next) => `share more ${next}`) } };
 }
 
 /** Codes that are not contacts and wrote to me: their messages wait at the server (never shown here). */

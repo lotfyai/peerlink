@@ -430,12 +430,8 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
       const question = "Stop sharing this session with whom?";
       return { rest: "", result: { say: question, choose: { question, multi: false, options: [...people.slice(0, 14).map((c) => ({ label: c.name, then: `unshare ${c.name.toLowerCase()}` })), ...mine.map((a) => ({ label: `${a.name}   chat app`, then: `unshare ${a.name}` }))] } } };
     }
-    const open = [...contacts.filter((c) => !ep.shares.includes(c.code)).slice(0, 14).map((c) => ({ label: c.name, then: `share ${c.name.toLowerCase()}` })), ...apps.filter((a) => !ep.chats?.includes(a.id)).map((a) => ({ label: `${a.name}   chat app`, then: `share ${a.name}` }))];
-    if (!open.length) return null;
-    // (The same two rows as the list with no chat app: connect one more, or make a webhook.)
-    open.push({ label: "Another chat app (Claude, ChatGPT)", then: "mcp start" }, { label: "A service (GitHub, Stripe, a script)", then: "webhook start" });
-    const question = `Share "${ep.name}" with whom?`;
-    return { rest: "", result: { say: question, choose: { question, multi: true, options: open } } };
+    // ("share" with no name: command.ts makes the one list, with the chat apps in it.)
+    return null;
   }
   const said = first === "share" ? rowWords(rest) : { names: rest.trim(), row: null };
   const n = await named(app, said.names);
