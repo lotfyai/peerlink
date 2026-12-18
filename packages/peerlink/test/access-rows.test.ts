@@ -1002,7 +1002,7 @@ describe("three people, one shared session", () => {
     for (const p of [docs, web]) await p.close().catch(() => {});
   }, 90_000);
 
-  it("ACCESSKIND-030, 050, 080: the session ends: a strong row is gone, the share stays as Ask first, one line says it, and a message that waited ends", async () => {
+  it("ACCESSKIND-030, 050, 080: the window closes and the same conversation opens again: the strong row holds (its new helper takes it over), the share stays, and a message that waited ends", async () => {
     await types(shop, "share with sara always allow");
     // A message of Eve waits for a yes when the window closes.
     shop.events.length = 0;
@@ -1013,23 +1013,23 @@ describe("three people, one shared session", () => {
     await shop.signal({ event: "SessionEnd", reason: "exit" }).catch(() => null);
     await shop.close().catch(() => {});
     await until(() => lastSent(eveApp), (s) => /that session ended before a yes/.test(s), 15_000);
-    // The same conversation, opened again: shared with both, and no strong row.
+    // The same conversation, opened again: shared with both, and Sara's strong row holds. ("It holds until you take it
+    // away or start a new conversation here": a closed window, an update, /reload-plugins do not end it.)
     // (The start hook is called here, not by the fixture: its answer has the line for the person.)
     shop = await session(omar, "shop", { CLAUDE_CODE_SESSION_ID: conv }, { waitOnline: false });
     await shop.waitOnline();
     const ep = await endpoint(omar, "shop");
     expect(ep.shares.sort()).toEqual([eve.code, sara.code].sort());
-    expect(ep.rows ?? {}).toEqual({});
+    expect(Object.keys(ep.rows ?? {})).toEqual([sara.code]);
     const start = (await shop.signal({ event: "SessionStart", source: "resume", session_id: conv })) as { shared_with: string[]; news?: string[] };
     expect(start.shared_with.sort()).toEqual(["Eve", "Sara"]);
-    expect(start.news).toEqual(["Sara is asked first again: a strong row ends with the session. To allow sara always: peerlink share sara always"]);
-    expect(await status(shop)).toMatch(/^shop {3}● online {3}shared with (Eve and Sara|Sara and Eve)\n/);
-    // Sara hears it: her list says that Omar is asked first.
-    await until(() => state(sara), (s) => (s.reachable ?? []).some((r: { code: string; access?: string }) => r.code === omar.code && r.access === undefined));
-    // Her next message asks first.
+    expect(start.news ?? []).toEqual([]);
+    // Sara's list still says "always".
+    await until(() => state(sara), (s) => (s.reachable ?? []).some((r: { code: string; access?: string }) => r.code === omar.code && r.access === "always"));
+    // Her next message is done as the owner's prompt, with no yes.
     await until(() => types(saraApp, `message omar: after the restart ${Date.now()}`), (s) => /^✓ /.test(s));
     const last = await shop.waitEvent((x) => x.meta.kind === "peer");
-    expect(last.meta.access).toBe("wait");
+    expect(last.meta.access).toBe("allowed");
     // ACCESSKIND-071: block and remove from the owner's terminal, while a turn runs that Sara's message started: every
     // share of that person ends at once.
     await starts(shop, last);

@@ -14,7 +14,7 @@ import type { Envelope } from "@peerlink/protocol";
 import { processAncestors, type HookSignal } from "./bridge.ts";
 import { endpointById } from "./endpoints.ts";
 import type { StateFile } from "./store.ts";
-import { RunSide, begin, forgetWake, handOver, learnRun, sessionById, syncService } from "./wake-helper.ts";
+import { RunSide, begin, forgetWake, handOver, learnRun, noteGrants, sessionById, syncService } from "./wake-helper.ts";
 import { isHeld, loadWake, runIn } from "./wake-store.ts";
 
 type Held = NonNullable<StateFile["held"]>[number];
@@ -183,6 +183,12 @@ export class WakeSession {
   async heldFor(endpoint: string): Promise<Set<string>> {
     const r = (await loadWake().catch(() => null))?.sessions[endpoint];
     return new Set(r && isHeld(r) ? Object.keys(r.grants) : []);
+  }
+
+  /** This helper took over the strong rows of its session (a helper that starts again in it): the hand-over record says so. */
+  async rowsTaken(endpoint: string): Promise<void> {
+    if (this.inRun) return;
+    await noteGrants(endpoint, await this.h.agent());
   }
 
   /** This window went on to another conversation (the agent said which one it has): the same questions again. */
