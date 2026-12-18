@@ -193,7 +193,11 @@ describe("a call of the agent, and a kill before its answer", () => {
       }
     }
     await new Promise((r) => setTimeout(r, 1500));
-    const held = (((await bob.call("read_held", {})).data.messages ?? []) as Array<{ text?: string }>).map((m) => String(m.text));
+    // (Bob's budget is 20 messages of one sender an hour: when more of these 30 reach him, as under load, where the next
+    // helper takes more of the killed calls, he keeps the rest and says "N messages are kept; ask me to read them". read_held
+    // gives them back: as the list itself when messages wait, and as { say, messages: [] } when none do.)
+    const got = (await bob.call("read_held", {})).data as Array<{ text?: string }> | { messages?: Array<{ text?: string }> };
+    const held = (Array.isArray(got) ? got : (got.messages ?? [])).map((m) => String(m.text));
     const times = (i: number) => [...bob.events.map((e) => e.content), ...held].filter((t) => t.includes(`kill-run-${i}.`)).length;
     const arrived = Array.from({ length: 30 }, (_, i) => times(i));
     // Never two times. A call that was answered "delivered" arrived, and one that was refused did not.
@@ -201,7 +205,7 @@ describe("a call of the agent, and a kill before its answer", () => {
     // (On a failure the message names the answer and what both helpers logged about that id: a lost message is a fault of
     // peerlink until the log shows otherwise.)
     const about = (i: number): string => {
-      const id = /"msg_id":"([^"]+)"/.exec(said[i] ?? "")?.[1] ?? "?";
+      const id = /"msg_id":\s*"([^"]+)"/.exec(said[i] ?? "")?.[1] ?? "?";
       const lines = (t: string) => t.split("\n").filter((l) => id !== "?" && l.includes(id.slice(-8))).slice(-6).join(" | ");
       return `answer ${said[i]}; Bob: ${lines(bob.stderr)}; Alice: ${lines(alice.stderr)}; Bob's last lines: ${bob.stderr.split("\n").slice(-12).join(" | ")}`;
     };
@@ -291,4 +295,31 @@ describe("one time, also after a kill (the release gate's group D)", () => {
   it.skip("NODATA-102 (needs the turn number of access-rows (turnNumber)): killed between 'line written' and 'marked as given', 100 times: one turn for each message", () => {});
   it.skip("NODATA-152 (needs the turn number of access-rows (turnNumber)): a promise 'I do not know this id' refuses the copy that comes later", () => {});
   it.skip("NODATA-153 (needs the turn number of access-rows (turnNumber)): a line written two times starts one turn; the second gets 'drop'", () => {});
+});
+
+// The budget of one sender (20 messages an hour; here 3): what is over it is kept, and read_held gives it back. The kill
+// test above meets this path only when more than 20 of its messages reach Bob in the hour (under load): here it is always.
+describe("messages over the budget of one sender", () => {
+  it("are kept, the person is told, and read_held gives them back one time (as a list)", async () => {
+    const bHomes = [await newHome("bcara"), await newHome("bdev")];
+    initIdentity(bHomes[0]!, relay.url, "Cara");
+    initIdentity(bHomes[1]!, relay.url, "Dev");
+    const cara = await startPeer(bHomes[0]!, "main");
+    const dev = await startPeer(bHomes[1]!, "work", { PEERLINK_BUDGET_HOUR: "3" });
+    try {
+      await dev.call("accept_invite", { link: (await cara.call("create_invite", { name: "Dev" })).data.link });
+      await cara.waitEvent((e) => /accepted/.test(e.content)).catch(() => {});
+      for (let i = 0; i < 5; i++) expect(["delivered", "queued"]).toContain((await cara.send("Dev", `budget-${i}.`)).data.status);
+      await until(async () => dev.events.some((e) => /sent more messages than the limit/.test(e.content)));
+      const got = (await dev.call("read_held", {})).data as Array<{ text?: string }> | { messages?: Array<{ text?: string }> };
+      const held = (Array.isArray(got) ? got : (got.messages ?? [])).map((m) => String(m.text));
+      for (let i = 0; i < 5; i++) expect([...dev.events.map((e) => e.content), ...held].filter((t) => t.includes(`budget-${i}.`)), `budget-${i}.`).toHaveLength(1);
+      expect(held.length).toBe(2);
+      // Read one time: asked again, nothing waits.
+      expect((await dev.call("read_held", {})).data).toMatchObject({ messages: [] });
+    } finally {
+      for (const p of [cara, dev]) await p.close().catch(() => {});
+      for (const h of bHomes) await fs.rm(h, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 60_000);
 });
