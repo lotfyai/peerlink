@@ -1125,7 +1125,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
     return why ? reason(`peerlink guard: your user wrote this from another place, so it runs as their own prompt; but ${why}`) : null;
   }
   // A turn after one yes gets the data guard, whole (the coordinator's rule after the seventh review: commands wait for
-  // you): reads and edits of the project's normal files, the reading list in the shell, peerlink's tools and the reply.
+  // you): reads and edits of the project's normal files, the reading list in the shell (no git), peerlink's tools and the
+  // reply.
   if (turn.access === "allowed") return strongRow(tool, i, from, cwd, shell);
   // Never: a prompt for later, or another agent (or peerlink) started from this turn.
   // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
@@ -1184,7 +1185,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const simple = !(WINDOWS && isCodexHook()) || (/^[\w\s./\\:@=,-]+$/.test(i.command) && !danger);
     // (The command's own folder when the tool names one: Codex's workdir, Antigravity's Cwd.)
     const at = typeof i.workdir === "string" && i.workdir ? path.resolve(cwd, i.workdir) : cwd;
-    if (tool === "Bash" && simple && isSafeCommand(i.command, at, turn.access === "yes" ? { git: "strict" } : {})) return null;
+    // (No git in a turn after one yes either: a setting that points into the work tree can run a program. The reader.)
+    if (tool === "Bash" && simple && isSafeCommand(i.command, at)) return null;
     if (turn.access === "yes") return needsUser;
     return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal files of this project.${where}`);
   }

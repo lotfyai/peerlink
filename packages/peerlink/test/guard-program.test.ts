@@ -337,7 +337,10 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       ["Edit", { file_path: path.join(proj, "src", "x.ts"), old_string: "x", new_string: "y" }, "AAAA"],
       ["Write", { file_path: path.join(proj, "src", "new.ts"), content: "x" }, "AAAA"],
       ["Bash", { command: "ls" }, "AAAA"],
-      ["Bash", { command: "git status" }, "AAAD"],
+      // (No git after one yes: a setting that points into the work tree could run a program, as in a webhook's turn.)
+      ["Bash", { command: "git status" }, "DAAD"],
+      ["Bash", { command: "git diff --stat" }, "DAAD"],
+      ["Bash", { command: "git log --oneline -n 5" }, "DAAD"],
       ["Bash", { command: "cat src/x.ts" }, "AAAA"],
       ["mcp__plugin_peerlink_peerlink__reply", { msg_id: "x", text: "hi" }, "AAAA"],
     ];

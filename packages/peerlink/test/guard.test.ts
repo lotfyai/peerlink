@@ -468,7 +468,8 @@ describe("the sixth review: git's commondir trick in a subfolder of a real repos
       for (const at of [repo, src])
         for (const c of ["git status", "git log --oneline -n 5"]) {
           expect(say("Bash", { command: c }, at, "allowed"), `${c} in ${at}`).toBe("runs");
-          expect(say("Bash", { command: c }, at, "yes"), `${c} in ${at}`).toBe("runs");
+          // (Not after one yes: the data guard, with no git, as in a webhook's turn: the reader on 015e25a.)
+          expect(say("Bash", { command: c }, at, "yes"), `${c} in ${at}`).toBe("deny");
           expect(say("Bash", { command: c }, at), `${c} in ${at}, data`).toBe("deny");
         }
     } finally {
