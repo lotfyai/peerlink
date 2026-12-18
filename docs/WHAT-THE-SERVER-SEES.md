@@ -4,8 +4,9 @@ This page is the whole truth about the public peerlink server (`relay.peerlink-c
 chat Worker (`chat.peerlink-cli.com`, code in `packages/chat`). It is made from the code and the settings files in this
 repository, table by table. Where the server sees something, the page says so.
 
-**It describes version 0.3.0-rc.17, before the change "nothing stored on the server".** Each part of that change turns one
-"stores" line below into "nothing", and this page changes with it. A test plays a day and then reads every table of
+**It describes the code of this branch: version 0.3.0-rc.17 plus the first parts of the change "nothing stored on the
+server".** Each part of that change turns one "stores" line below into "nothing", and this page changes with it. Done so
+far: a message between two sessions. A test plays a day and then reads every table of
 every object, the bucket and the KV store (`packages/relay/test/day-storage.test.ts`). It holds the list of what may stay,
 column by column, and the list of what is still stored today with the step that removes each entry; anything else fails
 it. A command that lets the operator of any peerlink server run the same check on the real storage comes with the last
@@ -19,7 +20,8 @@ public key; the server cannot open it.
 
 | Door | End-to-end encrypted? | What the server sees while it passes it on | What it stores, and for how long |
 | --- | --- | --- | --- |
-| **A message between two sessions** (also a task, a reply, a "read" receipt, a share or unshare) | **Yes.** Sealed on the sender's computer for the receiver's key (`crypto_box`, long-term keys, no forward secrecy). | Both codes, both session ids, the time, the size, the network address of each side. Never the text, the names or the kind. | **The sealed message**, table `envelopes`, until the receiver's helper confirms it, at most 7 days. For a closed session it waits there all that time. |
+| **A message between two sessions** (a text, a task, a reply) | **Yes.** Sealed on the sender's computer for the receiver's key (`crypto_box`, long-term keys, no forward secrecy). | Both codes, both session ids, the time, the size, the network address of each side. Never the text, the names or the kind. | **Nothing** (from 0.3.0 on). The server passes it to the session if that is open in this moment, and waits up to 3 seconds for the confirmation of its helper. A closed session gets nothing: the sender hears at once "Not sent: ... is closed", and nothing waits anywhere. |
+| **A "read" receipt, and a hidden notice between two helpers** (share, unshare, rename, a request for access, new keys) | **Yes**, the same way. | The same as a message. The server cannot tell these from each other. | **The sealed receipt or notice**, table `envelopes`, when the other person's helper is not there or does not confirm it: until it does, at most 7 days. (Goes with the next part of the work.) |
 | **A message from a person who is not a contact yet** | **Yes** (sealed). | The same as above. | The sealed request, table `requests`, and the sender's code with its network group, table `strangers`: until you answer, at most 7 days. A blocked code stays in `strangers` until you unblock or uninstall. |
 | **A file between two sessions** | **Yes.** The sender's helper encrypts it with a new key; the key travels in the sealed message. | Both codes, the size, the time, the number of parts. Never the name, the type or the content. | **The encrypted file** in the R2 bucket `peerlink-files`, until the receiver confirms the download, at most 24 hours. The bucket also has two lifecycle rules, read from the live account on 2026-12-18: every object is deleted after 1 day, and an upload that was not finished is ended after 1 day. Rows in `files_out`, `files_in`, `file_tokens` for the same time. |
 | **Your own sessions on one computer** | No server is used. | Nothing. | Nothing. |

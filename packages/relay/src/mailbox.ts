@@ -2107,8 +2107,13 @@ export class MailboxBase extends DurableObject<Env> {
     if (result.status !== "request_sent" && reserved) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
     if (result.status === "request_sent" && known) countRequest();
 
-    // Count only what the recipient took.
-    if (result.status === "needs_session_choice") release(false);
+    // Count only what the recipient took. (A message that was refused because the session is not open still counts for this
+    // minute: a sender that tries again and again must slow down.)
+    if (result.status === "closed" || result.status === "offline") {
+      sentTo(-1);
+      this.spend("messages", -1, this.limits.messagesPerDay);
+      this.spend("bytes", -bytes, this.limits.envelopeBytesPerDay);
+    } else if (result.status === "needs_session_choice") release(false);
     else {
       this.sql.exec("DELETE FROM counters WHERE exp < ?", now);
       // Replies from someone you write to must not land in "requests", but only from a code that accepted
@@ -2314,9 +2319,24 @@ export class MailboxBase extends DurableObject<Env> {
   /** When a connection ends, nobody waits for its confirmations. */
   private waitingOn = new WeakMap<WebSocket, Set<(confirmed: boolean) => void>>();
 
-  /** For one session: handed over when it is open, stored when it is not (or does not confirm). */
+  /**
+   * A message between sessions (a text, a task, a reply; not a hidden notice between helpers): it goes to an open session or
+   * it is refused. The server keeps none, sealed or not.
+   */
+  private static passesOnly(env: Envelope): boolean {
+    return env.kind === "peer" && env.session !== CONTROL_SESSION;
+  }
+
+  /** No connection of that session: did it say goodbye (closed), or is it only not reachable now? */
+  private notThere(env: Envelope, session: string | null): DeliverResult {
+    const state = session === null ? null : (this.sql.exec<{ state: string | null }>("SELECT state FROM sessions WHERE name = ?", session).toArray()[0]?.state ?? null);
+    return { status: state === "closed" ? "closed" : "offline", id: env.id, session };
+  }
+
+  /** For one session: handed over when it is open. Not open, or no confirmation: a message is refused, everything else is stored. */
   protected async put(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null, waitMs = this.limits.confirmMs): Promise<DeliverResult> {
-    if (!sock) return this.store(env, session, null, instance, fromSession);
+    const only = MailboxBase.passesOnly(env);
+    if (!sock) return only ? this.notThere(env, session) : this.store(env, session, null, instance, fromSession);
     const target = sock.a.session;
     const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
     // (The sender asks again while the first one is on its way.)
@@ -2329,9 +2349,19 @@ export class MailboxBase extends DurableObject<Env> {
       if (!twin) this.onTaken(sock.ws, env, fromSession);
       return { status: "delivered", id: env.id, session: target };
     }
-    if (twin) return { status: "queued", id: env.id, session: target };
+    if (twin) return { status: only ? "unconfirmed" : "queued", id: env.id, session: target };
     // The same session can be back on a new connection already: then it goes there.
     const now = newestOf(this.sockets().filter((x) => x.a.session === target));
+    if (only) {
+      // One more try there, and no row in any case: the sender hears that it is not known, and sends the same message again.
+      if (now && now.ws !== sock.ws && (await this.hand(env, now.ws, seq - 1, this.limits.confirmMs, true))) {
+        this.onTaken(now.ws, env, fromSession);
+        return { status: "delivered", id: env.id, session: target };
+      }
+      // (Is that helper still there? One that answers nothing is closed as "lost", so the next try hears "offline" at once.)
+      if (now) this.onUnconfirmed(now.ws, now.a);
+      return now ? { status: "unconfirmed", id: env.id, session: target } : this.notThere(env, target);
+    }
     if (now && now.ws !== sock.ws) return this.store(env, target, now, null, fromSession);
     const r = this.store(env, target, null, sock.a.instance, fromSession, now !== null);
     const row = this.sql.exec<{ seq: number }>("SELECT seq FROM envelopes WHERE id = ? AND session IS ?", env.id, target).toArray()[0];
@@ -2339,6 +2369,9 @@ export class MailboxBase extends DurableObject<Env> {
     if (row) this.storedLate.set(seq, row.seq);
     return r;
   }
+
+  /** Extension point (presence): a message was passed to this connection, and its helper did not confirm it. */
+  protected onUnconfirmed(_ws: WebSocket, _a: Attachment): void {}
 
   /** Extension point (presence): this session has the message now. */
   protected onTaken(_ws: WebSocket, _env: Envelope, _fromSession: string | null): void {}

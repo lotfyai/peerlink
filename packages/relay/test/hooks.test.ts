@@ -415,7 +415,7 @@ describe("public hooks", () => {
     again.close();
   });
 
-  it("webhook events of a closed session fill at most half of the mailbox: messages from people still arrive; the daily count is stored", async () => {
+  it("webhook events of a closed session fill at most half of the mailbox; a person's message for it is refused and takes no place; the daily count is stored", async () => {
     const { c, conn } = await owner();
     const friend = newClient();
     await register(friend);
@@ -431,7 +431,7 @@ describe("public hooks", () => {
     for (let i = 0; i < 5; i++) status.push((await call(path, { method: "POST", body: JSON.stringify({ i }), headers: { "x-gitlab-token": SECRET } })).status);
     expect(status).toEqual([200, 200, 200, 429, 429]);
     const fc = await connect(friend, "main");
-    expect((await fc.req("send", { env: peerEnvelope(friend, c, "hi", "ci") })).data).toMatchObject({ status: "queued" });
+    expect((await fc.req("send", { env: peerEnvelope(friend, c, "hi", "ci") })).data).toMatchObject({ status: "offline" });
     await runInDurableObject(env.MAILBOX.getByName(c.code), async (inst: Mailbox, state) => {
       // (No session is open: saved at once.)
       const saved = JSON.parse(state.storage.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'day'").one().v) as { n: { hooks: number } };

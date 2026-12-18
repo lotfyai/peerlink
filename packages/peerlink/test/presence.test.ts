@@ -185,34 +185,38 @@ describe("guard on tainted turns", () => {
 });
 
 describe("liveness", () => {
-  it("a stopped helper (SIGSTOP): the sender hears within 20 s and the message stays queued; SIGCONT delivers it and says back online", async () => {
+  it("a stopped helper (SIGSTOP): the sender hears within 20 s that the session is offline; nothing waits at the server; after SIGCONT a message arrives one time", async () => {
     const pid = helperOf(bob.p);
     process.kill(pid, "SIGSTOP");
     try {
       const t0 = Date.now();
       const s = await alice.p.send("Bob", "while frozen");
-      // Pushed to the socket; the relay checks the ack 10 s later. (No session named: the answer does not say if it is open.)
+      // Passed to the socket; no confirmation comes, so the relay asks that helper, gets no answer and calls it lost. (No
+      // session named: the answer does not say if it is open.)
       expect(s.data.status).toBe("queued");
-      expect(s.data.say).toMatch(/^○ Sent to Bob.*, not delivered yet\n[\s\S]*not shared with you now/);
+      expect(s.data.say).toMatch(/^○ Sent to Bob.*, not delivered yet\n[\s\S]*not shared with you now[\s\S]*nothing waits anywhere/);
       const n = await alice.p.waitEvent((x) => x.meta.event === "peer_lost", 25_000);
       expect(Date.now() - t0).toBeLessThan(20_000);
-      // Earlier messages in this file were never "done" (no Stop), so they can count too.
-      expect(n.content).toMatch(/^(Your message|\d+ of your messages) to Bob (was|were) not finished: Bob's session worker appears offline\./);
-      expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("lost");
+      // The notice names the earlier messages of this file, which Bob's session got and never finished (no Stop). The one
+      // that was sent to the frozen helper is not among them: the server never heard that the session has it.
+      expect(n.content).toMatch(/^(Your message|\d+ of your messages) to Bob (was|were) not finished/);
+      expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("sent");
       const g = await alice.p.call("get_status", { contact: "Bob", session: "worker" });
       expect(g.data.sessions[0].status).toBe("lost");
     } finally {
       process.kill(pid, "SIGCONT");
     }
-    await bob.p.waitEvent((x) => x.content === "while frozen", 30_000);
-    // Back online: the timeline shows it (delivered after lost); no new turn on Alice's side.
-    for (let i = 0; i < 50; i++) {
-      const tl = (await alice.p.call("message_status", { limit: 1 })).data.messages[0].timeline.map((x: { state: string }) => x.state);
-      if (tl.includes("delivered")) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    expect((await alice.p.call("message_status", { limit: 1 })).data.messages[0].timeline.map((x: { state: string }) => x.state).slice(0, 3)).toEqual(["sent", "lost", "delivered"]);
+    // Back online. The server kept nothing. (The frozen helper can still find the message in its own connection when it goes
+    // on: then it arrives, one time. It is never there two times.)
+    await bob.p.waitOnline(30_000);
+    await new Promise((r) => setTimeout(r, 2000));
+    expect(bob.p.events.filter((x) => x.content === "while frozen").length).toBeLessThanOrEqual(1);
+    // A message now arrives, one time.
+    expect((await alice.p.send("Bob", "after the freeze", { session: "worker" })).data.status).toBe("delivered");
+    await bob.p.waitEvent((x) => x.content === "after the freeze", 30_000);
     await new Promise((r) => setTimeout(r, 500));
+    // (waitEvent took the one that came: no second one is there.)
+    expect(bob.p.events.filter((x) => x.content === "after the freeze")).toHaveLength(0);
     expect(alice.p.events.filter((x) => x.meta.event === "peer_back")).toHaveLength(0);
   }, 90_000);
 

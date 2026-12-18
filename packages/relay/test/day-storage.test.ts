@@ -180,6 +180,8 @@ const ok = async (c: Conn, name: string, args: Record<string, unknown>): Promise
   return (r.data ?? {}) as Record<string, unknown>;
 };
 
+/** What Ali heard for his two messages. */
+const sent: { open?: string; closed?: string } = {};
 /** Ali and Sara are contacts and share one session each; Omar is a stranger. Returns what a later test needs. */
 async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const [ali, sara, omar] = [newClient(), newClient(), newClient()];
@@ -192,16 +194,18 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   // A username.
   expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);
   // A message to an open session: Sara's helper confirms it at once.
-  expect((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data).toMatchObject({ status: "delivered" });
+  sent.open = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data as { status: string }).status;
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
   await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
   // A webhook of Sara.
   const hook = (await ok(sc, "create_hook", { name: "gh", signing: "github", signing_secret: SECRET })).url_path as string;
-  // Sara closes her session. From here on nothing can be handed over.
+  // Sara closes her session (her helper says goodbye). From here on nothing can be handed over.
+  sc.ws.send(JSON.stringify({ t: "bye" }));
+  await new Promise((r) => setTimeout(r, 50));
   sc.close();
   await new Promise((r) => setTimeout(r, 300));
-  // A message to the closed session.
-  await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") });
+  // A message to the closed session: Ali hears at once that it is closed.
+  sent.closed = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") })).data as { status: string }).status;
   // A message from a stranger.
   const oc = await connect(omar, "main", { auto: true });
   await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
@@ -225,7 +229,7 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "step 3: a message goes only to an open session; the sealed message is not kept",
+  "mailbox.envelopes": "step 3: a message of a person is not kept any more (see the test below); a webhook event, a chat question and a notice of the server still are",
   "mailbox.requests": "step 3: a request of a stranger goes only to an open session",
   "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
   "mailbox.files_in": "step 4",
@@ -250,6 +254,14 @@ describe("what the server holds after a day", () => {
 
   it("holds only what the page names, plus the known list of what is still stored (nothing new, and nothing that is gone)", () => {
     expect(Object.fromEntries(all.finds.map((f) => [f.where, f.why]))).toEqual(Object.fromEntries(Object.keys(STILL_STORED).map((k) => [k, expect.any(String)])));
+  });
+
+  it("a message between sessions leaves no row: not for the open session, and not for the closed one", async () => {
+    let kept = 0;
+    for (const id of await listDurableObjectIds(env.MAILBOX as unknown as DurableObjectNamespace))
+      kept += await runInDurableObject((env.MAILBOX as unknown as DurableObjectNamespace).get(id), (_i: unknown, state: DurableObjectState) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code IS NOT NULL").one().n);
+    expect(kept).toBe(0);
+    expect(sent).toMatchObject({ open: "delivered", closed: "closed" });
   });
 
   // The goal of "nothing stored on the server". It fails today; when the list above is empty, take the ".fails" away.

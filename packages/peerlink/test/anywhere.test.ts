@@ -756,7 +756,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(cx).toMatch(/\n {2}To get messages in this window:\n {2}1\. Type: \/quit\n {2}2\. Run: codex resume 01a2837a-2bfe-7ea3-8526-9fbc8d02750e\n {2}3\. If Codex asks, choose "Trust and continue", then "Trust all and continue"\.\n {2}4\. Type: peerlink status$/);
   }, 60_000);
 
-  it("invite and accept before peerlink loads belong to each project's session: both directions work, and an answer waits until it loads; the same prompt again does nothing", async () => {
+  it("invite and accept before peerlink loads belong to each project's session: both directions work; an answer for a session where peerlink is not loaded is refused, and goes when it loads; the same prompt again does nothing", async () => {
     const inv = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
     expect(inv.reason).toContain("Send this line to one person");
     expect(inv.reason.endsWith(RECEIVE_LINE), inv.reason).toBe(true);
@@ -791,10 +791,16 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const got = await a.waitEvent((x) => x.content === "hi from sara", 15_000);
     await a.signal({ event: "Stop" });
     await a.userSays();
+    // peerlink is not loaded in Sara's session: no helper is there for an answer, and nothing waits for it.
     const r = await a.call("command", { args: "reply sara: hello sara" });
     expect(r.isError, r.text).toBe(false);
+    expect(r.data.status, r.text).toBe("not_reachable");
+    expect(r.data.say).toContain("Nothing was sent, and nothing waits anywhere.");
     expect(got.meta.from_name).toBe("Sara");
+    // It loads: the answer goes now.
     const s = await load(sara, "plain-2");
+    await a.userSays();
+    expect((await a.call("command", { args: "reply sara: hello sara" })).data.status).toBe("delivered");
     await s.waitEvent((x) => x.content === "hello sara", 15_000);
   }, 120_000);
 

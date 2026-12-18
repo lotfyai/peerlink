@@ -181,13 +181,14 @@ describe("contacts vs session access", () => {
     expect(peerEvents(private_)).toEqual([]);
   }, 60_000);
 
-  it("unshare while a message is in flight: nothing enters the session, and the sender's timeline says refused", async () => {
+  it("a message for a closed session is refused at once; an unshare while it is closed: nothing enters when it opens, and the sender's timeline says why", async () => {
     const before = await until(() => statusOf(aliApp), (s) => s.includes("sara/web-ui"));
     expect(before).toContain("sara/web-ui");
-    // The message is on its way (the session is closed, so it waits at the relay) when Sara unshares.
+    // The session is closed: nothing is sent, and nothing waits at the relay. Then Sara unshares.
     await frontend.close();
     const r = await send(aliApp, "sara/web-ui are you still there?");
-    expect(r.data.status, r.text).toBe("queued");
+    expect(r.data.status, r.text).toBe("closed");
+    expect(r.data.say).toBe("✗ Not sent: sara/web-ui is closed\n\n  Sara must open it first. Nothing was sent, and nothing waits anywhere.");
     const un = await cmd(payments, "share ali");
     expect(un.data.say).toContain("✓ Ali can write to this session");
     // Unshare from the same project folder, then open it again.
@@ -206,15 +207,20 @@ describe("contacts vs session access", () => {
       () => aliApp.call("message_status", { message_id: r.data.msg_id }),
       (x) => x.data.messages?.[0]?.state === "refused",
     );
-    expect(ms.data.messages[0].timeline.at(-1).note).toBe("that session is not shared with you");
+    expect(ms.data.messages[0].timeline.at(-1).note).toBe("not sent: the session is closed");
+    // And now that it is open and not shared: the answer of a session that is not shared.
+    expect((await send(aliApp, "sara/web-ui and now?")).data.status).toBe("not_shared");
   }, 60_000);
 
-  it("the same conversation, opened again: it stays shared, says so at start, and the message that waited comes in", async () => {
+  it("the same conversation, opened again: it stays shared and says so at start; a message that was refused while it was closed goes in now", async () => {
     await payments.close();
     const r = await send(aliApp, "sara/payments one more thing");
-    expect(r.data.status, r.text).toBe("queued");
+    expect(r.data.status, r.text).toBe("closed");
     payments = await session(sara, "payments", payments);
-    // No pause and no question: the sharing bar and the start line say who can reach it.
+    // No pause and no question: the sharing bar and the start line say who can reach it. Nothing waited.
+    await new Promise((r2) => setTimeout(r2, 1000));
+    expect(peerEvents(payments).filter((x) => x.content === "one more thing")).toEqual([]);
+    await until(() => send(aliApp, "sara/payments one more thing"), (x) => x.data.status === "delivered", 15_000);
     await payments.waitEvent((x) => x.content === "one more thing");
     expect(await payments.signal({ event: "SessionStart", source: "resume" })).toMatchObject({ shared_with: ["Ali"] });
   }, 60_000);

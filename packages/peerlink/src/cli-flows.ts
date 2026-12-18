@@ -486,6 +486,8 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
         r = await app.answerOpenQuestion(yes, true);
       }
       text = (await withNumbers(app, r, typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r))).say;
+      // Nothing was sent (the session is closed or not reachable): a script that called this sees it in the exit code.
+      if (r.status === "closed" || r.status === "not_reachable") process.exitCode = 1;
     } else if (kind === "status") text = String((await runCommand(app, `status${name ? " all" : ""}`)).say);
     else {
       // The link is shown, not copied (the clipboard keeps a history). Its line is highlighted.

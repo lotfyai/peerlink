@@ -44,13 +44,17 @@ async function until<T>(fn: () => Promise<T> | T, ok: (v: T) => boolean, ms = 10
   }
 }
 
-it("messages arrive in the order they were sent, also all at once when a closed session opens", async () => {
+it("messages arrive in the order they were sent; a closed session gets none, and they go when it is open again", async () => {
   for (const t of ["one", "two"]) expect((await alice.send("Bob", t)).data.status).toBe("delivered");
   expect(await until(peerTexts, (t) => t.length === 2)).toEqual(["one", "two"]);
   await bob.close();
   await new Promise((r) => setTimeout(r, 300));
-  for (const t of ["three", "four"]) expect((await alice.send("Bob", t, { session: "worker" })).data.status).toBe("queued");
+  // (Not sent, so they do not count for a limit either.)
+  for (const t of ["three", "four"]) expect((await alice.send("Bob", t, { session: "worker" })).data.status).toBe("closed");
   bob = await startPeer(bobHome, "worker", BUDGET);
+  await new Promise((r) => setTimeout(r, 1000));
+  expect(peerTexts()).toEqual([]);
+  for (const t of ["three", "four"]) expect((await alice.send("Bob", t, { session: "worker" })).data.status).toBe("delivered");
   expect(await until(peerTexts, (t) => t.length === 2)).toEqual(["three", "four"]);
 }, 60_000);
 

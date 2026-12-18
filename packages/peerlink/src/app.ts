@@ -2082,6 +2082,15 @@ export class PeerApp {
       throw p ? new UserError(p.say) : e;
     }
     this.afterSent(to, env, r, info);
+    // The session is not open: the message did not go, so nobody can use the uploads.
+    if (r.status === "closed" || r.status === "offline") {
+      this.dropUploads(manifests);
+      const ids = new Set(manifests.map((m) => m.id));
+      await updateState((s) => {
+        s.files_sent = (s.files_sent ?? []).filter((x) => !ids.has(x.id));
+      });
+      return this.describeSend(to, r, null, extra.task ? "task" : "message");
+    }
     const names = manifests.map((m) => m.name).join(", ");
     if (extra.long_text) {
       return {
@@ -3123,7 +3132,14 @@ export class PeerApp {
 
   async sendEnvelope(env: Envelope, relay: string, prefer: string | null = null): Promise<SendResult & { choices?: Array<Record<string, unknown>> }> {
     try {
-      return await this.sendOnce(env, relay, prefer);
+      let r = await this.sendOnce(env, relay, prefer);
+      // The server passed it on, and the other helper did not confirm it in time (nothing is kept at the server). The same
+      // envelope again: its id arrives one time. After three tries the answer stays "not known".
+      for (let i = 1; r.status === "unconfirmed" && i <= 2; i++) {
+        await new Promise((done) => setTimeout(done, 400 * i));
+        r = await this.sendOnce(env, relay, prefer);
+      }
+      return r;
     } catch (e) {
       // No answer, or a busy server: the relay may have it already. The same envelope again is safe (its id arrives only once).
       if (!(e instanceof RelayCallError) || !["timeout", "disconnected", "busy"].includes(e.code)) throw e;
@@ -4241,6 +4257,8 @@ export class PeerApp {
       }
     }
     if (r.session) this.lastSession.set(t.code, r.session);
+    // Nothing was sent (the session is not open): the same text can go again at once, when it is open.
+    if (r.status === "closed" || r.status === "offline") this.recentSends.delete(key);
     this.afterSent(t, env, r, info);
     // `hidden`: the server does not say if that session is open; its helper says it, when it takes the message.
     const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
@@ -4298,13 +4316,44 @@ export class PeerApp {
         return {
           status: "queued",
           say: (r as SendResult).hidden
-            ? answer(waits(`${kind === "task" ? "Task sent" : "Sent"} to ${where}, not delivered yet`), { notes: [`It is not shared with you now, so peerlink cannot see if it is open. The ${kind} arrives when it is.`] })
+            ? answer(waits(`${kind === "task" ? "Task sent" : "Sent"} to ${where}, not delivered yet`), { notes: [`It is not shared with you now, so peerlink cannot see if it is open. If it is closed, your ${kind} is lost: nothing waits anywhere.`] })
             : answer(waits(`${kind === "task" ? "Task sent" : "Sent"} to ${where}, not delivered yet`), { notes: ["That session is closed, or peerlink is off in it.", `Your ${kind} arrives when it is online.`] }),
           to: who,
           session: r.session,
           msg_id: r.id,
           ...task,
           ...warn,
+        };
+      // A message goes only to a session that is open in this moment. The server keeps none (docs/WHAT-THE-SERVER-SEES.md).
+      case "closed":
+        return {
+          status: "closed",
+          say: answer(failed(`Not sent: ${where} is closed`), { notes: [`${t.name} must open it first. Nothing was sent, and nothing waits anywhere.`] }),
+          note: "Nothing was sent. Do not send it again by yourself: tell the user, who can send it again when that session is open.",
+          to: who,
+          session: r.session,
+          msg_id: r.id,
+          ...task,
+        };
+      case "offline":
+        return {
+          status: "not_reachable",
+          say: answer(failed(`Not delivered: ${where} is not reachable`), { notes: ["Its computer sleeps or has no internet. Nothing was sent, and nothing waits anywhere.", "Send it again later."] }),
+          note: "Nothing was sent. Do not send it again by yourself: tell the user.",
+          to: who,
+          session: r.session,
+          msg_id: r.id,
+          ...task,
+        };
+      case "unconfirmed":
+        return {
+          status: "unknown",
+          say: answer(waits(`It is not known if ${where} got your ${kind}`), { notes: ["Its computer did not answer in time.", `If it arrived, you see it here when ${t.name}'s agent reads it. Do not send it again now.`] }),
+          note: "It is not known if this arrived. Do not send it again by yourself: tell the user.",
+          to: who,
+          session: r.session,
+          msg_id: r.id,
+          ...task,
         };
       case "request_sent":
         return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, say: answer(waits(`${t.name} must accept you first`), { notes: [`Your ${kind} waits there as a contact request.`], next: step("connect again with a link", "peerlink invite") }), ...warn };

@@ -74,6 +74,16 @@ export class Mailbox extends MailboxBase {
     this.has(ws, rows.map((r) => ({ id: r.id, from: r.from_code, session: r.from_session })));
   }
 
+  /** No confirmation of a message: ask the helper; one that does not answer is "lost" (a computer that sleeps, a stopped process). */
+  protected override onUnconfirmed(ws: WebSocket, a: Attachment): void {
+    this.ctx.waitUntil(
+      (async () => {
+        if (await this.probe(ws, PROBE_TIMEOUT_MS)) return;
+        await this.markLost(ws, (ws.deserializeAttachment() as Attachment | null) ?? a);
+      })().catch((e) => console.warn("probe failed", (e as Error).message)),
+    );
+  }
+
   protected override onTaken(ws: WebSocket, env: Envelope, fromSession: string | null): void {
     if (env.kind === "peer") this.has(ws, [{ id: env.id, from: env.from, session: fromSession }]);
   }
@@ -172,10 +182,8 @@ export class Mailbox extends MailboxBase {
       groups.set(k, g);
     }
     for (const g of groups.values()) {
-      const text =
-        state === "closed"
-          ? `Session ${session} was closed; your messages wait in its mailbox until it opens again.`
-          : `Session ${session} appears offline; your messages wait in its mailbox until it comes back.`;
+      // (Nothing waits at this server: these are the messages that the session got and did not finish, as far as the server saw.)
+      const text = state === "closed" ? `Session ${session} was closed.` : `Session ${session} appears offline.`;
       await this.notifySender(g.from_code, g.from_session, state === "closed" ? "peer_closed" : "peer_lost", text, { session, pending: g.ids.length, ids: g.ids.slice(-50).join(",") });
     }
   }

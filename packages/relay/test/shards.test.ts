@@ -193,7 +193,7 @@ describe("an object that is busy, moves or restarts", () => {
 });
 
 describe("a long waiting list", () => {
-  it("450 messages wait: the login works, they come in parts and in order, each one time, and none stays", async () => {
+  it("450 notices between helpers wait: the login works, they come in parts and in order, each one time, and none stays", async () => {
     const [a, b] = [await person(), await person()];
     const first = await connect(b, "main");
     await first.req("allow", { code: a.code });
@@ -201,7 +201,8 @@ describe("a long waiting list", () => {
     const stub = env.MAILBOX.getByName(b.code);
     const ids: string[] = [];
     for (let i = 0; i < 450; i++) {
-      const e = peerEnvelope(a, b, `m${i}`, "main");
+      // (A message between sessions never waits at the server; a hidden notice between the two helpers does.)
+      const e = peerEnvelope(a, b, `m${i}`, "x-control");
       ids.push(e.id);
       await stub.deliver(e, { fromSession: "x" });
     }

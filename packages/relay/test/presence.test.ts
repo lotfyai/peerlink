@@ -92,28 +92,21 @@ describe("receipts", () => {
 });
 
 describe("on-demand liveness", () => {
-  it("a stopped helper: the 10 s check probes, marks it lost, keeps the message queued, tells the sender; resuming delivers (no 'back' notice)", async () => {
+  it("a stopped helper: no confirmation, so the relay asks it; no answer: it is 'lost', the next message hears 'offline', and nothing was stored", async () => {
     const { a, b, ac, bc } = await setup();
-    bc.frozen = true; // no probe answers, no acks
-    const r = await sendTo(ac, a, b, "are you there?");
-    expect(r.status).toBe("queued");
-    await sql(b.code, "UPDATE envelopes SET pushed_at = ?", Date.now() - 11_000);
-    const t0 = Date.now();
-    expect(await runDurableObjectAlarm(env.MAILBOX.getByName(b.code))).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(7000);
-    expect((await bc.waitClosed(3000)).code).toBe(4008);
-    const notice = sys(await ac.next(isSys, 3000), a);
-    expect(notice.event).toBe("peer_lost");
-    // The notice names the message, so the sender's helper can tell which ones were not finished.
-    expect(notice.data).toMatchObject({ session: "worker", pending: 1, ids: r.id });
-    expect((await sql<{ n: number }>(b.code, "SELECT COUNT(*) AS n FROM envelopes"))[0]!.n).toBe(1);
-    // The helper comes back under the same name.
+    bc.frozen = true; // no probe answers, no confirmations
+    const r = await sendTo(ac, a, b, "are you there?", "worker");
+    expect(r.status).toBe("unconfirmed");
+    expect((await bc.waitClosed(8000)).code).toBe(4008);
+    expect((await sql<{ n: number }>(b.code, "SELECT COUNT(*) AS n FROM envelopes"))[0]!.n).toBe(0);
+    expect((await sendTo(ac, a, b, "and now?", "worker")).status).toBe("offline");
+    // The helper comes back under the same name: nothing waited for it, and the sender gets no notice.
     const back = await connect(b, "worker");
-    await back.next((x) => x.t === "env");
     await sleep(300);
+    expect(back.frames.filter((x) => x.t === "env")).toHaveLength(0);
     expect(ac.frames.filter(isSys)).toHaveLength(0);
     for (const x of [ac, back]) x.close();
-  });
+  }, 30_000);
 
   it("work in progress: the backoff probe finds a dead helper and tells the sender", async () => {
     const { a, b, ac, bc } = await setup();
@@ -137,14 +130,15 @@ describe("on-demand liveness", () => {
     ac.close();
   });
 
-  it("normal exit (bye): senders with queued or in-progress messages are told 'closed' at once; other contacts are not", async () => {
+  it("normal exit (bye): senders with messages in progress are told 'closed' at once; other contacts are not", async () => {
     const { a, b, ac, bc } = await setup();
     const c = newClient();
     await register(c);
     const cc = await connect(c, "bystander");
     await bc.req("allow", { code: c.code });
+    bc.auto = true;
     const r = await sendTo(ac, a, b, "pending work");
-    await bc.next((x) => x.t === "env"); // received but not acked yet
+    await bc.next((x) => x.t === "env"); // the session has it, and did not finish it
     void r;
     bc.ws.send(JSON.stringify({ t: "bye" }));
     const t0 = Date.now();
@@ -309,16 +303,15 @@ describe("status questions cannot hurt the person asked", () => {
 });
 
 describe("expiry", () => {
-  it("tells the sender when a queued message expires undelivered", async () => {
+  it("nothing of a message waits, so nothing ends later: a message to a closed session leaves no row and no alarm", async () => {
     const { a, b, ac, bc } = await setup();
+    bc.ws.send(JSON.stringify({ t: "bye" }));
+    await sleep(20);
     bc.close();
     await sleep(50);
-    await sendTo(ac, a, b, "nobody home", "worker");
-    // The close notice for "worker" is not sent (nothing was pending then). Age the envelope.
-    await sql(b.code, "UPDATE envelopes SET ts = ?", Date.now() - 8 * 24 * 3600 * 1000);
-    await runDurableObjectAlarm(env.MAILBOX.getByName(b.code));
-    const n = sys(await ac.next((f) => isSys(f) && sys(f, a).event === "message_expired", 3000), a);
-    expect(n.data).toMatchObject({ session: "worker" });
+    expect((await sendTo(ac, a, b, "nobody home", "worker")).status).toBe("closed");
+    expect((await sql<{ n: number }>(b.code, "SELECT COUNT(*) AS n FROM envelopes"))[0]!.n).toBe(0);
+    expect(await alarmAt(b.code)).toBeNull();
     ac.close();
   });
 });

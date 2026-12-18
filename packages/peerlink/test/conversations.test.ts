@@ -82,9 +82,9 @@ describe("Claude Code: a session is one conversation", () => {
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop/.test(s));
     expect(await bar("shop", first.conv)).toContain("shared with Sara");
     await first.close();
-    // It waits for that conversation.
+    // A closed conversation gets nothing, and nothing waits for it.
     const r = await cmd(sara, "message lotfy/shop: for the old one");
-    expect(r.data.status, r.text).toBe("queued");
+    expect(r.data.status, r.text).toBe("closed");
 
     // Before the new helper starts, the bar of the new window shows nobody.
     expect(await bar("shop", "a-new-conversation")).toContain("not shared");
@@ -94,9 +94,10 @@ describe("Claude Code: a session is one conversation", () => {
     await until(() => statusOf(sara), (s) => !s.includes("You can write to"));
     expect((await cmd(sara, "message lotfy/shop: hello?")).data.status).toBe("not_shared");
     expect(fromSara(next)).toEqual([]);
-    // The sender sees the truth: nobody has it.
+    // The sender sees the truth: it was not sent.
     const m = await sara.call("message_status", { message_id: r.data.msg_id });
-    expect(m.data.messages[0].state).toBe("waiting_open");
+    expect(m.data.messages[0].state).toBe("refused");
+    expect(m.data.messages[0].timeline.at(-1).note).toBe("not sent: the session is closed");
   }, 90_000);
 
   it("says so one time, with the line to type", async () => {
@@ -113,8 +114,7 @@ describe("Claude Code: a session is one conversation", () => {
     await next.waitOnline();
   }, 60_000);
 
-  it("the first conversation, opened again, gets its share and the message that waited; another open session keeps the name", async () => {
-    // (It came in when it was opened in the last test.)
+  it("the first conversation, opened again, gets its share (and no message: none waited); another open session keeps the name", async () => {
     const back = await again("shop", first);
     expect(await statusOf(back)).toMatch(/^shop-2 {3}.*shared with Sara/);
     expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);

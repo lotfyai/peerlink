@@ -2802,11 +2802,14 @@ export class SessionApp extends PeerApp {
     }
     const n = open === 1 ? "Your message" : `${open} of your messages`;
     const was = open === 1 ? "was" : "were";
-    const it = open === 1 ? "It waits" : "They wait";
+    // (The server keeps no message. These are on the other person's computer: their helper took them, and their agent did not
+    // read them yet.)
+    const it = open === 1 ? "It is" : "They are";
+    const reads = open === 1 ? "it" : "them";
     const text =
       state === "closed"
-        ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}. ${it} in their mailbox until the session opens again.`
-        : `${n} to ${name} ${was} not finished: ${name}'s session ${where} appears offline. ${it} in their mailbox until it comes back.`;
+        ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}. ${it} on their computer, and their agent reads ${reads} when the session opens again.`
+        : `${n} to ${name} ${was} not finished: ${name}'s session ${where} appears offline. ${it} on their computer, and their agent reads ${reads} when it is back.`;
     return { text, meta: { from_name: name, session } };
   }
 
@@ -2846,7 +2849,16 @@ export class SessionApp extends PeerApp {
     const note = r.status === "request_sent" ? REQUEST_NOTE : undefined;
     // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
     // "delivered": their helper confirmed it to the server.
-    const waiting = r.status === "queued" && !r.hidden ? [{ state: "waiting_open" as const, at: env.ts }] : r.status === "delivered" && !r.hidden ? [{ state: "delivered" as const, at: Date.now() }] : [];
+    // A server from 0.3.0 on keeps no message: the session was not open ("closed", "offline": nothing was sent), or its helper
+    // did not confirm in time ("unconfirmed": not known, a receipt can still follow).
+    const refusedNow = r.status === "closed" ? "not sent: the session is closed" : r.status === "offline" ? "not sent: the session is not reachable" : null;
+    const waiting: OutgoingRecord["timeline"] = refusedNow
+      ? [{ state: "refused", at: Date.now(), note: refusedNow }]
+      : r.status === "queued" && !r.hidden
+        ? [{ state: "waiting_open", at: env.ts }]
+        : r.status === "delivered" && !r.hidden
+          ? [{ state: "delivered", at: Date.now() }]
+          : [];
     this.record({
       id: env.id,
       to: t.code,
@@ -2857,7 +2869,7 @@ export class SessionApp extends PeerApp {
       ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}),
       sent_at: env.ts,
       ...sentFields(info),
-      timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }, ...waiting],
+      timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : r.status === "unconfirmed" ? { note: "it is not known if it arrived" } : {}) }, ...waiting],
     });
   }
 
@@ -2896,6 +2908,8 @@ export class SessionApp extends PeerApp {
     this.againTimer.unref();
   }
 
+  /** How often the server said "not reachable" for a message that waited here. */
+  private keptTries = new Map<string, number>();
   private sendingKept = false;
   /**
    * Connected (again): what waited goes out, in order. The same message two times is harmless (it has one id). A session that is
@@ -2920,6 +2934,16 @@ export class SessionApp extends PeerApp {
             if (!p || p.unsure || (e as RelayCallError).code === "offline" || (e as RelayCallError).code === "busy") return this.sendAgain();
             why = p.note;
           }
+        // (The server keeps no message: a session that is not open now gets nothing. "Not reachable" is not "closed": after a
+        // break of the line the other side can need some minutes to connect again. Eight tries, 10 to 30 seconds apart.)
+        if (r?.status === "closed") why = "not sent: the session is closed";
+        else if (r?.status === "offline") {
+          const tries = (this.keptTries.get(x.env.id) ?? 0) + 1;
+          this.keptTries.set(x.env.id, tries);
+          if (tries < 8) return this.sendAgain();
+          why = "not sent: the session is not reachable";
+        }
+        this.keptTries.delete(x.env.id);
         await this.outgoingWrites;
         await updateState((s) => {
           s.waiting_out = (s.waiting_out ?? []).filter((y) => y.env.id !== x.env.id);

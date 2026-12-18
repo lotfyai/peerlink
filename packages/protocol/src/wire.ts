@@ -32,7 +32,14 @@ export const CLOSE = {
   DELETED: 4011,
 } as const;
 
-export type SendStatus = "delivered" | "queued" | "needs_session_choice" | "request_sent";
+/**
+ * What the server did with a message. A message between sessions is passed on to an open session or it is refused; the
+ * server keeps none: `closed` (the session said goodbye), `offline` (no connection and no goodbye: the computer sleeps or
+ * has no internet), `unconfirmed` (it was passed on, and the session's helper did not confirm it in time: it is not
+ * known if it has it; the same message again arrives one time). `queued` is the answer of a server before 0.3.0 for a
+ * closed session, and still the answer that must not say if a session is open (`hidden`).
+ */
+export type SendStatus = "delivered" | "queued" | "needs_session_choice" | "request_sent" | "closed" | "offline" | "unconfirmed";
 
 export interface SendResult {
   status: SendStatus;
