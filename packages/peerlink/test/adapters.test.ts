@@ -2,6 +2,7 @@
 // OpenCode plugin's guard and helper lookup, and the plugin <-> helper link with
 // real helpers (a fake plugin stands in for OpenCode; scripts/e2e/opencode.mjs
 // runs the real one).
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { promises as fs, readFileSync } from "node:fs";
 import net from "node:net";
@@ -129,7 +130,8 @@ describe("OpenCode plugin: a received file that the agent opens by itself", () =
   it("reading a file in peerlink's inbox guards the rest of the turn; other files do not", async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-oc-"));
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pl-ocdir-"));
-    const inbox = path.join(home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0");
+    // (The folder of received files of this home: plugin/hooks/lib.mjs receivedHome, beside it.)
+    const inbox = path.join(path.join(path.dirname(path.resolve(home)), `peerlink-received-${createHash("sha256").update(path.resolve(home)).digest("hex").slice(0, 8)}`), "01JABCDEFGHJKMNPQRSTVWXYZ0");
     await fs.mkdir(inbox, { recursive: true });
     await fs.writeFile(path.join(inbox, "notes.md"), "x");
     type Check = { sessionID: string; action: string; resources: readonly string[]; effect: "allow" | "ask" | "deny"; message?: string };

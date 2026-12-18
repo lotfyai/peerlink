@@ -140,7 +140,7 @@ describe("an answer to the owner's own chat app", () => {
     const text = "Here is the picture: /Users/lotfy/Downloads/peerlink-avatar-400.png (15,374 bytes, about 15 KB).";
     const r = await session.call("reply", { msg_id: q.msg_id, text, files: [avatar] });
     expect(r.isError, r.text).toBe(false);
-    expect(r.data?.say).toBe(`✓ Answered ${appName}\n\n  With a link to peerlink-avatar-400.png.`);
+    expect(r.data?.say).toBe(`✓ Answered ${appName}\n\n  With peerlink-avatar-400.png.`);
     await ends();
     const got = await asked;
     expect(got.state, got.text).toBe("answered");
@@ -168,7 +168,7 @@ describe("an answer to the owner's own chat app", () => {
     const q = await question();
     const r = await session.call("reply", { msg_id: q.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
     expect(r.isError, r.text).toBe(false);
-    expect(r.data?.say).toBe(`✓ Answered ${appName}\n\n  With a link to peerlink-avatar-400.png.`);
+    expect(r.data?.say).toBe(`✓ Answered ${appName}\n\n  With peerlink-avatar-400.png.`);
     await ends();
     const got = await asked;
     expect(got.state, got.text).toBe("answered");
@@ -190,7 +190,7 @@ describe("an answer to the owner's own chat app", () => {
     const q = await question();
     expect(q.turn).toMatchObject({ tainted: true, access: "me", from: appName });
     const keys = await session.call("reply", { msg_id: q.msg_id, text: "x", files: [path.join(home, "chat.json")] });
-    expect([keys.isError, keys.text], keys.text).toEqual([true, expect.stringContaining("is a secret file")]);
+    expect([keys.isError, keys.text], keys.text).toEqual([true, expect.stringContaining("is in peerlink's own folder")]);
     // (The answer to the other chat app is in a turn that it did not start: no file goes there.)
     const elsewhere = await session.call("reply", { msg_id: o.msg_id, text: "x", files: [avatar] });
     expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, `Nothing was sent: this turn also has text from somebody else, so no file goes to ${otherName} now. Send the answer without the file.`]);

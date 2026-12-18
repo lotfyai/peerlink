@@ -7,7 +7,6 @@
  */
 const NEED = {
   text: "Type your message, then press Enter.",
-  file: "Type the path of the file, then press Enter.",
   link: "Paste the invite link, then press Enter.",
   name: "Type the new name, then press Enter.",
   /** (A command whose list of names opens next; shown only where that list has no rows.) */
@@ -21,7 +20,6 @@ const NEED = {
 const COMMANDS = [
   ["message ", "send a message", NEED.who],
   ["reply ", "answer the newest message", NEED.who],
-  ["send ", "send a file", NEED.who],
   ["share ", "let a contact write to this session", NEED.who],
   ["unshare ", "stop that", NEED.who],
   ["inbox", "what waits for your yes or no"],
@@ -29,8 +27,6 @@ const COMMANDS = [
   ["invite", "connect with a person: make an invite link"],
   ["accept ", "use an invite link", NEED.link],
   ["ask ", "ask a contact for one of their sessions", NEED.who],
-  ["files", "files that you sent and got"],
-  ["save ", "put a file that you got into the project", "Type the name of the file, then press Enter. Enter alone: the list."],
   ["rename ", "name this session", NEED.name],
   ["username ", "show your username, or choose it (one time)", "Type a username to choose it. Enter alone: yours."],
   ["email ", "check a mail address for your username", "Type the mail address, then press Enter."],
@@ -53,7 +49,6 @@ export const COMMANDS_FOR_TEST = COMMANDS;
 export const SLASH = {
   message: "Send a message: choose who gets it",
   reply: "Answer the last message",
-  send: "Send a file",
   share: "Let a contact write to this session",
   unshare: "Stop that",
   inbox: "What waits for your yes or no",
@@ -229,8 +224,6 @@ export function complete(before, names, { terminal = false } = {}) {
       ];
       return rows(rest, all);
     }
-    case "send":
-      return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file ").map((x) => ({ ...x, need: NEED.file })));
     case "share":
       // A session opens to a contact, to a chat app or to a service: all three are in this one list. (A connected chat
       // app stands with its name; the row "mcp" connects a new one.) ("share sara"; the older "share with sara" is read the same.)
@@ -251,10 +244,6 @@ export function complete(before, names, { terminal = false } = {}) {
       return rows(rest, plain(word === "block" ? people : names.contacts));
     case "unblock":
       return rows(rest, plain(names.contacts.filter((c) => c.blocked)));
-    case "files": {
-      const on = /^(on|off) +/i.exec(rest);
-      return on ? rows(rest.slice(on[0].length), plain(people)) : rows(rest, [{ text: "on ", about: "allow them" }, { text: "off ", about: "stop them" }]);
-    }
     case "webhook":
       if (terminal) return null;
       if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about, need]) => (need ? { text: `${text} `, about, need } : { text, about })));

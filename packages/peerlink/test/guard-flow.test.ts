@@ -5,7 +5,7 @@
 // must show the full outgoing text to the user, and the helper must send only text the user saw.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -245,7 +245,8 @@ describe("files that a turn from outside wrote: the owner's rule after the fifth
     // the webhook: the command waits again.
     await quiet(5200);
     typedHere("look at the notes");
-    const inbox = path.join(ci.home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0");
+    // (The folder of received files of that home: lib.mjs receivedHome, beside it.)
+    const inbox = path.join(path.dirname(path.resolve(ci.home)), `peerlink-received-${createHash("sha256").update(path.resolve(ci.home)).digest("hex").slice(0, 8)}`, "01JABCDEFGHJKMNPQRSTVWXYZ0");
     await fs.mkdir(inbox, { recursive: true });
     await fs.writeFile(path.join(inbox, "notes.md"), "x");
     guard(ci.home, "Read", { file_path: path.join(inbox, "notes.md") });

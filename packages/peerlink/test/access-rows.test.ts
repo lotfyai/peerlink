@@ -908,7 +908,7 @@ describe("three people, one shared session", () => {
     await types(shop, "share with sara ask first");
   });
 
-  it("ACCESSKIND-028: a file from a sender who is asked first is never part of the yes: the screen names it, nothing is downloaded, and it comes only when the owner asks for it", async () => {
+  it("ACCESSKIND-028: a file from a sender who is asked first is never part of the yes: the screen names it, nothing is taken before the yes, and one yes takes the message and the file", async () => {
     shop.events.length = 0;
     // (A project folder outside peerlink's own folder: a file in that folder is never sent.)
     const dir = `${eve.home}-projects/files`;
@@ -916,52 +916,46 @@ describe("three people, one shared session", () => {
     await fs.writeFile(path.join(dir, "notes.md"), "# Notes\nFILESECRET in the file\n");
     const eveFiles = await startPeer(eve.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
     peers.push(eveFiles);
-    const sent = await until(() => eveFiles.call("command", { args: "file omar: notes.md" }), (r) => /sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
-    expect(String(sent.data.say)).toMatch(/sent to omar\/\S+, /);
+    const sent = await until(() => eveFiles.call("command", { args: "message omar: @notes.md" }), (r) => /^✓ Sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
+    expect(String(sent.data.say)).toMatch(/^✓ Sent to omar\/\S+\n\n  With notes\.md \(\d+ bytes\)\./);
     const e = await shop.waitEvent((x) => x.meta.kind === "peer");
     expect(e.content).toBe(WAIT_FOR_MODEL);
     expect(e.meta.access).toBe("wait");
     const t = await starts(shop, e);
     // The screen names the file. Nothing of it is on this computer: not its content, and not its name in a list that the
     // model can read (a file name is the sender's word too).
-    expect(t.notice).toMatch(/^Eve wrote to "shop" \(#\w{8}\)\n\n {2}│ File: notes\.md \(\d+ bytes, text\)\. Fetched only after your yes\.\n\n {2}To answer: peerlink yes {3}or {3}peerlink no$/);
+    expect(t.notice).toMatch(/^Eve wrote to "shop" \(#\w{8}\)\n\n {2}│ File: notes\.md \(\d+ bytes, text\)\. Taken only after your yes\.\n\n {2}To answer: peerlink yes {3}or {3}peerlink no$/);
     expect(t.notice).not.toContain("FILESECRET");
     expect(existsSync(path.join(omar.home, "inbox"))).toBe(false);
     expect(await onDisk(omar)).not.toMatch(/FILESECRET|notes\.md/);
     expect((await state(omar)).files_in ?? []).toEqual([]);
     await stop(shop);
     await says(shop, "what files came?");
-    expect(JSON.stringify(await tool(shop, "files"))).not.toContain("notes.md");
-    for (const args of ["get notes.md", "read notes.md"]) expect(JSON.stringify(await tool(shop, args)), args).not.toMatch(/FILESECRET|is saved|# Notes/);
+    for (const args of ["get notes.md", "read notes.md", "files"]) expect(JSON.stringify(await tool(shop, args)), args).not.toMatch(/FILESECRET|is saved|# Notes/);
+    expect(JSON.stringify(await shop.call("read_held", {}))).not.toMatch(/FILESECRET|notes\.md/);
     await stop(shop);
-    // The yes hands over the line about the file, not the file: it is received now, as the file of every message.
+    // The yes is for the message and its file together: the file is taken now, with no more question and no line to type.
     shop.events.length = 0;
-    // (A question of peerlink is open too: then the yes names its message. The person's own lines since an earlier test
-    // ended that test's question, one open question at a time: the agent asks a new one here.)
-    expect((await tool(shop, "files on eve")).data.status).toBe("needs_confirmation");
-    expect(await types(shop, "yes")).toMatch(/^✗ Not answered\n\n {2}Two things wait for your answer: a message from Eve, and a question of peerlink\./);
     expect(await types(shop, `yes #${e.meta.msg_id!.slice(-8)}`)).toMatch(/^✓ You said yes to Eve/);
     const y = await shop.waitEvent((x) => x.meta.kind === "peer" && x.meta.access === "yes");
-    expect(y.content).toMatch(/^Eve sent notes\.md \(\d+ bytes, text\)\. To get it: peerlink get notes\.md$/);
+    expect(y.content).toBe("Eve sent notes.md (31 bytes, text).");
     expect(existsSync(path.join(omar.home, "inbox"))).toBe(false);
-    expect(((await state(omar)).files_in ?? []).map((f: { name: string; state: string }) => [f.name, f.state])).toEqual([["notes.md", "waiting"]]);
+    await until(async () => ((await state(omar)).files_in ?? []).map((f: { name: string; state: string }) => [f.name, f.state]), (l) => JSON.stringify(l) === JSON.stringify([["notes.md", "downloaded"]]));
     // The state after the yes: the turn works on the message with the yes. The file is not part of that yes: when the
-    // agent takes it (the owner never saw it), the rest of the turn has the data guard.
+    // agent reads it (the owner never saw it), the rest of the turn has the data guard.
     expect(await starts(shop, y)).toMatchObject({ tainted: true, access: "yes" });
-    expect(String((await tool(shop, "get notes.md")).data.say)).toContain("notes.md is saved");
-    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
-    expect(JSON.stringify((await tool(shop, "read notes.md")).data)).toContain("FILESECRET");
+    expect((await shop.call("read_held", { id: y.meta.msg_id })).text).toContain("FILESECRET");
     expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
     await stop(shop);
     // A file of a sender who gets a no is refused at the server, and never listed here.
     await fs.writeFile(path.join(dir, "second.md"), "# Second\nFILESECRET again\n");
-    await until(() => eveFiles.call("command", { args: "file omar: second.md" }), (r) => /sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
+    await until(() => eveFiles.call("command", { args: "message omar: @second.md" }), (r) => /^✓ Sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
     const e2 = await shop.waitEvent((x) => x.meta.access === "wait");
     await starts(shop, e2);
     await stop(shop);
     expect(await types(shop, `no #${e2.meta.msg_id!.slice(-8)}`)).toMatch(/^✓ You said no to Eve/);
     expect(((await state(omar)).files_in ?? []).map((f: { name: string }) => f.name)).toEqual(["notes.md"]);
-    await until(() => eveFiles.call("command", { args: "files" }).then((r) => String(r.data?.say ?? r.text)), (x) => /second\.md[^\n]*(refused|said no)/i.test(x), 10_000);
+    await until(() => state(eve).then((st) => ((st.files_sent ?? []) as Array<{ name: string; state: string }>).find((f) => f.name === "second.md")?.state), (x) => x === "refused", 10_000);
   }, 60_000);
 
   it("ACCESSKIND-061, 062, 063: two sessions of one person on one computer: data with no setup; one typed line in the receiving session makes the other one \"me\" there", async () => {

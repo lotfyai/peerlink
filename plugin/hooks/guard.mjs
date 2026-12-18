@@ -32,7 +32,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { drivePath, windowsDanger, WINDOWS_AUTOSTART, WINDOWS_SECRET_DIRS } from "./guard-windows.mjs";
 import { WINDOWS } from "./windows.mjs";
-import { findHelpers, guardedSubagent, home, isCodexHook, out, readInput, readTaint, request, subagentMarkers, turnStateOf, writeTaint } from "./lib.mjs";
+import { findHelpers, guardedSubagent, home, isCodexHook, receivedHome, out, readInput, readTaint, request, subagentMarkers, turnStateOf, writeTaint } from "./lib.mjs";
 
 const HOME = os.homedir();
 /** File systems that ignore case by default. */
@@ -292,10 +292,13 @@ const globName = (g) =>
 /** Names of secret files and folders that start with a dot (.env, .ssh, ...): a glob such as .ss* can mean them. */
 const DOT_NAMES = [...new Set([".env", ".env.local", ".dev.vars", ...[...SECRET_DIRS, ...SECRET_FILES].flatMap((x) => x.split("/")).filter((x) => x.startsWith(".") && ![".config", ".local"].includes(x))])];
 
-/** A file in peerlink's quarantine folder for received files (before and after symlinks). */
+/** The folder of received files, as written and after symlinks (lib.mjs receivedHome: outside peerlink's own folder). */
+const receivedRoots = () => [plainPath(receivedHome(), "/"), realPath(receivedHome(), "/")];
+
+/** A file in the folder of received files (before and after symlinks). A turn may read it, never write it. */
 export function isInboxPath(p, cwd = process.cwd()) {
   if (!p || typeof p !== "string") return false;
-  const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")];
+  const inbox = receivedRoots();
   const a = plainPath(p, cwd);
   const r = realPath(p, cwd);
   const inside = (x) => inbox.some((d) => x.startsWith(d + "/") || x.startsWith(d + path.sep));
@@ -575,7 +578,8 @@ export function inProject(p, cwd = process.cwd()) {
   return [plainPath(p, cwd), realPath(p, cwd)].every((abs) => roots.some((d) => under(fold(abs), fold(d))));
 }
 /** Not readable by itself in a guarded turn: a secret, or outside the project. */
-const closedPath = (p, cwd) => isSecretPath(p, cwd) || !inProject(p, cwd);
+// (The folder of received files is open for reading: a message's files are data that the turn may look at.)
+const closedPath = (p, cwd) => isSecretPath(p, cwd) || (!inProject(p, cwd) && !isInboxPath(p, cwd) && !isInboxPath(path.join(String(p), "x"), cwd));
 
 /** Any file whose edits act later (see persistentKind). */
 export function isPersistentPath(p, cwd = process.cwd()) {
@@ -1095,14 +1099,12 @@ export function decide(tool, input, from, cwd, turn = {}) {
   const own = ownTool(tool);
   if (own) {
     if (OWN_PLAIN.has(own)) return null;
-    // The command tool with a form that only reads (status, help, doctor, waiting requests, the files list).
+    // The command tool with a form that only reads (status, help, doctor, waiting requests).
     if (own === "command") {
       const words = String(i.args ?? i.command ?? "").trim().replace(/^peerlink\s+/i, "").toLowerCase();
-      if (/^(status|help|doctor|requests|files)$/.test(words)) return null;
+      if (/^(status|help|doctor|requests)$/.test(words)) return null;
       // "reply sara: ...": the same as the reply tool (peerlink looks who gets it).
       if (/^reply(?:\s[^:\n]*)?:/.test(words)) return null;
-      // "save photo.png as public/me.png": peerlink itself checks whose file it is and where it may go (app.ts saveFile).
-      if (/^save\s[^\n]+\s(?:as|to|in|into)\s[^\n]+$/.test(words)) return null;
     }
     if (OWN_USER_ONLY.has(own)) {
       return reason(`peerlink guard: this turn handles a message from ${from}. ${own} needs the user's own answer: ask the user in the chat, and call it in the turn that starts with their answer.`);
@@ -1207,9 +1209,7 @@ export function opensInbox(input, cwd = process.cwd()) {
   const cmd = Array.isArray(i.command) ? i.command.join(" ") : i.command;
   if (typeof cmd !== "string") return false;
   if (isInboxPath(path.join(cwd, "x"), "/")) return true;
-  if (!/inbox/i.test(cmd)) return false;
-  const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")].map((d) => d.toLowerCase());
-  return shellForms(cmd).some((t) => inbox.some((d) => t.includes(d)) || /\.peerlink\/inbox\b/.test(t)) || (/\bcd\b/.test(cmd) && /\.peerlink\b/.test(cmd));
+  return namesReceived(cmd, cwd) || (/\bcd\b/.test(cmd) && /\.peerlink\b/.test(cmd));
 }
 
 /** The real path of a received file that this tool input names (the helper decides by its sender: M-B), or null. */
@@ -1243,10 +1243,49 @@ function namedPaths(input) {
 
 /** This folder holds peerlink's inbox: a search or a list over it reaches received files. */
 function holdsInbox(p, cwd) {
-  const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")];
+  const inbox = receivedRoots();
   const at = [plainPath(p, cwd), realPath(p, cwd)];
   return at.some((d) => d && isFolder(d) && inbox.some((r) => r !== d && under(r, d)));
 }
+
+/** Does this shell command name the folder of received files (its path, its name, or a file in it)? */
+function namesReceived(cmd, cwd) {
+  if (typeof cmd !== "string") return false;
+  const roots = receivedRoots().map((d) => d.toLowerCase());
+  const name = path.basename(receivedHome()).toLowerCase();
+  if (shellForms(cmd).some((t) => roots.some((d) => t.includes(d)) || t.includes(name))) return true;
+  return roughCommands(cmd).some((c) => c.words.some((w) => isInboxPath(w.t, cwd) || isInboxPath(path.join(w.t, "x"), cwd)));
+}
+
+/** Programs that only read the files that they name. */
+const READS_ONLY = /^(?:cat|head|tail|less|more|wc|file|stat|ls|shasum|sha1sum|sha256sum|md5|md5sum|xxd|od|hexdump|strings|cmp|diff|grep|egrep|fgrep|rg|pdftotext|mdls)$/;
+/**
+ * A shell command that writes into the folder of received files (a copy, a move, a removal, a redirect into it): refused
+ * in every row. Reading it, and copying a file out of it into the project, is no write there.
+ */
+export function writesReceived(cmd, cwd = process.cwd()) {
+  if (typeof cmd !== "string" || !namesReceived(cmd, cwd)) return false;
+  const inside = (w) => isInboxPath(w, cwd) || isInboxPath(path.join(w, "x"), cwd) || w.toLowerCase().includes(path.basename(receivedHome()).toLowerCase());
+  // A redirect into it.
+  for (const m of cmd.matchAll(/>{1,2}\|?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&()<>]+))/g)) if (inside(expand(m[1] ?? m[2] ?? m[3] ?? ""))) return true;
+  for (const c of roughCommands(cmd)) {
+    const words = c.words.map((w) => expand(w.t));
+    const at = roughProgram(c.words);
+    const named = words.slice(at + 1).filter((w) => !w.startsWith("-"));
+    if (!words.some(inside)) continue;
+    const prog = programName(words[at] ?? "");
+    if (prog === "sed" && !words.slice(at + 1).some((w) => /^-[a-z]*i/.test(w) || w.startsWith("--in-place"))) continue;
+    if (prog === "find" && !words.slice(at + 1).some((w) => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprintf|fls)/.test(w))) continue;
+    // A copy out of it: the folder is no target (not the last name, and no -t).
+    if ((prog === "cp" || prog === "ditto" || prog === "rsync") && !words.slice(at + 1).some((w) => /^-[a-z]*t$|^--target/.test(w)) && named.length >= 2 && !inside(named[named.length - 1])) continue;
+    if (READS_ONLY.test(prog)) continue;
+    return true;
+  }
+  return false;
+}
+
+/** A write tool's path in the folder of received files. */
+const writesReceivedPath = (p, cwd) => typeof p === "string" && p !== "" && (isInboxPath(p, cwd) || isInboxPath(path.join(p, "x"), cwd));
 
 const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/;
 const PATCH_OTHER = /^\*\*\* (?:Begin Patch|End Patch|End of File)$/;
@@ -1723,6 +1762,9 @@ export function peerlinkLineWhy(command, cwd = process.cwd(), ps = false) {
 
 }
 
+/** Why a write into the folder of received files is refused (every row). */
+const RECEIVED_READ_ONLY = "the folder of received files can only be read. To use a file, copy it into the project.";
+
 /**
  * A turn whose every text came from a sender with the row "It's me" (the owner's other computer or account, or their own
  * chat app) runs like the owner's own turn: the owner's decision of 2026-12-18. peerlink adds no block of its own but the
@@ -1743,12 +1785,14 @@ export function meTurnRefuses(tool, input, cwd = process.cwd()) {
     if (makesProgramName(i.command)) return "a file, folder or link named peer or peerlink could stand in for peerlink's program, so it is not made.";
     if (reachesPeerlinkPlace(i.command, cwd)) return closed;
     if (inside(cwd)) return closed;
+    if (writesReceived(i.command, cwd)) return RECEIVED_READ_ONLY;
     // A search or a copy through all of the home folder (or a folder above peerlink's) goes through peerlink's folder too.
     if (wholeHome(i.command, cwd, above)) return "peerlink's own folder is inside that folder, so a search or a copy of all of it stays closed. Name a folder inside it, for example ~/Downloads.";
     return null;
   }
   const paths = [i.file_path, i.notebook_path, i.path, ...namedPaths(i)].filter((p) => typeof p === "string" && p);
   if (paths.some((p) => inside(p))) return closed;
+  if ((WRITES.has(tool) || tool === "apply_patch") && paths.some((p) => writesReceivedPath(p, cwd))) return RECEIVED_READ_ONLY;
   // Another tool (an MCP server's process or file tool): no string of its input may start peerlink or reach its places.
   if (!READS.has(tool) && !WRITES.has(tool) && inputReachesPeerlink(i, cwd)) return closed;
   // A search or a list over a folder that holds peerlink's folder reaches it too.
@@ -1969,6 +2013,7 @@ function strongRow(tool, i, from, cwd, shell) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     if (typeof p !== "string" || !p) return reason("the guard could not read which file this edit changes.");
     if (isSecretPath(p, cwd)) return secret;
+    if (writesReceivedPath(p, cwd)) return reason(RECEIVED_READ_ONLY);
     // (git's own names: HEAD, commondir, config.worktree, a .git file or folder: the sixth review.)
     if (gitInternal(p, cwd)) return reason("git's own files (HEAD, commondir, config.worktree, packed-refs, .git) stay closed.");
     if (persistentKind(p, cwd) === "always" || outsideProject(p, cwd) === "runs") return always;
@@ -1982,6 +2027,7 @@ function strongRow(tool, i, from, cwd, shell) {
     if (why) return reason(why);
     if (startsAgent(i.command, cwd, tool === "PowerShell")) return reason("a message cannot start a coding agent or peerlink.");
     if (reachesPeerlinkPlace(i.command, cwd)) return always;
+    if (writesReceived(i.command, cwd)) return reason(RECEIVED_READ_ONLY);
     const peerRoots = [plainPath(home(), "/"), realPath(home(), "/")];
     if (wholeHome(i.command, cwd, (p) => [plainPath(p, cwd), realPath(p, cwd)].some((a) => peerRoots.some((r) => under(r, a))))) return reason("peerlink's own folder is inside that folder, so a search or a copy of all of it stays closed. Name a folder inside it, for example ~/Downloads.");
     if (startsDetached(i.command)) return reason("a message cannot start a program that goes on after this turn (tmux, screen, nohup, setsid, at, launchctl, schtasks).");

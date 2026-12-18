@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
 import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, makesProgramName, mentionsSecret, opensInbox, persistentKind, programByPattern, reachesPeerlinkPlace, runsPeerlink, yesTurnRuns, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
-import { PRIVATE_LINE, bareCode } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, bareCode, receivedHome } from "../../../plugin/hooks/lib.mjs";
 import { notHere } from "./private-here.ts";
 
 type Json = Record<string, unknown>;
@@ -838,9 +838,9 @@ export async function setup(ctx: OcContext, extra: { home?: string; sleep?: bool
         .catch((err: unknown) => (log(`no /peer command: ${(err as Error).message}`), null))
     : null;
 
-  /** A file that another person sent (peerlink's inbox folder). */
+  /** A file that another person sent (the folder of received files). */
   const inInbox = (r: string): boolean => {
-    const root = real(path.join(home, "inbox"));
+    const root = real(receivedHome(home));
     const p = real(path.resolve(dir, r.replace(/[\\/]\*+$/, "")));
     return p === root || p.startsWith(root + path.sep);
   };

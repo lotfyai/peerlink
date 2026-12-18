@@ -548,3 +548,54 @@ describe("Windows names (S7 of the sixth review)", () => {
     // (On Windows fold() applies it, so persistentKind, isSecretPath, gitInternal and the rest see these names.)
   });
 });
+
+describe("the folder of received files: a turn may read it, and never write it", () => {
+  // (Its own folder for this test: PEERLINK_RECEIVED_DIR, read by lib.mjs receivedHome().)
+  let recv: string;
+  let proj: string;
+  let file: string;
+  const before = process.env.PEERLINK_RECEIVED_DIR;
+  beforeAll(async () => {
+    recv = await fs.mkdtemp(path.join(os.tmpdir(), "pl-received-"));
+    proj = await fs.mkdtemp(path.join(os.tmpdir(), "pl-received-project-"));
+    process.env.PEERLINK_RECEIVED_DIR = recv;
+    await fs.mkdir(path.join(recv, "01JABCDEFGHJKMNPQRSTVWXYZ0"), { recursive: true });
+    file = path.join(recv, "01JABCDEFGHJKMNPQRSTVWXYZ0", "logo.png");
+    await fs.writeFile(file, "x");
+  });
+  afterAll(async () => {
+    if (before === undefined) delete process.env.PEERLINK_RECEIVED_DIR;
+    else process.env.PEERLINK_RECEIVED_DIR = before;
+    await fs.rm(recv, { recursive: true, force: true });
+    await fs.rm(proj, { recursive: true, force: true });
+  });
+  const at = (tool: string, input: Record<string, unknown>, access?: string) => decide(tool, input, "Sara", proj, access ? { access } : {})?.permissionDecision;
+
+  it("every row reads it: the data guard, Always allow, It's me, and a turn after a yes", () => {
+    for (const access of [undefined, "allowed", "me", "yes"]) {
+      expect(at("Read", { file_path: file }, access), String(access)).toBeUndefined();
+      expect(at("Bash", { command: `cat ${file}` }, access), String(access)).toBeUndefined();
+      expect(at("Bash", { command: `ls ${path.dirname(file)}` }, access), String(access)).toBeUndefined();
+    }
+  });
+
+  it("no row writes it: an edit, a copy into it, a removal, a redirect", () => {
+    for (const access of [undefined, "allowed", "me", "yes"]) {
+      expect(at("Write", { file_path: path.join(path.dirname(file), "new.md"), content: "x" }, access), String(access)).toBe("deny");
+      expect(at("Edit", { file_path: file, old_string: "x", new_string: "y" }, access), String(access)).toBe("deny");
+      for (const c of [`cp ${proj}/a.md ${path.dirname(file)}/`, `rm ${file}`, `echo hi > ${file}`, `mv ${file} ${file}.old`]) expect(at("Bash", { command: c }, access), `${access} ${c}`).toBe("deny");
+    }
+  });
+
+  it("a copy out of it into the project goes where the row lets the shell copy (Always allow, It's me)", () => {
+    for (const access of ["allowed", "me"]) expect(at("Bash", { command: `cp ${file} public/logo.png` }, access), access).toBeUndefined();
+  });
+
+  it("peerlink's own folder stays closed in every row", () => {
+    const own = path.join(process.env.PEERLINK_HOME || path.join(H, ".peerlink"), "keys.json");
+    for (const access of [undefined, "allowed", "me", "yes"]) {
+      expect(at("Read", { file_path: own }, access), String(access)).toBe("deny");
+      expect(at("Bash", { command: `cat ${own}` }, access), String(access)).toBe("deny");
+    }
+  });
+});

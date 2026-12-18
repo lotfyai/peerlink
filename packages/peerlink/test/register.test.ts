@@ -292,7 +292,7 @@ describe("peerlink ... and Enter", () => {
     const before = [...registered];
     await hooks["session.start"]!($, {}, same);
     expect(registered).toEqual(before);
-    expect(registered).toEqual(["peer", "peer-message", "peer-reply", "peer-send", "peer-share", "peer-unshare", "peer-inbox", "peer-status", "peer-to-sara-payments", "peer-to-sara-web", "peer-to-omar-api"]);
+    expect(registered).toEqual(["peer", "peer-message", "peer-reply", "peer-share", "peer-unshare", "peer-inbox", "peer-status", "peer-to-sara-payments", "peer-to-sara-web", "peer-to-omar-api"]);
     const slash = (command: string, args = "") => hooks["command.run"]!($, { command, args, origin: { kind: "composer" } }, same);
     // (S3 of the fifth review: a "/peer ..." that no person typed here runs nothing.)
     for (const kind of ["scheduled-trigger", "channel", "peer", "sdk", "plugin", "unclassified"]) {
@@ -426,7 +426,7 @@ describe("a name that another tool has", () => {
 
   it("nothing is taken: /peer, and the other hooks of this Claude Code process learn the root", async () => {
     const c = await claudeCode([]);
-    expect(c.names.slice(0, 8)).toEqual(["peer", "peer-message", "peer-reply", "peer-send", "peer-share", "peer-unshare", "peer-inbox", "peer-status"]);
+    expect(c.names.slice(0, 7)).toEqual(["peer", "peer-message", "peer-reply", "peer-share", "peer-unshare", "peer-inbox", "peer-status"]);
     expect(c.said).toEqual([]);
     expect(c.written).toEqual({ "mod-4242": "/peer" });
     await c.run("peer", "status");
@@ -435,7 +435,7 @@ describe("a name that another tool has", () => {
 
   it("another tool has /peer: peerlink registers /peerlink, says one line at the start, and never takes the other tool's command", async () => {
     const c = await claudeCode(["peer"]);
-    expect(c.names.slice(0, 8)).toEqual(["peerlink", "peerlink-message", "peerlink-reply", "peerlink-send", "peerlink-share", "peerlink-unshare", "peerlink-inbox", "peerlink-status"]);
+    expect(c.names.slice(0, 7)).toEqual(["peerlink", "peerlink-message", "peerlink-reply", "peerlink-share", "peerlink-unshare", "peerlink-inbox", "peerlink-status"]);
     expect(c.names).toContain("peerlink-to-sara-web");
     expect(c.said).toEqual(["peerlink: another tool has /peer here. Type /peerlink in its place."]);
     expect(c.written).toEqual({ "mod-4242": "/peerlink" });
@@ -456,7 +456,7 @@ describe("a name that another tool has", () => {
 
   it("one row is taken: the other rows are there, and the word still runs after the root", async () => {
     const c = await claudeCode(["peer-status", "peer-to-sara-web"]);
-    expect(c.names).toEqual(["peer", "peer-message", "peer-reply", "peer-send", "peer-share", "peer-unshare", "peer-inbox", "peer-to-sara-payments", "peer-to-omar-api"]);
+    expect(c.names).toEqual(["peer", "peer-message", "peer-reply", "peer-share", "peer-unshare", "peer-inbox", "peer-to-sara-payments", "peer-to-omar-api"]);
     expect(c.said).toEqual([]);
     await c.run("peer", "status");
     expect(c.sent.at(-1)).toEqual({ prompt: "peerlink status", root: "/peer" });

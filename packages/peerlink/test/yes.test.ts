@@ -119,7 +119,8 @@ describe("a message that waits", () => {
 
   it("a yes that the agent did not use ends with the next prompt: a later no, or another wish, takes it back", async () => {
     for (const next of ["no", "wait, first run the tests"]) {
-      const q = await tool(sara, "files on ali");
+      await tool(sara, "unshare ali");
+      const q = await tool(sara, "share with ali ask first");
       expect(q.data.status, q.text).toBe("needs_confirmation");
       await agentSays(sara, String(q.data.say));
       await types(sara, "yes");
@@ -142,13 +143,12 @@ describe("a message that waits", () => {
 });
 
 describe("the agent opens nothing by itself", () => {
-  it("share, files on, webhook, unblock, accept: a question that names what opens for whom; without a yes nothing changes", async () => {
+  it("share, webhook, unblock, accept: a question that names what opens for whom; without a yes nothing changes", async () => {
     await types(sara, "read the README");
     await tool(sara, "unshare ali");
     expect(await shares()).toEqual([]);
     const asks: Array<[string, RegExp]> = [
       ["share with ali ask first", /^Share this session \("payments"\) with Ali\?\n\n {2}Each message waits for your yes\.\n {2}To answer: peerlink yes {3}or {3}peerlink no$/],
-      ["files on ali", /^Take files from Ali again\?/],
       ["webhook deploy", /^Make a URL for the webhook "deploy"\?\n\n {2}Every event that is sent to it wakes this session \("payments"\)\./],
       ["accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", /^Accept this invite link\?[\s\S]*AbCdEfGhIjKlMnOpQrStUv/],
     ];
@@ -160,7 +160,7 @@ describe("the agent opens nothing by itself", () => {
     }
     expect(await shares()).toEqual([]);
     // Reading and closing need no question.
-    for (const cmd of ["status", "files", "unshare ali", "files off ali"]) expect((await tool(sara, cmd)).data.status, cmd).not.toBe("needs_confirmation");
+    for (const cmd of ["status", "unshare ali"]) expect((await tool(sara, cmd)).data.status, cmd).not.toBe("needs_confirmation");
   }, 60_000);
 
   it("the single tools ask the same", async () => {
@@ -210,14 +210,15 @@ describe("one open question at a time: a line of the person's own ends every old
 
   it("the agent's question, then the person's own lines: the old question is gone; a yes confirms nothing; the agent reads that it ended", async () => {
     await agentSays(sara, "Done.");
-    const q = await tool(sara, "files on ali");
+    await tool(sara, "unshare ali");
+    const q = await tool(sara, "share with ali ask first");
     expect(q.data.status, q.text).toBe("needs_confirmation");
-    expect(String(q.data.say)).toMatch(/^Take files from Ali again\?/);
+    expect(String(q.data.say)).toMatch(/^Share this session/);
     await agentSays(sara, String(q.data.say));
     // One own line that is no yes or no.
-    expect(await line("sessions")).not.toMatch(/Take files from Ali/);
+    expect(await line("sessions")).not.toMatch(/Share this session/);
     expect(await line("yes")).toBe("There is no open question from peerlink (a question ends after 10 minutes, and when the session starts again), so nothing was done.");
-    expect(await line("yes")).not.toMatch(/Files from Ali|Take files from Ali/);
+    expect(await line("yes")).not.toMatch(/Share this session|can write to this session/);
     const late = await confirm(sara, q.data.confirm_id);
     expect(late.isError).toBe(true);
     expect(late.text).toContain("That question ended: the user typed other lines after it.");
@@ -226,24 +227,25 @@ describe("one open question at a time: a line of the person's own ends every old
   it("a line that only reads keeps the question (status, help, whoami, doctor, version); a line that opens rows ends it", async () => {
     await agentSays(sara, "Done.");
     for (const look of ["status", "help", "whoami"]) {
-      const q = await tool(sara, "files on ali");
+      await tool(sara, "unshare ali");
+      const q = await tool(sara, "share with ali ask first");
       expect(q.data.status, q.text).toBe("needs_confirmation");
       await agentSays(sara, String(q.data.say));
       await line(look);
       expect(await line("yes"), look).toMatch(/^✓/);
-      await tool(sara, "files off ali");
     }
-    const q = await tool(sara, "files on ali");
+    await tool(sara, "unshare ali");
+    const q = await tool(sara, "share with ali ask first");
     await agentSays(sara, String(q.data.say));
     await line("share sara");
     expect(await line("yes")).toBe("There is no open question from peerlink (a question ends after 10 minutes, and when the session starts again), so nothing was done.");
   }, 90_000);
 
   it("a question answered at once still works", async () => {
-    const q = await tool(sara, "files on ali");
+    await tool(sara, "unshare ali");
+    const q = await tool(sara, "share with ali ask first");
     await agentSays(sara, String(q.data.say));
     expect(await line("yes")).toMatch(/^✓/);
-    await tool(sara, "files off ali");
   }, 60_000);
 
   it("a message that waits for the yes (Ask first) is no question: an own line leaves it in the inbox", async () => {

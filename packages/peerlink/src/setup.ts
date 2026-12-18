@@ -65,7 +65,7 @@ import {
 } from "./install.ts";
 import { removeService } from "./service-install.ts";
 import { programVersion, runProgram as run, whyNoVersion } from "./program.ts";
-import { firstOnPath } from "../../../plugin/hooks/lib.mjs";
+import { firstOnPath, receivedHome } from "../../../plugin/hooks/lib.mjs";
 import { interactive, step, type Step } from "./ui.ts";
 import { anywhereChecks, installAnywhere, openClaudeSessions, openSessionsNote, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
 import { installCompletions, removeCompletions } from "./completion-install.ts";
@@ -909,6 +909,8 @@ export async function uninstall(opts: { localOnly?: boolean; /** The server also
           removeAfterExit(path.join(home, name), home);
           later = true;
         });
+      // The files that this person received (the folder of received files: outside peerlink's own folder).
+      await fs.rm(receivedHome(), { recursive: true, force: true }).catch(() => {});
       await fs.rmdir(home).catch((e: NodeJS.ErrnoException) => {
         if (later) return;
         if (e.code === "ENOTEMPTY" || e.code === "EEXIST") left = true;

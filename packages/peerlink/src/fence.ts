@@ -19,7 +19,7 @@ import { TEST_BUILD } from "./test-build.ts";
 export const FENCE_AFTER_MS = TEST_BUILD ? Math.max(0, Number(process.env.PEERLINK_TEST_FENCE_AFTER_MS ?? 0) || 0) : 5_000;
 
 /** Lines that only show something to the person (no list with rows, nothing changes). */
-export const READS_ONLY = /^(?:status(?: all)?|sessions(?:\s+\S{1,40})?|help(?:\s+\S{1,40})?|requests|files)$/i;
+export const READS_ONLY = /^(?:status(?: all)?|sessions(?:\s+\S{1,40})?|help(?:\s+\S{1,40})?|requests)$/i;
 
 /**
  * Lines of the other parts that only take something away, so they run as the closing lines do: a webhook stopped, a chat

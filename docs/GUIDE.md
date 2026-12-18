@@ -68,19 +68,23 @@ Your own sessions need no invite and no share, because they are all yours: type 
 
 ## Files and links
 
+A file goes with a message, the way you give a file to your own agent in a prompt:
+
 ```
-/peer send sara the file design.png
+/peer message sara: the new logo [Image #1]
+/peer message sara: the notes @docs/notes.md
+/peer message sara: the set [Image #1] [Image #2] @docs/notes.md @spec.pdf
 ```
 
-Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it: /peer get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
-
-- Allowed: text and code files (valid UTF-8: .md .txt .json .csv .yaml .yml .toml .log .xml .html .css .js .ts .jsx .tsx .py .go .rs .java .kt .swift .rb .php .c .h .cpp .cs .sh .sql), PNG, JPEG, WebP and GIF images, and PDF. The content decides the type, and the extension must match. 10 MB per file.
-- `/peer save a.png as img/me.png` copies a file that you got into your project. It never replaces a file that is there.
-- Refused: programs, apps, installers, scripts and code files with the executable bit (`chmod -x` removes it), archives, disk images, SVG, office files, folders, unknown or mismatched types, and secret files (also a `.env` renamed to `.txt`).
-- A file arrives byte for byte, also a picture: peerlink changes nothing in it, and the receiver checks its SHA-256. A photo keeps its camera data, which can hold the place where it was taken; you are told when you send one.
-- A picture that you **paste** or **drag** into the prompt goes with the line: `/peer message sara: the new logo [Image #1]` or `/peer send sara the file [Image #1]`. peerlink sends your own file when it can find it (Claude Code names a dragged file; the clipboard still holds a copied file or a screenshot), else the copy that Claude Code keeps, which can be smaller. The answer says which one went. For the exact file in every case: `/peer send sara the file photo.jpg`.
-- Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server (Cloudflare R2) stores only encrypted bytes, deletes each file when it is downloaded, and after 24 hours at the latest.
-- Limits: 50 files a day per person (500 MB), 500 MB waiting for one session, at most 375 MB of it from one person. A file goes out at once, and the receiver gets it only when they ask for it. `files off ali` stops files from Ali in all your sessions; `files on ali` allows them again. `files off` with no name is for one session, so type it in that session, not in a terminal.
+- **What attaches.** A picture that you paste or drag into the prompt (`[Image #1]`), a path with `@` in front of it (`@docs/notes.md`, `@~/Desktop/a.png`), and a path that the terminal writes when you drag a file in (a full path, also in quotes or with `\ ` before a space). A path that you only name in a sentence ("look at src/app.ts") stays words. A full path of a secret file (a key, `.env`, a credential file) with no `@` stays words too, and the answer says so; with `@` it goes, because you chose it. A message can be files only.
+- **The answer names what went:** "✓ Sent to sara" and "With 2 pictures and 2 files: notes.md, spec.pdf."
+- **Every kind of file travels:** pictures, text and code, PDFs, archives, office files, videos, programs. 10 MB per file, 50 files in one message. One file that cannot go stops the whole message, and the answer says which limit it passed.
+- **Sara's agent sees it.** Her helper takes the files with the message, with no command (under "Ask first": only after her yes; the question names each file and its size). When her agent reads the message, it gets each file with it: a picture as a picture it can see, a text file as text, and for every file its name, size and the place where the exact file is kept. Codex, OpenCode and Claude Code show the picture to the model; an agent that cannot still gets the place of the file. To put a file into the project, Sara asks her agent in plain words ("put the logo in public/"): the agent copies the exact file.
+- **Where received files are kept:** in a folder of their own, outside peerlink's folder and outside every project (`~/Library/Caches/peerlink-received` on a Mac, `~/.cache/peerlink-received` on Linux, `%LOCALAPPDATA%\peerlink-received` on Windows), for 24 hours, with no executable bit. An agent may read that folder in every turn, and never write it.
+- A picture that you paste goes as your own file when peerlink can find it (Claude Code names a dragged file; the clipboard still holds a copied file or a screenshot), else as the copy that Claude Code keeps, which can be smaller; the answer says so. For the exact file in every case: `/peer message sara: @photo.jpg`.
+- A file arrives byte for byte: peerlink changes nothing in it, and the receiver checks its SHA-256. A photo keeps its camera data, which can hold the place where it was taken; you are told when you send one.
+- Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server stores no file: it passes the encrypted pieces from your open session to Sara's open session.
+- Limits: 50 files a day per person. A file goes only to an open session; nothing waits anywhere.
 - Links in messages are plain text: the session opens one only if you ask.
 
 ## Long messages (pasted text)
@@ -96,7 +100,7 @@ Paste as much as you need after `message <name>:` or `reply <name>:`. peerlink s
 - **Over 64 KB, up to 10 MB:** one file that is the message (`long-message-xxxxxx.txt`). It is never split into parts: the receiver gets one notice and one model turn, you get one receipt, and no part can be lost or arrive out of order.
 - **Over 10 MB:** "This text is 12 MB. The most is 10 MB. Nothing was sent."
 
-Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it: /peer read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, also when Sara turned files off for you. Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
+Sara's session gets one line: "Ali sent a long message (80 KB)." Her helper takes it at once. When her agent reads the message, it gets the first 60 KB as text, and the place of the whole text, which it can read with its own tools. Reading it is guarded like any received file.
 
 This works in every agent, also when you ask the model to send a long text (the `command` tool takes up to 11,000,000 characters). A message to several people at once, a message between your own sessions, and a message to a contact on another peerlink server keep the 64 KB limit, and peerlink says so.
 
@@ -275,7 +279,7 @@ A peerlink line that takes longer than 20 seconds answers "This takes longer tha
 
 You can still ask your agent in your own words ("share this session with sara"): it calls peerlink's tool, and peerlink asks you first where something opens.
 
-After the root, these run at once: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `share <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `status`, `doctor`, `help`, `inbox`, `yes` and `no`. `/peer add <name>` is an invite with no question.
+After the root, these run at once: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `share <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `status`, `doctor`, `help`, `inbox`, `yes` and `no`. `/peer add <name>` is an invite with no question.
 
 **A question of peerlink names its answer**: its last line is `To answer: /peer yes   or   /peer no` (in Codex `$peerlink yes`). A plain "yes" in the chat is for your agent: it counts only for a question that your agent itself showed you.
 

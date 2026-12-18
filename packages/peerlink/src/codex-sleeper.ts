@@ -40,7 +40,7 @@ export const CODEX_TOOLS = [
   {
     name: "command",
     description:
-      'peerlink: messages between coding sessions. Only when the user asks for it. args: "message <name>: <text>", "reply <name>: <text>", "share <name>", "invite", "accept <link>", "save <received file> as <path>", "status" or "help". Show the "say" text of the result exactly.',
+      'peerlink: messages between coding sessions. Only when the user asks for it. args: "message <name>: <text>", "reply <name>: <text>", "share <name>", "invite", "accept <link>", "status" or "help". Show the "say" text of the result exactly.',
     inputSchema: { type: "object", properties: { args: { type: "string" } }, required: ["args"] },
   },
   {

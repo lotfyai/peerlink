@@ -86,7 +86,7 @@ Type these lines in your coding session, or choose them from the list.
 | `/peer message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
 | `/peer reply <text>` | Answers the newest message. `/peer reply sara: <text>` answers Sara's. |
 
-Your agent can send files too. Ask it in your own words: "send design.png to Sara".
+A file goes with a message: `/peer message sara: the logo @design.png`, or paste a picture into the line. Sara's agent sees the picture and reads the text file, with no command. Your agent can do it too: "send design.png to Sara".
 
 ### Reach a session from outside
 

@@ -15,6 +15,24 @@ export { ROOT, ROOT_TAKEN };
 
 export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 
+/**
+ * The folder of received files: the files of messages, kept for 24 hours. Never inside peerlink's own folder (its keys:
+ * the guard keeps that folder closed for agents), and never in a project. A turn may read it, and never write it
+ * (guard.mjs). The system's folder for such files: ~/Library/Caches on a Mac, %LOCALAPPDATA% on Windows, ~/.cache (or
+ * $XDG_CACHE_HOME) elsewhere. With another peerlink folder (PEERLINK_HOME: tests, a second profile) one of its own beside
+ * it. (Its name holds no ".peerlink" and no "peerlink-<digits>-": the guard's rules for peerlink's own places.)
+ */
+export function receivedHome(peerHome = process.env.PEERLINK_HOME) {
+  if (process.env.PEERLINK_RECEIVED_DIR) return path.resolve(process.env.PEERLINK_RECEIVED_DIR);
+  if (peerHome && path.resolve(peerHome) !== path.join(os.homedir(), ".peerlink")) {
+    const h = path.resolve(peerHome);
+    return path.join(path.dirname(h), `peerlink-received-${createHash("sha256").update(h).digest("hex").slice(0, 8)}`);
+  }
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "peerlink-received");
+  if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "peerlink-received");
+  return path.join(process.env.XDG_CACHE_HOME && path.isAbsolute(process.env.XDG_CACHE_HOME) ? process.env.XDG_CACHE_HOME : path.join(os.homedir(), ".cache"), "peerlink-received");
+}
+
 /** Marks the file of the peerlink command that setup wrote (install.ts): both names, "peerlink" and "peer", have it. */
 export const LAUNCHER_MARKER = 'peerlink launcher (written by "peerlink setup")';
 

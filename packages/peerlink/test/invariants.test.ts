@@ -150,9 +150,9 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
 });
 
 describe("rule 14: access-changing actions only in a turn the user typed", () => {
-  it("in a turn that a message started, share, accept, add, allow, rename, webhook, files on and sending files are refused", async () => {
+  it("in a turn that a message started, share, accept, add, allow, rename and webhook are refused", async () => {
     await saraApp.peerTurn("Ali");
-    for (const args of ["share with ali", "accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", "add omar", "allow ali", "rename this session to x", "webhook deploy", "files on ali", "file ali: notes.md", "ask ali for access"]) {
+    for (const args of ["share with ali", "accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", "add omar", "allow ali", "rename this session to x", "webhook deploy", "ask ali for access"]) {
       const r = await cmd(saraApp, args);
       expect(r.text, args).toContain("works only in a turn the user started");
     }
@@ -258,7 +258,7 @@ describe("rule 16: an envelope id or file name never chooses where a file is wri
   it("ids and names that leave the inbox are refused before any download", () => {
     for (const [id, name] of [["../../.claude/skills/x", "SKILL.md"], ["01JABCDEFGHJKMNPQRSTVWXYZ0", "../x.md"], ["01JABCDEFGHJKMNPQRSTVWXYZ0", "a/b.md"], ["01jabcdefghjkmnpqrstvwxyz0", "a.md"], ["01JABCDEFGHJKMNPQRSTVWXYZ0", ".."]])
       expect(() => inboxFolder(id!, name!), `${id} ${name}`).toThrow(/not safe/);
-    expect(inboxFolder("01JABCDEFGHJKMNPQRSTVWXYZ0", "notes.md")).toMatch(/inbox[\\/]01JABCDEFGHJKMNPQRSTVWXYZ0$/);
+    expect(inboxFolder("01JABCDEFGHJKMNPQRSTVWXYZ0", "notes.md")).toMatch(/peerlink-received[^\\/]*[\\/]01JABCDEFGHJKMNPQRSTVWXYZ0$/);
   });
 });
 

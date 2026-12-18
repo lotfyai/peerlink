@@ -21,3 +21,26 @@ export function goneAnswer(words: string): string | null {
       : step("send a message", "peerlink message <name>: <text>");
   return answer(failed(`peerlink does not know "${first === "allow" ? "allow ... to run" : first}"`), { notes: ['Tasks are gone. "Always allow" does that work now.'], next });
 }
+
+/**
+ * The file commands of an earlier version ("send sara the file a.png", "file sara: a.png", "files", "files off sara",
+ * "get a.png", "save a.png", "read a.md"): a file is part of a message now, in both directions. The one answer with the
+ * new way; nothing is done. null: no such line.
+ */
+export function oldFileAnswer(words: string): string | null {
+  const w = words.trim().replace(/^peerlink\s+/i, "");
+  let who: string | undefined;
+  let file: string | undefined;
+  let m: RegExpExecArray | null;
+  if ((m = /^send\s+(?!the\s)(\S{1,40})\s+the\s+files?\b\s*:?\s*(\S[^\n,]*)?/i.exec(w))) [who, file] = [m[1], m[2]];
+  else if ((m = /^send\s+the\s+files?\s+(?:to\s+(\S{1,40})\s*:\s*(\S[^\n,]*)?|(\S[^\n]*?)\s+to\s+(\S{1,40})\s*$)/i.exec(w))) [who, file] = [m[1] ?? m[4], (m[2] ?? m[3])?.split(",")[0]];
+  else if ((m = /^send\s+the\s+files?\b/i.exec(w))) [who, file] = [undefined, undefined];
+  else if ((m = /^file\s+([^:\n]{1,40}?)\s*:\s*(\S[^\n,]*)?/i.exec(w))) [who, file] = [m[1], m[2]];
+  else if (/^file(?:\s|$)/i.test(w)) [who, file] = [undefined, undefined];
+  else if ((m = /^send\s+(\S[^\n:]*?)\s+to\s+(\S{1,40})$/i.exec(w)) && /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(m[1]!)) [who, file] = [m[2], m[1]];
+  else if (/^(?:files(?:\s+(?:on|off)\b.*)?|(?:allow|stop)\s+files\s+from\b.*|get|save|read)(?:\s|$)/i.test(w))
+    return answer("Files come with their message now", { notes: ["Your agent sees a picture and reads a text file with it."], next: step("put one in your project, ask your agent", "put the picture in public/") });
+  else return null;
+  const path = file && !/\s/.test(file.trim()) ? file.trim().replace(/^@/, "") : "<path>";
+  return answer("Files go with a message now", { next: step("send one", `peerlink message ${who?.trim() || "<name>"}: here it is @${path}`) });
+}

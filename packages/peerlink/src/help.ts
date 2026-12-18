@@ -7,7 +7,7 @@ const EVERY_DAY: Group = {
   rows: [
     ["message sara: <text>", "write to a session of Sara, or to your own"],
     ["reply <text>", "answer the newest message"],
-    ["send sara a.png", "a file: text, code, pictures, PDF, 10 MB each"],
+    ["message sara: <text> @a.png", "a file goes with the text (a pasted picture too)"],
     ["share sara", "Sara can write to this session (ask, always, me)"],
     ["unshare sara", "stop it"],
     ["inbox", "what waits for your yes or no"],
@@ -22,7 +22,7 @@ const GROUPS = (session: string | null): Group[] => [
       ["message sara: <text>", "write to a session of Sara, or to your own"],
       ["message <text>", "write again to the one you wrote to last"],
       ["reply <text>", "answer the newest message (reply sara: <text>)"],
-      ["send sara a.png", "text, code, pictures, PDF, 10 MB each"],
+      ["message sara: <text> @a.png", "with files: text, code, pictures, PDF, 10 MB each"],
     ],
   },
   {
@@ -42,8 +42,6 @@ const GROUPS = (session: string | null): Group[] => [
     title: "See",
     rows: [
       ["status", "this session, now (status all: everything, all sessions)"],
-      ["files", "files that you sent and got (read a.png)"],
-      ["save a.png as img/a.png", "put a received file into the project"],
     ],
   },
   {

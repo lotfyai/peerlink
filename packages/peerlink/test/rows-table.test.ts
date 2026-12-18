@@ -68,7 +68,6 @@ describe("a row whose line needs one more value never runs: it fills the box and
     expect(Object.fromEntries(nexts("peerlink ").map(([t, , x]) => [t, x]))).toEqual({
       message: "list",
       reply: "list",
-      send: "list",
       share: "list",
       unshare: "list",
       inbox: "runs",
@@ -76,8 +75,6 @@ describe("a row whose line needs one more value never runs: it fills the box and
       invite: "runs",
       accept: "needs: Paste the invite link, then press Enter.",
       ask: "list",
-      files: "runs",
-      save: "needs: Type the name of the file, then press Enter. Enter alone: the list.",
       rename: "needs: Type the new name, then press Enter.",
       username: "needs: Type a username to choose it. Enter alone: yours.",
       email: "needs: Type the mail address, then press Enter.",
@@ -93,13 +90,12 @@ describe("a row whose line needs one more value never runs: it fills the box and
 
   it("every row of every list and of the home screen: no row runs while it needs a value, and none leaves the box silent", () => {
     const n = names();
-    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop ", "peerlink files on "];
+    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop "];
     const silent: string[] = [];
     for (const before of lists) for (const [t, line, x] of nexts(before, n)) if (x === "box with nothing said") silent.push(`${before}-> ${t} (${line})`);
     for (const r of homeRows(n) as Array<Row & { need?: string }>) if (nextOf("peerlink ", 0, r, n) === "box with nothing said") silent.push(`home -> ${r.text}`);
     expect(silent).toEqual([]);
     expect(nexts("peerlink message ").map(([, , x]) => x)).toEqual([...Array(4).fill("needs: Type your message, then press Enter."), "ready"]);
-    expect(nexts("peerlink send ").map(([, , x]) => x)).toEqual(Array(3).fill("needs: Type the path of the file, then press Enter."));
     expect(homeRows(n).map((r: Row) => nextOf("peerlink ", 0, r, n))).toEqual([...Array(4).fill("needs: Type your message, then press Enter."), "agent", "list", "list", "runs", "needs: Paste the invite link, then press Enter.", "list"]);
   });
 });
@@ -153,7 +149,7 @@ describe("each row gives the line that its words say", () => {
 
   it("every row of every list gives a real command: its first word is one that peerlink knows", () => {
     const n = names();
-    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop ", "peerlink files on "];
+    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop "];
     let seen = 0;
     for (const before of lists)
       for (const [text, line] of table(before, n)) {

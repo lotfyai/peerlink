@@ -103,9 +103,10 @@ function picturesOf(e: Entry): { sources: string[]; copies: Uint8Array[] } | nul
   const copies: Uint8Array[] = [];
   // A source line counts only as a whole entry that Claude Code wrote itself (isMeta), never as words inside a text.
   if (e.isMeta === true && blocks.length === 1 && blocks[0]?.type === "text") {
-    const m = SOURCE.exec(String(blocks[0].text ?? "").trim());
+    const m = SOURCE.exec(String(blocks[0].text ?? "").replace(/^[ \t\r\n]+/, ""));
     if (m) {
-      const p = m[1]!.trim();
+      // (Exactly as it stands: a screenshot's name holds a narrow no-break space, U+202F, before "PM".)
+      const p = m[1]!;
       sources.push(path.isAbsolute(p) || typeof e.cwd !== "string" ? p : path.resolve(e.cwd, p));
     }
   }
@@ -147,7 +148,7 @@ export interface PromptRecord {
  * not older than `since`, not one that an earlier line took (`used`), and with the same "[Image #N]" numbers when its text
  * has them.
  */
-export async function promptPictures(transcript: string, since: number, numbers: number[], used: ReadonlySet<string> = new Set()): Promise<PromptRecord | null> {
+export async function promptPictures(transcript: string, since: number, numbers: number[], used: ReadonlySet<string> = new Set(), until = Infinity): Promise<PromptRecord | null> {
   const entries: Entry[] = [];
   for (const line of await tail(transcript)) {
     if (!line.includes('"user"')) continue;
@@ -167,7 +168,8 @@ export async function promptPictures(transcript: string, since: number, numbers:
     seen.add(key);
     const at = Date.parse(String(e.timestamp ?? ""));
     if (!Number.isFinite(at) || at < since) break;
-    if (used.has(key)) continue;
+    // (An entry written after the end of this line's time belongs to a later line.)
+    if (used.has(key) || at > until) continue;
     // One prompt: the entries with its id (Claude Code writes the line of each picture as an entry of its own).
     const group = typeof e.promptId === "string" ? entries.filter((x) => x.promptId === e.promptId) : [e];
     const out: PromptRecord = { key, sources: [], copies: [], marks: [] };
@@ -280,7 +282,7 @@ function nameFor(n: number, bytes: Uint8Array): string {
  * hook started, so it is read again for up to `waitMs`. `used`: the prompts that earlier lines took (one prompt's
  * pictures go with one line). `missing`: numbers that no source has.
  */
-export async function findPictures(line: string, transcript: string | null, since: number, used: Set<string> = new Set(), waitMs = 1500): Promise<{ found: FoundPicture[]; missing: number[] }> {
+export async function findPictures(line: string, transcript: string | null, since: number, used: Set<string> = new Set(), waitMs = 2000, until = Infinity): Promise<{ found: FoundPicture[]; missing: number[] }> {
   const numbers = [...new Set([...line.matchAll(PICTURE)].map((m) => Number(m[1])))];
   let record: PromptRecord | null = null;
   // Which picture of the prompt each number is: by the prompt's own numbers, else by the order of the line.
@@ -288,7 +290,7 @@ export async function findPictures(line: string, transcript: string | null, sinc
   const fits = (r: PromptRecord | null): boolean => r !== null && (r.sources.length === order(r).length || r.copies.length === order(r).length);
   const end = Date.now() + waitMs;
   for (;;) {
-    record = transcript ? await promptPictures(transcript, since, numbers, used) : null;
+    record = transcript ? await promptPictures(transcript, since, numbers, used, until) : null;
     if (fits(record) || Date.now() >= end) break;
     await new Promise((r) => setTimeout(r, 150));
   }
@@ -312,7 +314,10 @@ export async function findPictures(line: string, transcript: string | null, sinc
     // 1. The person's own file, as Claude Code's record names it. (The limits and the secret rules of every file apply.)
     const source = sources[i];
     if (source && existsSync(source) && statSync(source).isFile()) {
-      found.push({ n, path: source, name: path.basename(source), how: "file" });
+      // (Its bytes are taken now: a screenshot lies in a folder of the system that is emptied soon, TemporaryItems.)
+      const name = path.basename(source);
+      const kept = await fs.readFile(source).then((b) => write(name, new Uint8Array(b))).catch(() => source);
+      found.push({ n, path: kept, name, how: "file" });
       continue;
     }
     const copy = copies[i];
@@ -350,7 +355,7 @@ export function pictureNotes(found: FoundPicture[], who: string): string[] {
         ? `${p.name}: your file from the clipboard, exactly as it is.`
         : p.how === "clipboard"
           ? `${p.name}: the picture from your clipboard, at full size.`
-          : `${p.name}: the copy that Claude Code keeps. It can be smaller than your file. For the exact file: peerlink send ${who} the file <path>`,
+          : `${p.name}: the copy that Claude Code keeps. It can be smaller than your file. For the exact file: peerlink message ${who}: @<path>`,
   );
 }
 

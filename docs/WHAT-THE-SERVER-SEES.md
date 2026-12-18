@@ -143,7 +143,7 @@ must not need that trust, and where it still does, this page says it:
 | The signing secret of each service, the webhook's address, your instruction, the commands that you allowed, and for GitHub Actions the repository that may send | `~/.peerlink/hooks.json` (only your user can read it) | until `peerlink webhook stop <name>`; `peerlink uninstall` removes the file |
 | Which events came (their ids, the newest 5,000), so that a repeat is dropped | the memory of the session's helper | until the session closes |
 | How many false events each webhook dropped today | the memory of the session's helper (the line in `peerlink status` comes from the server's numbers above) | until the session closes |
-| A file that came with an event | the folder of received files, `~/.peerlink/inbox` | 24 hours, at most 500 MB together |
+| A file that came with a message or an event | the folder of received files (`~/Library/Caches/peerlink-received` on a Mac, `~/.cache/peerlink-received` on Linux, `%LOCALAPPDATA%\peerlink-received` on Windows) | 24 hours, at most 500 MB together |
 | An event that the agent did not read yet (a window that cannot wake up, or more events than 20 an hour): the allowed fields of the event, never the whole body | `~/.peerlink/state.json` | until the agent reads it |
 
 To check a GitHub Actions event, your helper asks GitHub for its public keys (`token.actions.githubusercontent.com`), at
