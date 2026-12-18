@@ -24,6 +24,8 @@ export function noteOutsideWrite(cwd: string, files: unknown[], from: string, ho
 export function clearOutsideWrites(cwd: string, homeDir?: string): number;
 /** The refusal of an allowed command while the project has such files. */
 export function outsideReason(cmd: string, from: string, list: Array<{ path: string; shown?: string }>): string;
+/** A path as Windows opens it: no trailing dots or spaces in a name, no stream after ":" (S7). */
+export function windowsName(p: string): string;
 /** Does this shell command run git? */
 export function runsGit(command: unknown): boolean;
 /** The strict proof for git with no question (no link, no git tell on the way up; a real .git folder stops the walk). */

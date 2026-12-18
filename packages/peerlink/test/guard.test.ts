@@ -532,3 +532,16 @@ describe("other agents' instruction files (S1 of the sixth review)", () => {
     expect(say(".agent/rules/style.md", "allowed")).toBe("deny");
   });
 });
+
+describe("Windows names (S7 of the sixth review)", () => {
+  it("each name is folded as Windows opens it before every name rule: no trailing dots or spaces, no stream after ':'", async () => {
+    const { windowsName } = await import("../../../plugin/hooks/guard.mjs");
+    expect(windowsName("C:\\proj\\.claude.\\settings.json")).toBe("C:\\proj\\.claude\\settings.json");
+    expect(windowsName("C:/proj/.mcp.json::$DATA")).toBe("C:/proj/.mcp.json");
+    expect(windowsName("C:\\proj\\app\\.git.\\hooks\\x")).toBe("C:\\proj\\app\\.git\\hooks\\x");
+    expect(windowsName("C:\\proj\\CLAUDE.md . ")).toBe("C:\\proj\\CLAUDE.md");
+    expect(windowsName("C:\\proj\\..\\x")).toBe("C:\\proj\\..\\x");
+    expect(windowsName("C:/proj/a.ts:evil")).toBe("C:/proj/a.ts");
+    // (On Windows fold() applies it, so persistentKind, isSecretPath, gitInternal and the rest see these names.)
+  });
+});
