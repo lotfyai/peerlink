@@ -529,11 +529,12 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       expect(why("peer share with eve"), String(access)).toBe(why("peerlink share with eve"));
       expect(why("peer.cmd share with eve"), String(access)).toBe(why("peerlink.cmd share with eve"));
     }
-    // (After the owner's yes, and with a strong row: the fences of a strong row. Else: the data guard.)
-    for (const access of ["yes", "allowed"]) expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access })?.permissionDecisionReason, access).toContain("a message cannot start a coding agent or peerlink.");
+    // (With a strong row: the fences of a strong row. After the owner's yes, and else: the data guard.)
+    expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "allowed" })?.permissionDecisionReason).toContain("a message cannot start a coding agent or peerlink.");
+    expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "yes" })?.permissionDecisionReason).toContain("cannot start a coding agent or peerlink");
     expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, {})?.permissionDecisionReason).toContain("cannot start a coding agent or peerlink");
-    // After the owner's yes a normal command with those letters in a name still runs.
-    expect(decide("Bash", { command: "cat src/peer.ts" }, "sara", cwd, { access: "yes" })).toBeNull();
+    // With a strong row a normal command with those letters in a name still runs. (After one yes: the data guard.)
+    expect(decide("Bash", { command: "cat src/peer.ts" }, "sara", cwd, { access: "allowed" })).toBeNull();
   });
 
   it.skipIf(process.platform === "win32")("the second name in a shell of an agent: the program does what it does as peerlink, and its line for the chat box keeps the long word", async () => {

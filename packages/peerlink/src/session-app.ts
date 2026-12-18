@@ -516,7 +516,7 @@ export class SessionApp extends PeerApp {
       this.sendReceipt(m.id, who, "dropped", { why: "unreadable" });
       this.userNotice(`The message from ${m.name} did not reach your agent after your yes. Ask ${m.name} to send it again`);
     });
-    return { say: answer(done(`You said yes to ${m.name}`), { notes: [late ? "Your agent gets the message when this turn ends." : "Your agent gets the message now, as your own prompt."] }) };
+    return { say: answer(done(`You said yes to ${m.name}`), { notes: [late ? "Your agent gets the message when this turn ends." : "Your agent gets the message now, as your own prompt.", "Its commands wait for you."] }) };
   }
 
   /** The lines of messages that waited (for the end of a turn, or for the owner's answer to the message before). */

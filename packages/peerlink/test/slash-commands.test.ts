@@ -287,7 +287,7 @@ describe("every slash command", () => {
     await asks("please add a footer");
     expect(await typed(ali, "/peer inbox")).toContain("please add a footer");
     const yes = await hook(ali, "peerlink yes");
-    expect(JSON.parse(yes).stopReason ?? JSON.parse(yes).reason).toBe("✓ You said yes to Sara\n\n  Your agent gets the message now, as your own prompt.");
+    expect(JSON.parse(yes).stopReason ?? JSON.parse(yes).reason).toBe("✓ You said yes to Sara\n\n  Your agent gets the message now, as your own prompt.\n  Its commands wait for you.");
     expect(yes).not.toContain("please add a footer");
     expect(yes).not.toContain("additionalContext");
     await comes("please add a footer");

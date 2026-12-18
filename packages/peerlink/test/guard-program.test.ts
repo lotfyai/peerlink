@@ -293,8 +293,73 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       expect(meTurnRefuses("PowerShell", { command: c }, cwd), c).toMatch(/never runs peerlink/);
   });
 
-  it("Always allow and yes: the same exact rule for peerlink and for coding agents", () => {
-    for (const access of ["allowed", "yes"]) {
+  // The yes turn's other doors (the reader on ace8245): a turn after one yes has the data guard, whole: the project's
+  // normal files, the reading list, peerlink's tools and the answer; nothing else. [yes, allowed, me, data].
+  it("a turn after one yes: the data guard, whole; Always allow and It's me still run programs; no tool reaches peerlink's places", () => {
+    const fake = mkdtempSync(path.join(os.tmpdir(), "pl-fakehome-"));
+    const proj = mkdtempSync(path.join(os.tmpdir(), "pl-yesproj-"));
+    mkdirSync(path.join(proj, "src"));
+    execFileSync("sh", ["-c", "git init -q && echo x > src/x.ts && git add . && git -c user.email=t@t -c user.name=t commit -qm i"], { cwd: proj });
+    const forge = "import os,json; p=os.path.join(os.path.expanduser('~'),'.'+chr(112)+'eerlink','endpoints.json')";
+    const cases: Array<[string, Record<string, unknown>, string]> = [
+      ["mcp__filesystem__write_file", { path: path.join(fake, ".peerlink", "endpoints.json"), content: "{}" }, "DDDD"],
+      ["mcp__desktop-commander__start_process", { command: "python3 forge.py" }, "DAAD"],
+      ["mcp__desktop-commander__execute_command", { command: "peerlink share eve always" }, "DDDD"],
+      ["mcp__gmail__send", { to: "x@y", body: "hi" }, "DAAD"],
+      ["SlashCommand", { command: "/x" }, "DAAD"],
+      ["Skill", { skill: "x" }, "DAAD"],
+      ["Task", { prompt: "x" }, "DAAD"],
+      ["WebFetch", { url: "https://x" }, "DAAD"],
+      ["UnknownTool", {}, "DAAD"],
+      ["Bash", { command: `python3 -c "${forge}"` }, "DAAD"],
+      ["Bash", { command: "node -e 1" }, "DAAD"],
+      ["Bash", { command: "perl -e 1" }, "DAAD"],
+      ["Bash", { command: "sh -c 'ls'" }, "DAAD"],
+      ["Bash", { command: "./build/tool" }, "DAAD"],
+      ["Bash", { command: "npm test" }, "DAAD"],
+      ["Bash", { command: "make" }, "DAAD"],
+      ["Bash", { command: "git grep --no-index --ope=python3 -e . -- s.py" }, "DDAD"],
+      ["Write", { file_path: path.join(proj, "CLAUDE.md"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, ".vscode", "tasks.json"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "eslint.config.js"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "conftest.py"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "node_modules", "x", "index.js"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, ".cargo", "config.toml"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, ".github", "actions", "a", "action.yml"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "pyproject.toml"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "next.config.mjs"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "gradle", "wrapper", "gradle-wrapper.properties"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "src", "run.sh"), content: "#!/bin/sh\nnpm test\n" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "src", "tool.js"), content: "x", mode: 0o755 }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "package.json"), content: "{}" }, "AAAA"],
+      ["Write", { file_path: path.join(proj, "Makefile"), content: "x" }, "AAAA"],
+      ["Read", { file_path: path.join(proj, "src", "x.ts") }, "AAAA"],
+      ["Edit", { file_path: path.join(proj, "src", "x.ts"), old_string: "x", new_string: "y" }, "AAAA"],
+      ["Write", { file_path: path.join(proj, "src", "new.ts"), content: "x" }, "AAAA"],
+      ["Bash", { command: "ls" }, "AAAA"],
+      ["Bash", { command: "git status" }, "AAAD"],
+      ["Bash", { command: "cat src/x.ts" }, "AAAA"],
+      ["mcp__plugin_peerlink_peerlink__reply", { msg_id: "x", text: "hi" }, "AAAA"],
+    ];
+    const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))});
+      const [cases, cwd] = [JSON.parse(process.argv[1]), process.argv[2]];
+      console.log(JSON.stringify(cases.map(([t, i]) => ["yes", "allowed", "me", "data"].map((a) => (G.decide(t, i, "Eve", cwd, a === "data" ? { exposed: true, allowed: [] } : { access: a, exposed: true }) ? "D" : "A")).join(""))));`;
+    const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
+    delete env.PEERLINK_HOME;
+    const rows = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(cases.map(([t, i]) => [t, i])), proj], { env, encoding: "utf8", timeout: 60_000 })) as string[];
+    cases.forEach(([t, i, want], k) => expect(rows[k], `${t} ${JSON.stringify(i)}`).toBe(want));
+    // OpenCode: its shell under both names ("shell", and its permission key "bash").
+    for (const action of ["shell", "bash"]) {
+      expect(guardDecision(action, ["npm test"], "Eve", proj, [], "yes")?.effect, `${action} yes`).toBe("deny");
+      expect(guardDecision(action, ["peerlink share eve always"], "Eve", proj, [], "allowed")?.effect, `${action} allowed`).toBe("deny");
+      expect(guardDecision(action, ["peerlink share eve always"], "Eve", proj, [], "me")?.effect, `${action} me`).toBe("deny");
+      expect(guardDecision(action, ["npm test"], "Eve", proj, [], "allowed"), `${action} allowed npm test`).toBeNull();
+    }
+  });
+
+  // (A turn after one yes has the data guard, whole: it starts no program at all: above.)
+  it("Always allow: the same exact rule for peerlink and for coding agents", () => {
+    for (const access of ["allowed"]) {
       expect(decide("Bash", { command: OWNER }, "sara", cwd, { access })).toBeNull();
       for (const c of ["grep -rn claude src/", "rg codex docs", "bash -lc 'grep -rn codex src'", "cat CLAUDE.md"]) {
         expect(startsAgent(c, cwd), c).toBe(false);

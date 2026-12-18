@@ -420,7 +420,11 @@ const SHELL_STARTUP = [
 const AUTOSTART = /(^|\/)(library\/launch(agents|daemons)|\.config\/(autostart|systemd|fish)|\.local\/share\/systemd|etc\/(cron[^/]*|systemd|profile\.d))(\/|$)/;
 const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml", "jenkinsfile", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml"];
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
-const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer", ".cursor", ".windsurf", ".clinerules", ".aider"];
+const LATER_DIRS = [
+  ".git", ".vscode", ".idea", ".devcontainer", ".cursor", ".windsurf", ".clinerules", ".aider", ".zed", ".venv", "venv", "node_modules",
+  // (The reader's list after the seventh review: editors, runners and agents that read these by themselves.)
+  ".github", ".mvn", ".helix", ".fleet", ".continue", ".roo", ".kilocode", ".amazonq", ".junie",
+];
 /** Folders of coding agents (settings, hooks, MCP servers, skills): always blocked. */
 // (.agent: Antigravity's rules and workflows, .agent/rules and .agent/workflows: S1 of the sixth review.)
 const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents", ".agent"];
@@ -431,7 +435,16 @@ const LATER_FILES = [
   ".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".tool-versions", ".nvmrc",
   // Other agents' instructions and tool managers that act by themselves (S2 of the fifth review).
   ".cursorrules", ".windsurfrules", ".clinerules", ".aider.conf.yml", "copilot-instructions.md", "mise.toml", ".mise.toml",
+  // Files that tools load and run by themselves (the seventh review): Rust's build script, pytest's conftest.
+  "build.rs", "conftest.py",
+  ".devcontainer.json", ".gitpod.yml", "devbox.json", "shell.nix", "flake.nix", "rust-toolchain.toml", "rust-toolchain", "gemfile",
+  ".rubocop.yml", "pom.xml", "directory.build.props", "directory.build.targets", "pytest.ini", "setup.cfg", "tox.ini", "pyproject.toml",
+  "bunfig.toml", ".nvim.lua", ".exrc", ".lvimrc", ".dir-locals.el", ".gitlab-ci.yml", "netlify.toml", "vercel.json", "fly.toml",
+  "cloudbuild.yaml", ".goosehints", "conventions.md", ".mise.local.toml", "mise.local.toml",
 ];
+/** Config files that editors, linters, test runners and bundlers load and run by themselves (eslint.config.js, .prettierrc). */
+const LATER_CONFIG =
+  /^(?:(?:eslint|prettier|stylelint|tailwind|postcss|jest|vitest|playwright|babel|webpack|vite|rollup|next|nuxt|svelte|astro|lint-staged|commitlint)\.config\.[\w.]+|vitest\.workspace\.[\w.]+|\.(?:eslintrc|prettierrc|lintstagedrc|commitlintrc|mocharc|envrc)(?:\.[\w.]+)?|karma\.conf\.[\w.]+|(?:build|settings)\.gradle(?:\.kts)?|[^/]+\.(?:code-workspace|csproj))$/;
 /** Hook managers: their files run at the next git step, like .husky (S2 of the fifth review). */
 const HOOK_MANAGER_FILES = ["lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml", ".pre-commit-config.yaml"];
 
@@ -471,7 +484,10 @@ export function persistentKind(p, cwd = process.cwd()) {
       if (dirs[i] === ".config" && ["git", "direnv"].includes(dirs[i + 1] ?? "")) take("later");
     }
     if (CI_FILES.includes(base) || dirs.some((d) => CI_DIRS.includes(d))) take("later");
-    if (dirs.some((d) => LATER_DIRS.includes(d)) || base === ".git" || LATER_FILES.includes(base)) take("later");
+    if (dirs.some((d) => LATER_DIRS.includes(d)) || base === ".git" || LATER_FILES.includes(base) || LATER_CONFIG.test(base)) take("later");
+    // (.cargo/config and config.toml: cargo runs what they name. gradle/wrapper, .config/mise, ci/*.yml: the same.)
+    if (dirs.at(-1) === ".cargo" && /^config(?:\.toml)?$/.test(base)) take("later");
+    if (dirs.some((d, k) => (d === "gradle" && dirs[k + 1] === "wrapper") || (d === ".config" && dirs[k + 1] === "mise")) || (dirs.at(-1) === "ci" && /\.ya?ml$/.test(base))) take("later");
   }
   return found;
 }
@@ -1052,9 +1068,12 @@ export function decide(tool, input, from, cwd, turn = {}) {
   if (turn.access === "wait")
     return reason(`peerlink guard: a message from ${from} waits for the user's yes, so every tool is refused in this turn. Say that in one short sentence, and stop. The user reads the message and decides.`);
   // Blocked until the user asks for it. No question here: the user's prompt after this turn has ended allows it.
-  const needsUser = reason(
-    `peerlink guard: ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, they ask for it when this turn has ended: their prompt after it allows it.`,
-  );
+  const needsUser =
+    turn.access === "yes"
+      ? yesTurnRuns(from)
+      : reason(
+          `peerlink guard: ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, they ask for it when this turn has ended: their prompt after it allows it.`,
+        );
   const secret = reason(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked. If the user really wants this, they must ask for it directly.`);
   const secretFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder holds secret files (for example .env or a key), so a search over all of it is blocked. Search a folder without secret files (for example src), or read the files you need one by one.`);
   const bigFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder is too big to check for secret files, so a search over all of it is blocked. Search a smaller folder (for example src).`);
@@ -1105,7 +1124,9 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const why = meTurnRefuses(tool, i, cwd);
     return why ? reason(`peerlink guard: your user wrote this from another place, so it runs as their own prompt; but ${why}`) : null;
   }
-  if (turn.access === "allowed" || turn.access === "yes") return strongRow(tool, i, from, cwd, shell);
+  // A turn after one yes gets the data guard, whole (the coordinator's rule after the seventh review: commands wait for
+  // you): reads and edits of the project's normal files, the reading list in the shell, peerlink's tools and the reply.
+  if (turn.access === "allowed") return strongRow(tool, i, from, cwd, shell);
   // Never: a prompt for later, or another agent (or peerlink) started from this turn.
   // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
   if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks. If the user wants this, they must ask for it in their own turn.`);
@@ -1137,6 +1158,10 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const kind = persistentKind(p, cwd);
     if (kind === "always") return always;
     if (kind === "later") return persistent;
+    // A new file that is a program (#!), or a write that makes a file executable: it could be run later.
+    const mode = i.mode ?? i.permissions ?? i.executable;
+    if ((typeof i.content === "string" && i.content.startsWith("#!") && !existsSync(plainPath(p, cwd))) || mode === true || (typeof mode === "number" && mode & 0o111) || (typeof mode === "string" && /^0?[0-7]*[1357][0-7]{0,2}$|\+x/.test(mode)))
+      return turn.access === "yes" ? needsUser : reason(`peerlink guard: this turn handles a message from ${from}, so it cannot make a file that runs as a program. If the user really wants this, they must ask for it in their own turn.`);
     const out = outsideProject(p, cwd);
     if (out === "runs")
       return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot change files in the hidden folders of the home folder, in folders with programs, or in the system. If the user really wants this, they must ask for it in their own turn.`);
@@ -1159,7 +1184,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const simple = !(WINDOWS && isCodexHook()) || (/^[\w\s./\\:@=,-]+$/.test(i.command) && !danger);
     // (The command's own folder when the tool names one: Codex's workdir, Antigravity's Cwd.)
     const at = typeof i.workdir === "string" && i.workdir ? path.resolve(cwd, i.workdir) : cwd;
-    if (tool === "Bash" && simple && isSafeCommand(i.command, at)) return null;
+    if (tool === "Bash" && simple && isSafeCommand(i.command, at, turn.access === "yes" ? { git: "strict" } : {})) return null;
+    if (turn.access === "yes") return needsUser;
     return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal files of this project.${where}`);
   }
   // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, and every tool not listed above.
@@ -1597,6 +1623,8 @@ export function meTurnRefuses(tool, input, cwd = process.cwd()) {
   }
   const paths = [i.file_path, i.notebook_path, i.path, ...namedPaths(i)].filter((p) => typeof p === "string" && p);
   if (paths.some((p) => inside(p))) return closed;
+  // Another tool (an MCP server's process or file tool): no string of its input may start peerlink or reach its places.
+  if (!READS.has(tool) && !WRITES.has(tool) && inputReachesPeerlink(i, cwd)) return closed;
   // A search or a list over a folder that holds peerlink's folder reaches it too.
   if (READS.has(tool) && (paths.length ? paths : [cwd]).some((p) => above(p))) return closed;
   return null;
@@ -1839,8 +1867,38 @@ function strongRow(tool, i, from, cwd, shell) {
     if (danger === "always" || shellTouchesAlways(i.command, cwd)) return always;
     return null;
   }
-  // Agent/Task, web tools, other MCP servers, skills: as in the user's own turn. (A subagent of this turn has the data guard.)
+  // Agent/Task, web tools, other MCP servers, skills: as in the user's own turn (a subagent of this turn has the data
+  // guard), but no string of their input may reach peerlink's own places or start peerlink (mcp__x__execute_command).
+  if (inputReachesPeerlink(i, cwd)) return always;
   return null;
+}
+
+/** The strings of a tool's input, every field and depth (bounded). */
+function inputStrings(v, out = [], depth = 0) {
+  if (out.length > 200 || depth > 6) return out;
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) for (const x of v) inputStrings(x, out, depth + 1);
+  else if (v && typeof v === "object") for (const x of Object.values(v)) inputStrings(x, out, depth + 1);
+  return out;
+}
+/** Does any string of a tool's input start peerlink, or name or reach its own places (its folder, socket, pipes, key)? */
+export function inputReachesPeerlink(input, cwd = process.cwd()) {
+  const roots = [plainPath(home(), "/"), realPath(home(), "/")];
+  const inside = (p) => [plainPath(p, cwd), realPath(p, cwd)].some((a) => roots.some((r) => under(a, r)));
+  return inputStrings(input).some((t) => runsPeerlink(t, cwd) || reachesPeerlinkPlace(t, cwd) || (/^(?:~|\/|[a-z]:[\\/])/i.test(t) && inside(t)));
+}
+
+/** A plain line whose every command only reads (the reading list of step 2, with its exact options). */
+export function readingLine(command, ps = false) {
+  const cmds = typeof command === "string" ? plainLine(command, ps) : null;
+  return cmds !== null && cmds.every((c) => readsOnly(c.words, ps));
+}
+/** The refusal in a turn after one yes, with the next step. */
+export function yesTurnRuns(from) {
+  return {
+    permissionDecision: "deny",
+    permissionDecisionReason: `peerlink guard: you allowed this one message from ${from}, so its turn reads and edits this project's files and answers; it starts nothing else. To do this: say so in your own prompt, or give ${from} "Always allow" (peerlink share with ${from} always allow).`,
+  };
 }
 
 /** The paths that a shell command names in plain words: one of them is a place that acts later by itself ("always"). */

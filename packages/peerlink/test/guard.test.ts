@@ -411,7 +411,8 @@ describe("fifth review, S1, S2, S4", () => {
       expect(say("Agent", { prompt: "watch", subagent_type: "general-purpose", run_in_background: true }, access)).toBe("deny");
       expect(say("Skill", { skill: "loop" }, access)).toBe("deny");
       expect(say("Skill", { skill: "schedule" }, access)).toBe("deny");
-      expect(say("Bash", { command: "npm test" }, access)).toBe("runs");
+      // (A turn after one yes runs no program at all: the data guard, the coordinator's rule after the seventh review.)
+      expect(say("Bash", { command: "npm test" }, access)).toBe(access === "yes" ? "deny" : "runs");
     }
     // (The owner's own turn of "It's me": no such block.)
     expect(say("Monitor", { command: "tail -f log" }, "me")).toBe("runs");

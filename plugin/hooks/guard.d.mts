@@ -60,6 +60,8 @@ export function inboxPathOf(input: unknown, cwd?: string): string | null;
 export function schedulesLater(command: unknown): boolean;
 export function runsPeerlink(command: unknown, cwd?: string, ps?: boolean): boolean;
 export function makesProgramName(command: unknown): boolean;
+export function readingLine(command: unknown, ps?: boolean): boolean;
+export function yesTurnRuns(from: string): { permissionDecision: string; permissionDecisionReason: string };
 export function programByPattern(command: unknown): boolean;
 export function reachesPeerlinkPlace(command: unknown, cwd?: string): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
