@@ -149,13 +149,22 @@ describe("receipts and status", () => {
   });
 
   it("a user prompt in between resets loop protection", async () => {
-    await alice.p.send("Bob", "loop start");
+    // (Alice's own turn starts the thread: in a turn that a message started, a new message goes on from that message's
+    // hop, app.ts nextHop. A prompt within 5 s after a push stays guarded, so the wait.)
+    await hook(alice.home, "signal.mjs", ["Stop"], {});
+    await new Promise((r) => setTimeout(r, 5200));
+    await hook(alice.home, "signal.mjs", ["UserPromptSubmit"], { prompt: "start a back and forth with Bob" });
+    const go = await alice.p.send("Bob", "loop start");
+    expect(go.data?.status, go.text).toBe("delivered");
+    // (Her turn ends: an answer to her own message comes when her turn has ended, TURN-017.)
+    await hook(alice.home, "signal.mjs", ["Stop"], {});
     let last = await bob.p.waitEvent((x) => x.content === "loop start");
     const sides = [bob, alice];
     for (let hop = 1; hop <= 6; hop++) {
       const from = sides[(hop - 1) % 2]!;
       const to = sides[hop % 2]!;
-      await from.p.reply(last.meta.msg_id, `hop ${hop}`);
+      const r = await from.p.reply(last.meta.msg_id, `hop ${hop}`);
+      expect([r.isError, r.data?.status], `hop ${hop}: ${r.text}`).toEqual([false, "delivered"]);
       last = await to.p.waitEvent((x) => x.content === `hop ${hop}`);
     }
     expect((await bob.p.reply(last.meta.msg_id, "hop 7")).isError).toBe(true);

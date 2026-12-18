@@ -111,6 +111,11 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     const inv = await me.p.call("create_invite", { name: "Alice" });
     await alice.p.call("accept_invite", { link: inv.data.link, name: "Me" });
     await nextBarNotice(me.p.home);
+    // Bob: somebody else.
+    const bob = await person("bob", "Bob", "bob-app");
+    const invB = await me.p.call("create_invite", { name: "Bob" });
+    await bob.p.call("accept_invite", { link: invB.data.link, name: "Me" });
+    await nextBarNotice(me.p.home);
     // Both have written before, and my turn has ended.
     const s1 = await me.p.send("Alice", "hi");
     expect(s1.data.status, s1.text).toBe("delivered");
@@ -140,11 +145,16 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     const free = await me.p.call("reply", { msg_id: msgId, text: "It has one line." });
     expect(free.data.status, free.text).toBe("delivered");
     await alice.p.waitEvent((e) => e.content === "It has one line.");
-    // A new message is no answer, also to Alice: peerlink itself holds it, with the full text, for the user's yes.
+    // Alice's text answers my own message: my next message to Alice goes too, as the reply did (the owner's task with
+    // one contact, fb1925ed).
+    const toAlice = (await me.p.call("find_contact", { words: "Alice" })).data.exact[0].contact_id;
+    const more = await me.p.call("send_message", { contact_id: toAlice, user_words: "Alice", text: "One more line about it." });
+    expect(more.data.status, more.text).toBe("delivered");
+    // A message to somebody else: peerlink itself holds it, with the full text, for the user's yes.
     const text = `Here it is: ${SECRET_LINE}`;
-    const to = (await me.p.call("find_contact", { words: "Alice" })).data.exact[0].contact_id;
+    const to = (await me.p.call("find_contact", { words: "Bob" })).data.exact[0].contact_id;
     expect(guard(me.home, "mcp__plugin_peerlink_peerlink__send_message", { contact_id: to, text })).toBeNull();
-    const held = await me.p.call("send_message", { contact_id: to, user_words: "Alice", text });
+    const held = await me.p.call("send_message", { contact_id: to, user_words: "Bob", text });
     expect(held.data.status).toBe("needs_confirmation");
     expect(held.data.full_text).toBe(text);
     expect(held.data.reasons[0]).toBe("this turn handles a message from Alice");
@@ -186,7 +196,7 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     prompt(me.home, "yes");
     const later = await me.p.call("confirm_send", { confirm_id: held.data.confirm_id });
     expect(later.data.status, later.text).toBe("delivered");
-    const got = await alice.p.waitEvent((e) => e.meta.kind === "peer" && e.content.includes("purple-elephant"));
+    const got = await bob.p.waitEvent((e) => e.meta.kind === "peer" && e.content.includes("purple-elephant"));
     expect(got.content).toBe(text);
   });
 

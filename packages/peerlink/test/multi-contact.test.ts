@@ -106,16 +106,16 @@ describe("presence privacy", () => {
     expect(st.data.sessions.every((s: { status: string }) => s.status === "unknown")).toBe(true);
     const listed = (await eve.p.call("list_contacts")).data.find((c: { contact_id: string }) => c.contact_id === me.code);
     expect(listed.sessions).toEqual([{ status: "hidden" }]);
+    // list_sessions says what list_contacts says (588b6145): nothing of my sessions.
     const sess = await eve.p.call("list_sessions", { contact: "Mona" });
-    expect(sess.isError).toBe(true);
-    expect(sess.text).toContain("not an accepted contact");
+    expect([sess.isError, sess.data?.sessions], sess.text).toEqual([false, [{ status: "hidden" }]]);
   });
 
   it("invisible: contacts see nothing about my sessions, and I can still send and receive", async () => {
     expect((await me.p.call("set_status_sharing", { mode: "invisible" })).data.share_status).toBe("invisible");
     const seen = (await sara.p.call("list_contacts")).data.find((c: { contact_id: string }) => c.contact_id === me.code);
     expect(seen.sessions).toEqual([{ status: "hidden" }]);
-    expect((await sara.p.call("list_sessions", { contact: "Mona" })).data.sessions).toEqual([]);
+    expect((await sara.p.call("list_sessions", { contact: "Mona" })).data.sessions).toEqual([{ status: "hidden" }]);
     expect((await sara.p.send("Mona", "are you there?")).data.status).toBe("delivered");
     await me.p.waitEvent((e) => e.content === "are you there?");
     expect((await me.p.send("Sara", "yes, quietly")).data.status).toBe("delivered");
