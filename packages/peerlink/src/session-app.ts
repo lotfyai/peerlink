@@ -2827,6 +2827,9 @@ export class SessionApp extends PeerApp {
         this.endTurn();
         // (user_typed: a typed prompt ended the turn before it, and runs now.)
         if (this.agy && s.user_typed !== true) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
+        // (WAKE, Codex: the turn of a run through Codex's own background program ended. With no Codex window open, this helper
+        // goes away now, so that the next message goes to peerlink's background service and opens a run again.)
+        if (this.wake.inRun && this.front && !this.away) void codexWindows().then((w) => (w?.length === 0 ? this.leaveFront() : undefined), () => undefined);
         break;
       case "Notification":
         if (s.notification_type === "permission_prompt") {
