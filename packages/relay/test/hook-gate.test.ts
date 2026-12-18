@@ -45,8 +45,8 @@ describe("the networks that the services publish for their webhooks", () => {
 
 describe("the source of a request", () => {
   it("a network: an IPv4 address, or an IPv6 /64 with its /48 around it", () => {
-    expect(sourceOf("198.51.100.7", headers())).toEqual({ key: "net:198.51.100.7", wide: null, svcs: [] });
-    expect(sourceOf("2001:db8:1:2:3::9", headers())).toEqual({ key: "net:2001:db8:1:2::/64", wide: "wide:2001:db8:1::/48", svcs: [] });
+    expect(sourceOf("198.51.100.7", headers())).toEqual({ key: "net:198.51.100.7", wide: null, svcs: [], shared: false });
+    expect(sourceOf("2001:db8:1:2:3::9", headers())).toEqual({ key: "net:2001:db8:1:2::/64", wide: "wide:2001:db8:1::/48", svcs: [], shared: false });
   });
 
   it("inside a service's networks: the service and the id of its webhook, so a stranger's own GitHub webhook is another source than yours", () => {

@@ -176,7 +176,8 @@ describe("one-command setup (Claude Code)", () => {
     expect(noYes.out).toContain("--yes");
     const u = await cli(["uninstall", "--yes"], env);
     expect(u.out).toBe("peerlink is removed from this computer.\n");
-    expect((await fetch(`${relay.url}/keys/${id.code}`)).status).toBe(404);
+    // (A deleted account stays deleted: the server answers 410 "this person left peerlink", nothing-stored 3b402cd.)
+    expect((await fetch(`${relay.url}/keys/${id.code}`)).status).toBe(410);
     await expect(fs.stat(env.PEERLINK_HOME)).rejects.toThrow();
     await expect(fs.stat(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).rejects.toThrow();
   }, 120_000);
