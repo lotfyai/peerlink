@@ -3,6 +3,19 @@ import { describe, expect, it } from "vitest";
 import { wrap, logoFrame, typeHidden } from "../src/ui.ts";
 
 describe("wrap", () => {
+  it("never cuts a command after its first word: \"peerlink\" and the word after it stay on one line", () => {
+    // (The uninstall question on a Linux runner: a short temporary folder put the line's end between "peerlink" and "org",
+    // so the terminal could not show the short name, and the person read the command cut in two.)
+    for (let pad = 0; pad < 40; pad++) {
+      const s = `${"x".repeat(pad)} This account stays in the list of your org. To take it off, type with another account of the same mail address: peerlink org leave nour`;
+      const lines = wrap(s, 76);
+      expect(lines.join(" ")).toBe(s.trim());
+      for (const l of lines) expect(l.length).toBeLessThanOrEqual(76);
+      expect(lines.some((l) => /(?:^| )peerlink org(?: |$)/.test(l)), String(pad)).toBe(true);
+      expect(lines.some((l) => /(?:^| )peerlink$/.test(l)), String(pad)).toBe(false);
+    }
+  });
+
   it("keeps every word, in order, in lines of at most the width", () => {
     const s = "Then type /peer invite to connect with a person, or /peer accept <link> if you got an invite link now.";
     const lines = wrap(s);

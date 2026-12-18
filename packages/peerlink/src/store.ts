@@ -217,6 +217,8 @@ export interface StateFile {
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
   share_status?: "contacts" | "invisible";
+  /** When this person last changed share_status here (setStatusSharing): a login that started before it does not overwrite it. */
+  share_status_at?: number;
   /** Sessions that ended while somebody could reach them (a closed further window): the server has their list still. */
   shares_ended?: string[];
   /** My username at the server: null for none yet; absent when the server has no usernames. */

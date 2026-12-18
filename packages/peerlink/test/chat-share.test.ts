@@ -168,7 +168,12 @@ describe("connect one time", () => {
     expect(shop.events).toHaveLength(0);
     // A new chat app that this session is not shared with yet: the amber thing of the bar ("peerlink status" names the line that stops it).
     // ("not shared · new: claude chat" is longer than the 40 signs of the bar: then the thing has its short form.)
-    expect(await bar(shop, "shop")).toMatch(/ · new(?:: claude chat| chat app)<link$/);
+    // (A helper that reconnects shows "reconnecting" until it is back, and the thing after that. On GitHub's Linux runner the
+    // bar said "reconnecting" here: the test waits for the helper's own state, and prints why it reconnected, so a reason
+    // other than a busy computer is seen in the log.)
+    const first = await bar(shop, "shop");
+    if (!/^peer>● /.test(first)) console.log(`chat-share: the bar said "${first}"; the helper's log: ${shop.stderr.split("\n").filter((l) => /relay |connection/.test(l)).slice(-8).join(" | ")}`);
+    expect(await until(async () => ((b) => /^peer>● /.test(b) && b)(await bar(shop, "shop")), "the helper online")).toMatch(/ · new(?:: claude chat| chat app)<link$/);
     // The names (no keys) are in state.json for the Tab key.
     expect((await json<{ chat_apps?: Array<{ name: string }> }>("state.json", {})).chat_apps).toMatchObject([{ id: a!.id, name: "claude chat" }]);
     // "somebody else was faster": a second app with the same address gets the one page, before and after its button.

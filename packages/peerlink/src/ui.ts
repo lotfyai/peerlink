@@ -64,14 +64,16 @@ export function wrap(s: string, max = 76): string[] {
   const width = Math.min(max, Math.max(20, columns() - 4));
   const lines: string[] = [];
   let cur = "";
-  for (const w of s.split(/\s+/).filter(Boolean)) {
+  // A command is never cut after its first word: "peerlink" and the word after it stay on one line, so the person reads
+  // it whole, and a terminal shows it with the short name "peer" where setup made one (root.mjs sees "peerlink <word>").
+  for (const w of s.replace(/\bpeerlink (?=\S)/g, "peerlink\u0001").split(/\s+/).filter(Boolean)) {
     if (cur && cur.length + 1 + w.length > width) {
       lines.push(cur);
       cur = w;
     } else cur = cur ? `${cur} ${w}` : w;
   }
   if (cur) lines.push(cur);
-  return lines;
+  return lines.map((l) => l.replace(/\u0001/g, " "));
 }
 
 export interface Step {

@@ -155,6 +155,8 @@ describe("a call of the agent, and a kill before its answer", () => {
     const sure: number[] = [];
     const refused: number[] = [];
     let unknown = 0;
+    /** The answer of each call that said "delivered" or "queued", for the message of a failure. */
+    const said: Record<number, string> = {};
     type Result = { content: Array<{ text: string }>; isError?: boolean };
     /** One call of the agent, and a kill of the helper some milliseconds after it. */
     const killed = async (name: string, args: Record<string, unknown>): Promise<Result | Error> => {
@@ -186,6 +188,7 @@ describe("a call of the agent, and a kill before its answer", () => {
       else {
         // ("queued": Bob's helper has it and gives it at the end of Bob's turn.)
         expect(["delivered", "queued"]).toContain((JSON.parse(r.content[0]!.text) as { status: string }).status);
+        said[i] = r.content[0]!.text.slice(0, 400);
         sure.push(i);
       }
     }
@@ -195,7 +198,14 @@ describe("a call of the agent, and a kill before its answer", () => {
     const arrived = Array.from({ length: 30 }, (_, i) => times(i));
     // Never two times. A call that was answered "delivered" arrived, and one that was refused did not.
     expect(Math.max(...arrived)).toBeLessThanOrEqual(1);
-    for (const i of sure) expect(arrived[i], `message ${i}`).toBe(1);
+    // (On a failure the message names the answer and what both helpers logged about that id: a lost message is a fault of
+    // peerlink until the log shows otherwise.)
+    const about = (i: number): string => {
+      const id = /"msg_id":"([^"]+)"/.exec(said[i] ?? "")?.[1] ?? "?";
+      const lines = (t: string) => t.split("\n").filter((l) => id !== "?" && l.includes(id.slice(-8))).slice(-6).join(" | ");
+      return `answer ${said[i]}; Bob: ${lines(bob.stderr)}; Alice: ${lines(alice.stderr)}; Bob's last lines: ${bob.stderr.split("\n").slice(-12).join(" | ")}`;
+    };
+    for (const i of sure) expect(arrived[i], `message ${i}: ${arrived[i] === 1 ? "" : about(i)}`).toBe(1);
     for (const i of refused) expect(arrived[i], `message ${i}`).toBe(0);
     expect(sure.length + refused.length + unknown).toBe(30);
     const also = arrived.filter((n, i) => n === 1 && !sure.includes(i)).length;

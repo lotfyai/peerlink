@@ -1874,8 +1874,12 @@ export class SessionApp extends PeerApp {
       this.sentStatus = null;
       this.flushStatus();
       if (info.share_status) {
+        // (The server's word at this login. A change that the person made after it, in any session of this computer, is
+        // newer: on a busy computer this write can come after it, and must not undo it: the receipts of an invisible
+        // person would then say "queued" and "started" again.)
+        const at = Date.now();
         void updateState((s) => {
-          s.share_status = info.share_status!;
+          if ((s.share_status_at ?? 0) < at) s.share_status = info.share_status!;
         });
       }
     });
@@ -4087,6 +4091,7 @@ export class SessionApp extends PeerApp {
     const r = (await this.requireConn().request("set_status_sharing", { mode: mode === "off" ? "invisible" : mode })) as { share_status: string };
     await updateState((s) => {
       s.share_status = r.share_status === "invisible" ? "invisible" : "contacts";
+      s.share_status_at = Date.now();
     });
     return {
       ...r,

@@ -90,7 +90,9 @@ describe("Claude Code: a session is one conversation", () => {
     expect(await bar("shop", "a-new-conversation")).toBe("peer>– off<link\n");
     next = await open("shop");
     expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);
-    expect(await bar("shop", next.conv)).toContain("not shared");
+    // (The new helper writes its state when it has logged in: on a busy computer that comes after its first answer. The bar
+    // says "off", then "reconnecting", then the state; the test waits for the state it reads.)
+    expect(await until(() => bar("shop", next.conv), (b) => b.includes("not shared"), 30_000)).toContain("not shared");
     await until(() => statusOf(sara), (s) => !s.includes("You can write to"));
     expect((await cmd(sara, "message lotfy/shop: hello?")).data.status).toBe("not_shared");
     expect(fromSara(next)).toEqual([]);
