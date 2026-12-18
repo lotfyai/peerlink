@@ -2843,7 +2843,10 @@ export class PeerApp {
     // can be what changed; the same list again costs one small frame and changes nothing.
     if (op !== "access_answer" && extra.endpoint && this.listsShares && normalizeRelay(c.relay) === this.identity.relay) {
       if (!(await this.sayList(extra.endpoint))) this.noticeWaits = true;
-      return;
+      // A colleague from my org list can have no contact for me, and the server's list reaches only a contact: a share goes
+      // as one live notice too (org-command.ts colleagueNotice: one line there, nothing saved there, nothing kept on the
+      // server: the relay passes a colleague's notice to an open helper or drops it).
+      if (!(op === "share" && c.org)) return;
     }
     try {
       if (c.key_mismatch || c.key_confirm) throw new Error("their keys changed");

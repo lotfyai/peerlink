@@ -608,7 +608,7 @@ describe("the texts", () => {
     const tools = [...readFileSync(path.join(ROOT, "packages/peerlink/src/server.ts"), "utf8").matchAll(/^\s{4}"([a-z_]+)",$/gm)].map((m) => m[1]!);
     expect(tools.length).toBeGreaterThan(10);
     expect(tools.filter((t) => /org/.test(t))).toEqual([]);
-    for (const f of ["packages/relay/src/mcp-door.ts", "packages/relay/src/hooks.ts", "packages/relay/src/chat-entry.ts"]) expect(readFileSync(path.join(ROOT, f), "utf8"), f).not.toMatch(/\borg_|orgs?\(/);
+    for (const f of ["packages/relay/src/chat-apps.ts", "packages/relay/src/hooks.ts", "packages/relay/src/chat-entry.ts"]) expect(readFileSync(path.join(ROOT, f), "utf8"), f).not.toMatch(/\borg_|orgs?\(/);
   });
 });
 

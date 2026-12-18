@@ -426,7 +426,10 @@ async function onDisk(who: { home: string }): Promise<string> {
   let all = "";
   for (const f of await fs.readdir(who.home, { recursive: true })) {
     const full = path.join(who.home, String(f));
-    if ((await fs.stat(full)).isFile() && !/\/projects\//.test(full)) all += await fs.readFile(full, "utf8").catch(() => "");
+    // (A helper writes its files in one step: a temporary copy, then a rename. A copy that is gone between the list and this
+    // look was renamed to its file, which this loop reads too.)
+    const st = await fs.stat(full).catch(() => null);
+    if (st?.isFile() && !/\/projects\//.test(full)) all += await fs.readFile(full, "utf8").catch(() => "");
   }
   return all;
 }
