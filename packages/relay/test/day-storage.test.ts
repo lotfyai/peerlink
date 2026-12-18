@@ -13,13 +13,13 @@
 //
 // An org join (a checked work mail address) is played too: the server keeps keyed hashes of the address and the domain,
 // never their words.
-import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
+import { env as testEnv, evictDurableObject, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
 import { Account, CHATGPT, ask, connectApp } from "./chat-helper.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, type Client, type Conn } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, type Client, type Conn } from "./helpers.ts";
 import { company, join } from "./org-helpers.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
@@ -101,8 +101,12 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "mailbox.marks": { peer: "code", dir: S, at: N },
   "mailbox.counters": { k: S, n: N, exp: N },
   "mailbox.seen_sigs": { h: "hash", exp: N },
-  "mailbox.invites": { hash: "hash", expires: N },
-  "mailbox.invites_used": { hash: "hash", code: "code", expires: N },
+  // An invite keeps no words: a check value of the inviter's code and keys, made with the link's secret (a hash), until its
+  // end. A used one: the accepter's code, public keys, server and username, and its check value, until a helper of the
+  // inviter took it (then only the hash, the code and the inviter's check stay, until the link's end).
+  // (name, their_name: a display name sealed with the link's secret, which the server never gets: sealed-name.)
+  "mailbox.invites": { hash: "hash", expires: N, payload: "hash", name: "sealed-name|short" },
+  "mailbox.invites_used": { hash: "hash", code: "code", payload: "hash", expires: N, theirs: "hash", sign_pk: "key", box_pk: "key", relay: S, username: S, their_name: "sealed-name|short", at: N, seen: N },
   // A webhook: its name, a hash of its address, the session, the kind of the service, on or off, two times, and whether any
   // network may send (a service on the person's own server). No secret, no address, no rule, and nothing of an event. A
   // column that is not here must be empty: a new one with content fails the test. (Its counts, in `counters`: numbers, under
@@ -266,7 +270,7 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await sc.next((f) => f.t === "file_piece");
   await sc.req("file_news", { to: ali.code, ids: [fileId], outcome: "downloaded" });
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
-  await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
+  await ok(ac, "create_invite", { payload: toHex(randomBytes(32)), expires_in_hours: 24 });
   // Two webhooks of Sara: GitHub, and a script of her own that also sends files. Her helper has the signing secrets; an
   // older helper would still send one to the server, and the server must not keep it.
   const hook = (await ok(sc, "create_hook", { name: "gh", signing: "github", signing_secret: SECRET })).url_path as string;
@@ -302,6 +306,12 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   oc.close();
   await chatDay();
   await new Promise((r) => setTimeout(r, 300));
+  // Omar uses Ali's link while Ali is closed: a small row, no notice that waits.
+  const lc = await connect(ali, "other", { auto: true });
+  const link = (await ok(lc, "create_invite", { payload: toHex(randomBytes(32)), name: toB64(randomBytes(48)), expires_in_hours: 24 })) as { token: string };
+  lc.close();
+  await new Promise((r) => setTimeout(r, 300));
+  expect((await signedPost(omar, "/invite/accept", { token: link.token, relay: ORIGIN, payload: toHex(randomBytes(32)), name: toB64(randomBytes(48)) })).status).toBe(200);
   return { ali, sara, omar };
 }
 
@@ -337,9 +347,9 @@ async function chatDay(): Promise<void> {
 
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
-const STILL_STORED: Record<string, string> = {
-  "mailbox.invites.payload": "step 8: the words of an invite move into the secret part of the link",
-};
+// (Empty: every part of "nothing stored" is in. The joined day (messages, receipts, notices, an invite and its accept, files,
+// webhooks, a chat app, an org join, restarts) leaves only what the page names.)
+const STILL_STORED: Record<string, string> = {};
 
 describe("what the server holds after a day", () => {
   let all: Awaited<ReturnType<typeof everything>>;
@@ -351,6 +361,11 @@ describe("what the server holds after a day", () => {
   it("no word of the day is readable anywhere: not in a column, a file or a key", () => {
     expect(all.objects).toBeGreaterThan(3);
     for (const w of WORDS) expect(all.text.includes(w), `"${w}" is readable at the server`).toBe(false);
+  });
+
+  it("the list of what is still stored is empty: the server keeps only what the page names", () => {
+    expect(STILL_STORED).toEqual({});
+    expect(all.finds).toEqual([]);
   });
 
   it("holds only what the page names, plus the known list of what is still stored (nothing new, and nothing that is gone)", () => {
@@ -443,5 +458,68 @@ describe("what the server holds after a day", () => {
 
   it("the list of what may stay names no table that does not exist (a typing mistake would allow nothing, but hide nothing either)", () => {
     for (const t of Object.keys(all.rows).filter((t) => all.rows[t]! > 0 && !/^(bucket|kv)$/.test(t))) expect(Object.keys(MAY_STAY).includes(t) || Object.keys(STILL_STORED).some((k) => k === t || k.startsWith(`${t}.`)), t).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------- a harder day: restarts, breaks, a hard stop
+// NODATA-098, 099: many messages, receipts and notices for closed people, files in pieces, objects that leave memory
+// (a restart), connections that break with no goodbye, and an object that stops hard in the middle of a message. Then
+// everything is read again: no word of this day is anywhere, and nothing new is stored.
+const HARD = "HARD-DAY-TEXT";
+describe("what the server holds after a harder day", () => {
+  let all: Awaited<ReturnType<typeof everything>>;
+  beforeAll(async () => {
+    const [ali, sara] = [newClient(), newClient()];
+    for (const c of [ali, sara]) await register(c);
+    let [ac, sc] = [await connect(ali, "main", { auto: true }), await connect(sara, "main", { auto: true })];
+    for (const [x, o] of [[ac, sara], [sc, ali]] as const) {
+      await ok(x, "allow", { code: o.code });
+      await ok(x, "set_shares", { session: "main", codes: [o.code], names: { [o.code]: toB64(randomBytes(70)) } });
+    }
+    for (let round = 0; round < 6; round++) {
+      // Ten messages to the open session, and a receipt for each back.
+      for (let i = 0; i < 10; i++) {
+        const e = peerEnvelope(ali, sara, `${HARD}-${round}-${i}`, "main");
+        await ac.req("send", { env: e });
+        await sc.req("send", { env: receiptEnvelope(sara, ali, e.id, "done", "main") });
+      }
+      // A file in pieces, through both connections.
+      const id = ulid();
+      await sc.req("file_want", { from: ali.code, id, session: "main", at: 0 });
+      await ac.next((f) => f.t === "file_want");
+      await ac.req("file_piece", { to: sara.code, session: "main", id, i: 0, n: 1, data: toB64(utf8(`${HARD}-FILE-${round}`)) });
+      if (round % 2 === 0) {
+        // Sara's connection breaks with no goodbye; a message, a notice and a receipt for her meanwhile.
+        sc.ws.close(4000, "the line broke");
+        await new Promise((r) => setTimeout(r, 100));
+        await ac.req("send", { env: peerEnvelope(ali, sara, `${HARD}-while-broken-${round}`, "main") });
+        await ac.req("send", { env: peerEnvelope(ali, sara, `${HARD}-notice-${round}`, "x-control") });
+        await ac.req("send", { env: receiptEnvelope(ali, sara, ulid(), "done", "main") });
+        // Both objects leave memory (a restart of the server), then Sara comes back.
+        for (const c of [ali, sara]) await evictDurableObject(env.MAILBOX.getByName(c.code), { webSockets: "hibernate" });
+        sc = await connect(sara, "main", { auto: true });
+      } else {
+        // A hard stop of Sara's object while a message is on its way to her helper.
+        sc.auto = false;
+        const first = ac.req("send", { env: peerEnvelope(ali, sara, `${HARD}-stopped-${round}`, "main") });
+        await sc.next((f) => f.t === "env");
+        await runInDurableObject(env.MAILBOX.getByName(sara.code), (_i: unknown, s: DurableObjectState) => void s.abort("test: a hard stop")).catch(() => {});
+        await first.catch(() => {});
+        ac.close();
+        ac = await connect(ali, "main", { auto: true });
+        sc = await connect(sara, "main", { auto: true });
+      }
+    }
+    for (const c of [ac, sc]) c.close();
+    await new Promise((r) => setTimeout(r, 300));
+    all = await everything();
+  }, 180_000);
+
+  it("no word of the harder day is readable anywhere", () => {
+    expect(all.text.includes(HARD)).toBe(false);
+  });
+
+  it("nothing new is stored: only what the page names, and the known list", () => {
+    for (const f of all.finds) expect(Object.keys(STILL_STORED), `${f.where}: ${f.why}`).toContain(f.where);
   });
 });

@@ -8,7 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, nextBarNotice, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, newHome, nextBarNotice, shareBoth, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 let relay: LocalRelay;
@@ -124,4 +124,29 @@ describe("a notice for a person who is closed arrives when both are online", () 
     web = await project(sara, "web");
     await until(async () => String((await cmd(web, "status")).data.say), (s) => /You can write to: +ali\/shop/.test(s));
   }, 90_000);
+
+  it("a send to several people with closed sessions: a closed one is under 'Not sent', never under 'Sent'; all closed: one line that names them", async () => {
+    const [me, sara, dan] = [await person("grp-me", "Me"), await person("grp-sara", "Sara"), await person("grp-dan", "Dan")];
+    const mine = await project(me, "home");
+    const [ss, ds] = [await project(sara, "sara-app"), await project(dan, "dan-app")];
+    for (const [p, n] of [[ss, "me"], [ds, "me"]] as const) {
+      const inv = await cmd(mine, `add ${p === ss ? "sara" : "dan"}`);
+      await cmd(p, `accept ${String(inv.data.link)}`);
+      await until(async () => String((await cmd(mine, "status all")).data.say), (t) => new RegExp(p === ss ? "Sara" : "Dan").test(t));
+      await shareBoth(p, n, mine, p === ss ? "sara" : "dan");
+    }
+    await until(async () => String((await cmd(mine, "status all")).data.say), (t) => /sara\/sara-app/.test(t) && /dan\/dan-app/.test(t));
+    await ds.close();
+    await new Promise((r) => setTimeout(r, 1500));
+    const some = await mine.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "Sara and Dan", text: "standup in 10" });
+    expect(some.data.sent_to, some.text).toBe(1);
+    expect(some.data.say).toMatch(/Sent to 1 of 2/);
+    expect(some.data.say).toMatch(/Not sent: +Dan: dan\/dan-app is closed/);
+    expect(some.data.say).toMatch(/\n  Sent: +Sara\n/);
+    await ss.close();
+    await new Promise((r) => setTimeout(r, 1500));
+    const none = await mine.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "Sara and Dan", text: "standup in 20" });
+    expect(none.data.sent_to).toBe(0);
+    expect(String(none.data.say).split("\n")[0]).toBe("✗ Not sent: sara/sara-app and dan/dan-app are closed");
+  }, 120_000);
 });

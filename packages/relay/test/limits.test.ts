@@ -117,9 +117,9 @@ describe("one code cannot use up the relay's quota", () => {
     expect((await conn.req("allow", { code: newClient().code })).ok).toBe(true);
     expect((await conn.req("allow", { code: newClient().code })).ok).toBe(true);
     expect(await conn.req("allow", { code: newClient().code })).toMatchObject({ ok: false, error: "rate_limited" });
-    expect((await conn.req("create_invite", { payload: "p" })).ok).toBe(true);
-    expect((await conn.req("create_invite", { payload: "p" })).ok).toBe(true);
-    expect(await conn.req("create_invite", { payload: "p" })).toMatchObject({ ok: false, error: "rate_limited" });
+    expect((await conn.req("create_invite", { payload: "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940" })).ok).toBe(true);
+    expect((await conn.req("create_invite", { payload: "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940" })).ok).toBe(true);
+    expect(await conn.req("create_invite", { payload: "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940" })).toMatchObject({ ok: false, error: "rate_limited" });
     conn.close();
   });
 
@@ -129,8 +129,8 @@ describe("one code cannot use up the relay's quota", () => {
     await register(a);
     await register(b);
     const ac = await connect(a, "main");
-    const { token } = (await ac.req("create_invite", { payload: "p" })).data as { token: string };
-    const accept = () => signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "x" });
+    const { token } = (await ac.req("create_invite", { payload: "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940" })).data as { token: string };
+    const accept = () => signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" });
     await setLimit(b.code, { maxContacts: 0 });
     expect((await accept()).status).toBe(429);
     await setLimit(b.code, { maxContacts: 5 });

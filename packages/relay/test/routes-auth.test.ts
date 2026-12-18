@@ -11,7 +11,7 @@ describe("relay routes without valid authorization", () => {
     expect((await post("/send", { env: {} })).status).toBe(401);
     expect((await post("/op", { op: "whoami" })).status).toBe(401);
     expect((await call("/stats")).status).toBe(401);
-    expect((await post("/invite/accept", { token: "x".repeat(22), relay: "https://r", payload: "p" })).status).toBe(401);
+    expect((await post("/invite/accept", { token: "x".repeat(22), relay: "https://r", payload: "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940" })).status).toBe(401);
     // A signature header that does not verify.
     expect((await post("/op", { op: "whoami" }, { "x-peerlink-code": a.code, "x-peerlink-time": String(Date.now()), "x-peerlink-signature": "AAAA" })).status).toBe(401);
     expect((await call("/ws")).status).toBe(400);
