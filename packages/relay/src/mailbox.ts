@@ -133,11 +133,13 @@ export interface DeliverOpts {
 }
 
 /** What the person who accepts a link gets about its owner. `username`: null for none; absent on a relay with no usernames. */
-type InviteOwner = Keys & { payload: string; username?: string | null };
+type InviteOwner = Keys & { payload: string; username?: string | null; name?: string };
 
 type UsernameAnswer = { username: string | null };
 
 const MAX_INVITE_HOURS = 24 * 7;
+/** A display name of an invite, sealed with the link's secret (base64, at most 200 characters), or null. */
+const sealedName = (v: unknown): string | null => (typeof v === "string" && v.length >= 56 && v.length <= 200 && /^[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : null);
 /** A file between two sessions, in pieces through the open connections (fileWant). */
 const PIECE_B64 = Math.ceil(FILE_PIECE_BYTES / 3) * 4;
 const MAX_PIECES = 64;
@@ -321,6 +323,12 @@ export class MailboxBase extends DurableObject<Env> {
         id INTEGER PRIMARY KEY, exact TEXT NOT NULL, base TEXT NOT NULL, hash TEXT NOT NULL, tries INTEGER NOT NULL,
         until INTEGER NOT NULL, sent INTEGER NOT NULL, old_enc TEXT);
     `);
+    // (0.3.0: an accepted invite is a small row, not a notice that waits; see acceptInvite.)
+    const usedCols = new Set(this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('invites_used')").toArray().map((c) => c.name));
+    for (const [col, type] of [["theirs", "TEXT"], ["sign_pk", "TEXT"], ["box_pk", "TEXT"], ["relay", "TEXT"], ["username", "TEXT"], ["their_name", "TEXT"], ["at", "INTEGER"], ["seen", "INTEGER NOT NULL DEFAULT 0"]] as const)
+      if (!usedCols.has(col)) this.sql.exec(`ALTER TABLE invites_used ADD COLUMN ${col} ${type}`);
+    // (The display name of an invite, sealed with the link's secret: only who has the link can open it.)
+    if (!this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('invites')").toArray().some((c) => c.name === "name")) this.sql.exec("ALTER TABLE invites ADD COLUMN name TEXT");
   }
 
   /** Rows written since this object is in memory (what a request costs; the tests measure it). */
@@ -989,6 +997,14 @@ export class MailboxBase extends DurableObject<Env> {
         return this.acceptInviteOut(args);
       case "cancel_invite":
         return this.cancelInvite(str(args.hash, "hash", 64));
+      case "invites_done":
+        return this.invitesDone();
+      case "invite_seen": {
+        // A helper of mine connected the person: the accepter's keys and check value go; the row stays until the link's
+        // end, for the same person's second try after a lost answer.
+        this.sql.exec("UPDATE invites_used SET seen = 1, theirs = NULL, sign_pk = NULL, box_pk = NULL, relay = NULL, username = NULL, their_name = NULL WHERE hash = ?", str(args.hash, "hash", 64));
+        return { ok: true };
+      }
       case "username_get":
         this.needUsernames();
         return this.syncUsername();
@@ -2103,7 +2119,10 @@ export class MailboxBase extends DurableObject<Env> {
   private async createInvite(args: Record<string, unknown>): Promise<{ token: string; expires: number }> {
     const me = this.requireKeys();
     const hours = Math.min(Math.max(Number(args.expires_in_hours ?? 24) || 24, 1 / 60), MAX_INVITE_HOURS);
-    const payload = str(args.payload, "payload", 4096);
+    // (0.3.0: a check value, not the inviter's words. The words of a helper before it: "update peerlink".)
+    const payload = str(args.payload, "payload", 64);
+    if (!/^[0-9a-f]{64}$/.test(payload)) throw new RelayError(409, "old_helper", "update peerlink: an invite keeps no words at the server now. Run in a terminal: npx -y peerlink-cli setup");
+    const name = sealedName(args.name);
     this.sql.exec("DELETE FROM invites WHERE expires < ?", Date.now());
     const open = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invites").one().n;
     if (open >= this.limits.maxOpenInvites) throw new RelayError(429, "rate_limited", `max ${this.limits.maxOpenInvites} open invites per code`);
@@ -2121,7 +2140,7 @@ export class MailboxBase extends DurableObject<Env> {
     const hash = await sha256Hex(token);
     const expires = Date.now() + hours * 3600 * 1000;
     if (!(await addresses(this.env, hash).putInvite(hash, me.code, expires))) throw new RelayError(409, "conflict", "this invite token is in use");
-    this.sql.exec("INSERT INTO invites (hash, expires, payload) VALUES (?, ?, ?)", hash, expires, payload);
+    this.sql.exec("INSERT INTO invites (hash, expires, payload, name) VALUES (?, ?, ?, ?)", hash, expires, payload, name);
     return { token, expires };
   }
 
@@ -2140,8 +2159,8 @@ export class MailboxBase extends DurableObject<Env> {
   private async acceptInviteOut(args: Record<string, unknown>): Promise<unknown> {
     const me = this.requireKeys();
     const token = str(args.token, "token", 64);
-    const relay = str(args.relay, "relay", 300);
-    const payload = str(args.payload, "payload", 4096);
+    const relay = str(args.relay, "relay", 80);
+    const payload = str(args.payload, "payload", 64);
     const hash = await sha256Hex(token);
     // (A used link stays known until it expires: the same person can ask again when the first answer was lost.)
     const inv = await again(async () => addresses(this.env, hash).getInvite(hash));
@@ -2153,18 +2172,19 @@ export class MailboxBase extends DurableObject<Env> {
       await again(async () => addresses(this.env, hash).deleteInvite(hash));
       throw new RelayError(400, "bad_request", "this is your own invite link");
     }
+    if (!/^[0-9a-f]{64}$/.test(payload)) throw new RelayError(409, "old_helper", "update peerlink: an invite keeps no words at the server now. Run in a terminal: npx -y peerlink-cli setup");
     // Before the link is used up: a full contact list here would leave the inviter with a one-sided contact.
     if (!this.hasRoomFor(inv.code)) throw new RelayError(429, "rate_limited", `you have ${this.limits.maxContacts} contacts, the most for one person. Remove one, then accept the link again`);
     // Each side gets the other one's username from the relay's own list, never from what a client says.
     const username = this.usernamesOn() ? this.myUsername() : undefined;
-    const owner = (await this.other(inv.code).acceptInvite(hash, me, relay, payload, username)) as InviteOwner;
+    const owner = (await this.other(inv.code).acceptInvite(hash, me, relay, payload, username, sealedName(args.name))) as InviteOwner;
     // Messages from the inviter must not land in "requests".
     this.setContact(owner.code, "allowed");
     return owner;
   }
 
   /** In the OWNER's mailbox: consume the token, allow the accepter, tell the owner. */
-  async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string, theirName?: string | null): Promise<InviteOwner> {
+  async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string, theirName?: string | null, sealed: string | null = null): Promise<InviteOwner> {
     this.req();
     const me = this.requireKeys();
     const mine = this.usernamesOn() ? { username: this.myUsername() } : {};
@@ -2172,21 +2192,35 @@ export class MailboxBase extends DurableObject<Env> {
     this.sql.exec("DELETE FROM invites_used WHERE expires < ?", now);
     const used = this.sql.exec<{ payload: string }>("SELECT payload FROM invites_used WHERE hash = ? AND code = ?", hash, accepter.code).toArray()[0];
     if (used && this.contactState(accepter.code) === "allowed") return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: used.payload, ...mine };
-    const row = this.sql.exec<{ expires: number; payload: string }>("SELECT expires, payload FROM invites WHERE hash = ?", hash).toArray()[0];
+    const row = this.sql.exec<{ expires: number; payload: string; name: string | null }>("SELECT expires, payload, name FROM invites WHERE hash = ?", hash).toArray()[0];
     if (row && row.expires >= Date.now() && !this.hasRoomFor(accepter.code))
       throw new RelayError(429, "rate_limited", `the person who made this link has ${this.limits.maxContacts} contacts, the most for one person. The link still works after they remove one`);
     // One step with no wait in it: two people with one link can never both get it.
     this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
     if (!row || row.expires < now) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
-    this.sql.exec("INSERT OR REPLACE INTO invites_used (hash, code, payload, expires) VALUES (?, ?, ?, ?)", hash, accepter.code, row.payload, row.expires);
-    this.setContact(accepter.code, "allowed");
-    await this.notify(
-      "invite_accepted",
-      `${accepter.code} accepted your invite.`,
-      { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, payload, token_hash: hash, ...(theirName === undefined ? {} : { username: theirName }) },
-      null,
+    // What the inviter's helper needs to connect the accepter, when it is open now or at its next login: the code, the public
+    // keys, the server, the username (all of it account data that this server has anyway) and the accepter's check value.
+    // No words, and no notice that waits: an open helper hears it at once (tell), a closed one asks at its login.
+    this.sql.exec(
+      "INSERT OR REPLACE INTO invites_used (hash, code, payload, expires, theirs, sign_pk, box_pk, relay, username, their_name, at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+      hash, accepter.code, row.payload, row.expires, payload, accepter.sign_pk, accepter.box_pk, relay, theirName ?? null, sealed, now,
     );
-    return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload, ...mine };
+    this.setContact(accepter.code, "allowed");
+    await this.tell("invite_accepted", `${accepter.code} accepted your invite.`, MailboxBase.acceptedData(hash, { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, theirs: payload, username: theirName ?? null, name: sealed }), null);
+    return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload, ...(row.name ? { name: row.name } : {}), ...mine };
+  }
+
+  private static acceptedData(hash: string, r: { code: string; sign_pk: string; box_pk: string; relay: string; theirs: string; username: string | null | undefined; name?: string | null }): Record<string, string> {
+    return { code: r.code, sign_pk: r.sign_pk, box_pk: r.box_pk, relay: r.relay, payload: r.theirs, token_hash: hash, ...(r.username ? { username: r.username } : {}), ...(r.name ? { name: r.name } : {}) };
+  }
+
+  /** The inviter's helper at its login: the links of mine that people used, which no helper of mine has taken yet. */
+  private invitesDone(): { used: Array<Record<string, string | number>> } {
+    this.sql.exec("DELETE FROM invites_used WHERE expires < ?", Date.now());
+    const rows = this.sql.exec<{ hash: string; code: string; theirs: string | null; sign_pk: string | null; box_pk: string | null; relay: string | null; username: string | null; their_name: string | null; at: number | null }>(
+      "SELECT hash, code, theirs, sign_pk, box_pk, relay, username, their_name, at FROM invites_used WHERE seen = 0 AND theirs IS NOT NULL ORDER BY at LIMIT 50",
+    ).toArray();
+    return { used: rows.map((r) => ({ ...MailboxBase.acceptedData(r.hash, { code: r.code, sign_pk: r.sign_pk!, box_pk: r.box_pk!, relay: r.relay!, theirs: r.theirs!, username: r.username, name: r.their_name }), at: r.at ?? 0 })) };
   }
 
   // ---------------------------------------------------------------- send and deliver

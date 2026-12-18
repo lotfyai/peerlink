@@ -1,6 +1,7 @@
 // Codes, fingerprints and safety numbers.
+import { hmac } from "@noble/hashes/hmac.js";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
-import { concat, crockford32, normalizeCrockford, toB64url, utf8, fromB64, CROCKFORD } from "./encoding.ts";
+import { concat, crockford32, normalizeCrockford, toB64url, toHex, utf8, fromB64, CROCKFORD } from "./encoding.ts";
 
 export const CODE_PREFIX = "pl";
 const CODE_RE = new RegExp(`^${CODE_PREFIX}-[${CROCKFORD}]{4}-[${CROCKFORD}]{4}$`);
@@ -54,6 +55,15 @@ export function normalizeCode(input: string): string | null {
  * Key fingerprint for invite links: 128 bits, base64url (22 chars).
  * Long enough that a relay cannot find other keys with the same value.
  */
+/**
+ * The check value of an invite (0.3.0): a hash of a person's code and key fingerprint, keyed with the link's secret. It is
+ * all that the server keeps of an invite's words: the server cannot make one for other keys (it never has the secret), and
+ * it can read nothing in it. (Before 0.3.0 the server kept the inviter's words sealed with the same secret.)
+ */
+export function inviteCheck(linkKey: Uint8Array, code: string, fingerprint: string): string {
+  return toHex(hmac(sha256, linkKey, utf8(`peerlink-invite-check-v1\n${code}\n${fingerprint}`)));
+}
+
 export function keyFingerprint(keys: PublicKeys): string {
   const h = sha256(concat(utf8("peerlink-fp-v1\n"), keys.sign, keys.box));
   return toB64url(h.subarray(0, 16));

@@ -215,19 +215,24 @@ describe("delivery", () => {
     ac.close();
   });
 
-  it("an 'accepted' notice waits for the first session that logs in; a message that was sent meanwhile was refused and does not come", async () => {
+  it("an accepted invite while the inviter is closed: no notice waits, only a small row (codes, keys, a check value) that the first helper that logs in asks for; a message that was sent meanwhile was refused", async () => {
     const { a, b } = await pair();
     const b0 = await connect(b, "work");
-    const token = ((await b0.req("create_invite", { payload: "p" })).data as { token: string }).token;
+    const token = ((await b0.req("create_invite", { payload: "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940" })).data as { token: string }).token;
     b0.close();
     await sleep(30);
     const ac = await connect(a, "main");
-    expect((await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "q" })).status).toBe(200);
+    expect((await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf" })).status).toBe(200);
     expect((await ac.req("send", { env: peerEnvelope(a, b, "hello", "work") })).data).toMatchObject({ status: "offline" });
+    expect(await count(b.code, "envelopes")).toBe(0);
     const bc = await connect(b, "work");
-    expect(((await bc.next((x) => x.t === "env")).env as { kind: string }).kind).toBe("system");
     await sleep(200);
     expect(bc.frames.filter((x) => x.t === "env")).toEqual([]);
+    const done = (await bc.req("invites_done")).data as { used: Array<Record<string, unknown>> };
+    expect(done.used).toEqual([expect.objectContaining({ code: a.code, sign_pk: a.signPk ? expect.any(String) : expect.any(String), payload: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf", relay: ORIGIN })]);
+    // A helper connected the person: the keys and the check value go; the row stays for a second try of the same person.
+    await bc.req("invite_seen", { hash: done.used[0]!.token_hash });
+    expect(((await bc.req("invites_done")).data as { used: unknown[] }).used).toEqual([]);
     for (const c of [ac, bc]) c.close();
   });
 
@@ -507,7 +512,7 @@ describe("what the relay keeps", () => {
     await register(a);
     const ac = await connect(a, "main");
     const hook = ((await ac.req("create_hook", { name: "open", signing: "gitlab", signing_secret: "a-test-secret-of-32-characters-00" })).data as { url_path: string }).url_path;
-    await ac.req("create_invite", { payload: "p" });
+    await ac.req("create_invite", { payload: "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940" });
     await ac.req("send", { env: peerEnvelope(a, a, "self", "closed") });
     expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);
     expect((await ac.waitClosed()).code).toBe(4011);

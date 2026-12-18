@@ -90,6 +90,29 @@ describe("invite links", () => {
     expect(bad.text).toContain("It was used, or it ended after 24 hours");
   });
 
+  it("accepted while the inviter's sessions are all closed: nothing waits as a notice; the inviter's next start connects the person, by name", async () => {
+    const lina = await person("lina", "Lina", "desk");
+    const omar = await person("omar2", "Omar", "app");
+    const inv = await lina.p.call("create_invite", {});
+    await lina.p.close();
+    await new Promise((r) => setTimeout(r, 500));
+    const acc = await omar.p.call("accept_invite", { link: inv.data.link });
+    expect(acc.isError, acc.text).toBe(false);
+    expect(String(acc.data.connected)).toContain("Lina");
+    // Lina opens a session later: her helper asks the server which of her links were used, and connects Omar.
+    const back = await startPeer(lina.home, "desk");
+    peers.push(back);
+    const until = async (ms: number) => {
+      for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 200))) {
+        const list = JSON.stringify((await back.call("list_contacts")).data);
+        if (list.includes("Omar")) return list;
+      }
+      throw new Error("Omar was not connected");
+    };
+    expect(await until(10_000)).toContain(omar.code);
+    expect(await barNotice(lina.home, "accepted your invite")).toContain("Omar");
+  }, 60_000);
+
   it("refuses a link with a changed secret, and saves nothing", async () => {
     const a = await person("fa", "Faris", "one");
     const b = await person("fb", "Bilal", "two");

@@ -181,7 +181,9 @@ describe("a relay that lies", () => {
     const [tokenHash, inv] = Object.entries(st.invites as Record<string, { secret: string }>)[0]!;
     const mk = mallory.publicKeysB64;
     const fp = keyFingerprint(keysFromB64(mk));
-    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: "Carol", fp })), deriveKey(fb(inv.secret), "invite")));
+    // (A check value that fits: as if the link itself had gone to the one who uses Carol's code with other keys.)
+    const { inviteCheck } = await import("@peerlink/protocol");
+    const payload = inviteCheck(deriveKey(fb(inv.secret), "invite"), carol.code, fp);
     const out = await deliver(sealed("system", "relay", { t: "system", ts: Date.now(), event: "invite_accepted", text: "", data: { token_hash: tokenHash, code: carol.code, relay: "https://relay.test", sign_pk: mk.sign_pk, box_pk: mk.box_pk, payload } }));
     expect(out.map((e) => e.content).join("\n")).toContain("but with different keys, so peerlink did not connect them");
     const saved = (await loadContacts()).find((c) => c.code === carol.code)!;

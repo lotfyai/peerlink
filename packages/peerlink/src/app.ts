@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import {
+  inviteCheck,
   MAX_HOP,
   MAX_TEXT_CHARS,
   checkBinding,
@@ -779,6 +780,7 @@ export class PeerApp {
       void this.sendKept().catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
       void this.tellDownloads().then(() => this.serverTodo()).catch((e) => this.log(`open steps: ${(e as Error).message}`));
       void this.dropFilesOfGoneWindows().catch((e) => this.log(`files of closed windows: ${(e as Error).message}`));
+      void this.invitesUsedMeanwhile().catch((e) => this.log(`used invites: ${(e as Error).message}`));
       // (A notice of new keys that could not go out at all goes now, as before; what went out goes again only when asked.)
       if (!this.identity.secrets.next) void this.sendKeyNotices(null, true).catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
       void this.keptAgain().catch((e) => this.log(`kept notices not sent: ${(e as Error).message}`));
@@ -1876,10 +1878,13 @@ export class PeerApp {
     const secret = randomBuf(16);
     const key = deriveKey(secret, "invite");
     const fp = this.identity.fingerprint();
-    // Nothing about a session is in the link: a contact learns of one only when it is shared with them.
-    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: this.publicName(), fp, code: this.identity.code })), key));
+    // Nothing about a session is in the link: a contact learns of one only when it is shared with them. The server keeps only
+    // a check value of my code and keys, made with the link's secret: no words (0.3.0).
+    const payload = inviteCheck(key, this.identity.code, fp);
+    // (My display name for the person who has the link: sealed with its secret, the server cannot open it.)
+    const name = toB64(secretSeal(utf8(this.publicName().slice(0, 100)), key));
     const wanted = inviteTokenFor(secret);
-    const r = (await conn.request("create_invite", { payload, expires_in_hours: hours, token: wanted })) as { token: string; expires: number };
+    const r = (await conn.request("create_invite", { payload, name, expires_in_hours: hours, token: wanted })) as { token: string; expires: number };
     const home = originOf(this.identity.relay!);
     const relayParam = encodeURIComponent(inviteRelayParam(home));
     // Short link: only the secret (the token derives from it, and the sealed payload carries the
@@ -1971,10 +1976,10 @@ export class PeerApp {
     // Only my own server knows my username; the link stays good while I choose one.
     await this.needUsername("The link still works: accept it again after that.");
     const key = deriveKey(secret, "invite");
-    const myPayload = toB64(secretSeal(utf8(JSON.stringify({ name: this.publicName(), fp: this.identity.fingerprint(), code: this.identity.code })), key));
-    let r: { code: string; sign_pk: string; box_pk: string; payload: string; username?: unknown };
+    const myPayload = inviteCheck(key, this.identity.code, this.identity.fingerprint());
+    let r: { code: string; sign_pk: string; box_pk: string; payload: string; username?: unknown; name?: unknown };
     try {
-      r = (await this.relayFor(relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay!), payload: myPayload })) as typeof r;
+      r = (await this.relayFor(relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay!), payload: myPayload, name: toB64(secretSeal(utf8(this.publicName().slice(0, 100)), key)) })) as typeof r;
     } catch (e) {
       const m = (e as Error).message;
       if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
@@ -1985,11 +1990,17 @@ export class PeerApp {
       throw down(e);
     }
     const keys = { sign_pk: r.sign_pk, box_pk: r.box_pk };
-    const inner = secretOpen(fromB64(r.payload), key);
-    const info = inner ? (JSON.parse(fromUtf8(inner)) as { name?: string; fp?: string; code?: string; endpoint?: string; session_name?: string }) : null;
-    // The sealed payload (only the link's secret opens it) names the inviter's key fingerprint and
-    // code; the keys and code the relay returned must match them (and the link's own fingerprint).
-    if (!info?.fp || keyFingerprint(keysFromB64(keys)) !== info.fp || (fp !== null && info.fp !== fp) || (info.code !== undefined && info.code !== r.code)) {
+    // The check value (only the link's secret makes it) covers the inviter's code and key fingerprint: the keys and the code
+    // that the relay returned must give the same one (and the link's own fingerprint, in its long form).
+    const theirFp = (() => {
+      try {
+        return keyFingerprint(keysFromB64(keys));
+      } catch {
+        return "";
+      }
+    })();
+    const info = { name: PeerApp.openName(r.name, key) };
+    if (!theirFp || r.payload !== inviteCheck(key, r.code, theirFp) || (fp !== null && theirFp !== fp)) {
       throw new UserError("Not connected. This invite link does not match the keys of the person who made it. Ask the person for a new link.");
     }
     const had = (await loadContacts()).find((x) => isPerson(x, r.code));
@@ -2014,6 +2025,34 @@ export class PeerApp {
     };
   }
 
+  /**
+   * Links of mine that people used while no helper of mine was open: the server keeps a small row for each (code, keys,
+   * server, username, the check value; no words and no notice), and the first helper that logs in connects them. The same
+   * notice as at once, in this session's own way.
+   */
+  private async invitesUsedMeanwhile(): Promise<void> {
+    if (!Object.keys((await loadState()).invites).length) return;
+    const r = (await this.requireConn().request("invites_done", {}, 8000).catch(() => null)) as { used?: Array<Record<string, string | number>> } | null;
+    for (const u of r?.used ?? []) {
+      const plain = { t: "system", id: ulid(), to: this.identity.code, ts: Number(u.at) || Date.now(), event: "invite_accepted", text: "", data: u } as unknown as SystemPlain;
+      const out = await this.onInviteAccepted(plain);
+      if (!out) continue;
+      const text = typeof out === "string" ? out : out.text;
+      const env: Envelope = { v: 1, id: plain.id, kind: "system", from: "relay", to: this.identity.code, session: null, hop: 0, ts: Date.now(), ciphertext: "" };
+      await this.deliverToClaude(env, { content: text, meta: cleanMeta({ kind: "system", event: "invite_accepted", msg_id: env.id, ...(typeof out === "object" ? out.meta : {}) }) });
+    }
+  }
+
+  /** A display name of an invite, sealed with the link's secret; undefined when there is none or it does not open. */
+  private static openName(v: unknown, key: Uint8Array): string | undefined {
+    try {
+      const p = typeof v === "string" ? secretOpen(fromB64(v), key) : null;
+      return p ? fromUtf8(p).slice(0, 100) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async onInviteAccepted(s: SystemPlain): Promise<string | false | { text: string; meta: Record<string, string> }> {
     const d = s.data ?? {};
     // Every open session of this person gets the notice: the first helper claims the invite (one
@@ -2031,6 +2070,7 @@ export class PeerApp {
     try {
       const r = await this.connectAccepter(s, inv);
       if (inv.secret) await updateState((x) => void delete x.invites[hash]);
+      void this.conn?.request("invite_seen", { hash }).catch(() => {});
       return r;
     } catch (e) {
       await updateState((x) => void (x.invites[hash] && delete x.invites[hash]!.claimed)).catch(() => {});
@@ -2064,9 +2104,15 @@ export class PeerApp {
     }
     const key = deriveKey(fromB64(inv.secret), "invite");
     const keys = { sign_pk: String(d.sign_pk), box_pk: String(d.box_pk) };
-    const p = secretOpen(fromB64(String(d.payload)), key);
-    const info = p ? (JSON.parse(fromUtf8(p)) as { name?: string; fp?: string; code?: string }) : null;
-    if (!info || info.fp !== keyFingerprint(keysFromB64(keys)) || (info.code !== undefined && info.code !== String(d.code))) {
+    const theirFp = (() => {
+      try {
+        return keyFingerprint(keysFromB64(keys));
+      } catch {
+        return "";
+      }
+    })();
+    const info = { name: PeerApp.openName(d.name, key) };
+    if (!theirFp || String(d.payload) !== inviteCheck(key, String(d.code), theirFp)) {
       await refuse();
       return "Someone used your invite link, but their keys did not match, so they were blocked. Make a new link if you still want to connect.";
     }

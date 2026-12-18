@@ -140,13 +140,13 @@ describe("a username reaches the other person only through an invite", () => {
     await claim(a, "inviter");
     await claim(b, "accepter");
     const ac = await connect(a, "main");
-    const make = async () => ((await ac.req("create_invite", { payload: "sealed", expires_in_hours: 24 })).data as { token: string }).token;
+    const make = async () => ((await ac.req("create_invite", { payload: "c9d0036bed6744bcdf692fc980d8717d7e5f5a4f4e8266b4a84982602fb1cd09", expires_in_hours: 24 })).data as { token: string }).token;
     const token = await make();
-    const acc = (await (await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "sealed", username: "somebody-else" })).json()) as Record<string, unknown>;
+    const acc = (await (await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "c9d0036bed6744bcdf692fc980d8717d7e5f5a4f4e8266b4a84982602fb1cd09", username: "somebody-else" })).json()) as Record<string, unknown>;
     expect(acc.username).toBe("inviter");
     expect(system(await ac.next((f) => f.t === "env"), a).data).toMatchObject({ code: b.code, username: "accepter" });
     // Somebody with no username: the relay says so, it does not pass on a name that a client gives.
-    await signedPost(c, "/invite/accept", { token: await make(), relay: ORIGIN, payload: "sealed", username: "accepter" });
+    await signedPost(c, "/invite/accept", { token: await make(), relay: ORIGIN, payload: "c9d0036bed6744bcdf692fc980d8717d7e5f5a4f4e8266b4a84982602fb1cd09", username: "accepter" });
     expect(system(await ac.next((f) => f.t === "env"), a).data).toMatchObject({ code: c.code, username: null });
     ac.close();
   });

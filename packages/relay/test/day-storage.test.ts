@@ -13,7 +13,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, type Client, type Conn } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, type Client, type Conn } from "./helpers.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
 const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
@@ -87,8 +87,12 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "mailbox.marks": { peer: "code", dir: S, at: N },
   "mailbox.counters": { k: S, n: N, exp: N },
   "mailbox.seen_sigs": { h: "hash", exp: N },
-  "mailbox.invites": { hash: "hash", expires: N },
-  "mailbox.invites_used": { hash: "hash", code: "code", expires: N },
+  // An invite keeps no words: a check value of the inviter's code and keys, made with the link's secret (a hash), until its
+  // end. A used one: the accepter's code, public keys, server and username, and its check value, until a helper of the
+  // inviter took it (then only the hash, the code and the inviter's check stay, until the link's end).
+  // (name, their_name: a display name sealed with the link's secret, which the server never gets: sealed-name.)
+  "mailbox.invites": { hash: "hash", expires: N, payload: "hash", name: "sealed-name|short" },
+  "mailbox.invites_used": { hash: "hash", code: "code", payload: "hash", expires: N, theirs: "hash", sign_pk: "key", box_pk: "key", relay: S, username: S, their_name: "sealed-name|short", at: N, seen: N },
   "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, header: S, ts_header: S, allow_text: N, extra_fields: "short|plain-json", enabled: N, created: N, last_event: N },
   "mailbox.mcp_doors": { hash: "hash", session: S, created: N },
   "mailbox.mcp_apps": { app: S, door: "hash", key_hash: "hash", created: N, last: N },
@@ -223,7 +227,7 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await sc.next((f) => f.t === "file_piece");
   await sc.req("file_news", { to: ali.code, ids: [fileId], outcome: "downloaded" });
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
-  await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
+  await ok(ac, "create_invite", { payload: toHex(randomBytes(32)), expires_in_hours: 24 });
   // A webhook of Sara.
   const hook = (await ok(sc, "create_hook", { name: "gh", signing: "github", signing_secret: SECRET })).url_path as string;
   // Sara closes her session (her helper says goodbye). From here on nothing can be handed over.
@@ -247,17 +251,22 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   ac.close();
   oc.close();
   await new Promise((r) => setTimeout(r, 300));
+  // Omar uses Ali's link while Ali is closed: a small row, no notice that waits.
+  const lc = await connect(ali, "other", { auto: true });
+  const link = (await ok(lc, "create_invite", { payload: toHex(randomBytes(32)), name: toB64(randomBytes(48)), expires_in_hours: 24 })) as { token: string };
+  lc.close();
+  await new Promise((r) => setTimeout(r, 300));
+  expect((await signedPost(omar, "/invite/accept", { token: link.token, relay: ORIGIN, payload: toHex(randomBytes(32)), name: toB64(randomBytes(48)) })).status).toBe(200);
   return { ali, sara, omar };
 }
 
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a receipt and a notice between two helpers are not kept any more (the small mark stands for the last two). Still kept: 'accepted your invite' (step 8), a webhook event (nd-hooks), a chat question (nd-chat)",
+  "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a receipt, a notice between two helpers and 'accepted your invite' are not kept any more. Still kept on this branch: a webhook event for a closed session (the branch nd-hooks passes it through) and a chat question (nd-chat)",
   "mailbox.hooks.signing_secret": "step 6: the service's signing secret moves to the person's computer",
   "mailbox.hooks.secret_sealed": "step 6: the address stays on the person's computer only",
   "mailbox.hook_dedupe": "step 6: the helper knows which events came",
-  "mailbox.invites.payload": "step 8: the words of an invite move into the secret part of the link",
 };
 
 describe("what the server holds after a day", () => {
