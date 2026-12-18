@@ -115,6 +115,27 @@ describe("SEL-006: the share list", () => {
   }, 60_000);
 });
 
+describe("SEL-020: words that can mean more than one contact", () => {
+  it("rows with the name and the code; the chosen row runs the same line, the text is not typed again", async () => {
+    const contacts = (await json(annaHome, "contacts.json")).contacts as Array<{ name: string; code: string }>;
+    const code = (n: string) => contacts.find((c) => c.name === n)!.code;
+    const screen = await typed(anna, "/peer message sar: hello there");
+    expect(screen.replace(HINT, "")).toBe(`"sar" could mean more than one contact. Which one?\n\n    1  sara   ${code("sara")}, shares web, api\n    2  sarah   ${code("sarah")}\n    3  None of them`.replace("shares web, api", rows(screen)[0]!.includes("api, web") ? "shares api, web" : "shares web, api"));
+    // sara has two sessions: the next list has the same text in each row.
+    const which = await typed(anna, "/peer 1");
+    expect(rows(which).sort()).toEqual(["sara/api", "sara/web"]);
+    expect(await typed(anna, "/peer 2")).toMatch(/^✓ /);
+    // The last row does nothing.
+    await typed(anna, "/peer block sar");
+    expect(await typed(anna, "/peer 3")).toBe(NONE);
+    // A row of block: the line runs with that one.
+    expect(await typed(anna, "/peer block sar")).toMatch(/\n {4}2 {2}sarah {3}/);
+    expect(await typed(anna, "/peer 2")).toMatch(/^✓ sarah is blocked/);
+    expect((await json(annaHome, "contacts.json")).contacts.find((c: { name: string }) => c.name === "sarah").blocked).toBe(true);
+    expect(await typed(anna, "/peer unblock sarah")).toMatch(/sarah is not blocked any more/);
+  }, 60_000);
+});
+
 describe("SEL-009, SEL-018: a person who asks for access", () => {
   const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: sarah may give work. Done at once, commands too.\n    3  It\'s me: this is my own account. Runs as my prompt.\n    4  No: do not share\n    5  Not now';
   const asks = async () => {

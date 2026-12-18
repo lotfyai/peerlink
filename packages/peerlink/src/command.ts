@@ -39,7 +39,7 @@ import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts"
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
-import { fromNumber, recipients } from "./pick.ts";
+import { NUMBER, fromNumber, recipients } from "./pick.ts";
 import { hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
@@ -109,20 +109,65 @@ async function isContact(app: SessionApp, word: string): Promise<boolean> {
   return ((await app.findContact(word)) as { exact: unknown[] }).exact.length === 1;
 }
 
+/**
+ * Words that can mean more than one contact (or a person and an own session). runCommand turns it into rows: one for each
+ * contact, each the same line with that contact's code in place of the words, and a last row that does nothing. The
+ * message is the answer where no rows can be made (the words are not in the line as it was given).
+ */
+class NameChoice extends UserError {
+  constructor(
+    message: string,
+    readonly words: string,
+    readonly people: Contact[],
+    readonly question: string,
+    readonly before: ReadonlyArray<string | null> = [],
+    readonly none = "None of them",
+  ) {
+    super(message);
+  }
+}
+
+/** A row's words for a contact: the name, the code, and the sessions that they share with me (at most 76 signs). */
+async function personRows(people: Contact[]): Promise<Array<{ c: Contact; label: string }>> {
+  const reach = (await loadState()).reachable ?? [];
+  return people.map((c) => {
+    const theirs = reach.filter((r) => isPerson(r, c.code)).map((r) => r.name);
+    const more = [c.blocked ? "blocked" : null, theirs.length ? `shares ${theirs.join(", ")}` : null].filter(Boolean).join(", ");
+    const label = `${c.name}   ${c.code}${more ? `, ${more}` : ""}`;
+    return { c, label: label.length > 76 ? `${label.slice(0, 75)}…` : label };
+  });
+}
+
+/** The rows of a NameChoice for this line; null: the words are not in it (then its message is the answer). */
+async function nameRows(e: NameChoice, input: string): Promise<Record<string, unknown> | null> {
+  const line = input.trim().replace(/^peerlink\s+/i, "");
+  if (!e.people.length || NUMBER.test(line)) return null;
+  // The words after the first word of the line ("share sa" has "sa" in "share" too), as whole words.
+  const start = (/^\S+/.exec(line)?.[0].length ?? 0);
+  const esc = e.words.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, "iu").exec(line.slice(start));
+  if (!esc || !m) return null;
+  const at = start + m.index;
+  const options = (await personRows(e.people)).map((p) => ({ label: p.label, then: `${line.slice(0, at)}${p.c.code}${line.slice(at + m[0].length)}` }));
+  const before = e.before.filter((x): x is string => Boolean(x));
+  return { status: "needs_choice", say: [...before, e.question].join("\n"), choose: { question: e.question, multi: false, options: [...options, { label: e.none, then: "not now" }] } };
+}
+
 /** One contact by the words the user typed, or a sentence that says why not. */
 async function oneContact(app: SessionApp, words: string): Promise<Contact> {
-  const r = (await app.findContact(words)) as { exact: Array<{ contact: string; contact_id: string }>; similar: Array<{ contact: string }> };
+  const r = (await app.findContact(words)) as { exact: Array<{ contact: string; contact_id: string }>; similar: Array<{ contact: string; contact_id: string }> };
   const list = await loadContacts();
   // Only people here: a session of mine with the same name is not a contact.
   const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
   // (A colleague of my org with the same username and another code: peerlink never guesses which one is meant.)
   if (exact.length === 1) sameName(app, list.find((c) => isPerson(c, exact[0]!.contact_id))!, words);
   if (exact.length === 1) return list.find((c) => isPerson(c, exact[0]!.contact_id))!;
-  if (exact.length > 1) throw new UserError(`"${words}" could mean more than one contact (${exact.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  const byCode = (xs: Array<{ contact_id: string }>): Contact[] => xs.flatMap((x) => list.filter((c) => isPerson(c, x.contact_id)));
+  if (exact.length > 1) throw new NameChoice(`"${words}" could mean more than one contact (${exact.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`, words, byCode(exact), `"${words}" could mean more than one contact. Which one?`);
   const blocked = nameMatches(list.filter((c) => c.blocked), words).exact[0];
   if (blocked) throw new UserError(`${blocked.name} is blocked, so nothing was done. To undo that: peerlink unblock ${short(blocked)}`);
-  if (r.similar.length === 1) throw new UserError(`No contact is named exactly "${words}". Nothing was done. Did you mean ${r.similar[0]!.contact}? Type the full name.`);
-  if (r.similar.length) throw new UserError(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  if (r.similar.length === 1) throw new NameChoice(`No contact is named exactly "${words}". Nothing was done. Did you mean ${r.similar[0]!.contact}? Type the full name.`, words, byCode(r.similar as Array<{ contact_id: string }>), `No contact is named exactly "${words}". Did you mean this one?`);
+  if (r.similar.length) throw new NameChoice(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`, words, byCode(r.similar as Array<{ contact_id: string }>), `"${words}" could mean more than one contact. Which one?`);
   if (r.exact.length) throw new UserError(`${words} is your own session, not a contact. Nothing was done.`);
   // "sara, omar" or "sara at 10:30 we meet": no person has such a name.
   const part = words.split(/\s*[,،;]\s*|\s+(?:and|و)\s+|\s+/)[0]!;
@@ -249,8 +294,10 @@ async function replyReadings(app: SessionApp, s: { name: string; contactId: stri
 async function anyContact(words: string): Promise<Contact> {
   const m = nameMatches(await loadContacts(), words);
   if (m.exact.length === 1) return m.exact[0]!;
-  const found = [...m.exact, ...m.close].map((c) => `${c.name} (${c.code})`);
-  throw new UserError(found.length ? `"${words}" does not name exactly one contact. Nothing was done. Type the full name or the code: ${found.join(", ")}` : `No contact is named "${words}". Nothing was done. To see your contacts: peerlink status`);
+  const all = [...m.exact, ...m.close];
+  const found = all.map((c) => `${c.name} (${c.code})`);
+  if (all.length) throw new NameChoice(`"${words}" does not name exactly one contact. Nothing was done. Type the full name or the code: ${found.join(", ")}`, words, all, `"${words}" could mean more than one contact. Which one?`);
+  throw new UserError(`No contact is named "${words}". Nothing was done. To see your contacts: peerlink status`);
 }
 
 /** My own session with this name. A contact with the same name too: nothing is sent (never a guess). */
@@ -269,7 +316,15 @@ async function ownSession(app: SessionApp, words: string): Promise<LocalLink | n
   // contact who shares nothing with me: the person, as before: nothing can reach them.)
   if (link.implicit && own) return link;
   if (c && link.implicit && !((await loadState()).reachable ?? []).some((r) => isPerson(r, c.code))) return null;
-  if (c) throw new UserError(`"${words}" is a contact (${c.code}) and also one of your own sessions. Nothing was done. To write to the person: peerlink message ${c.code}: <text>. Or give the session another name. Type in it: peerlink rename <new name>`);
+  if (c)
+    throw new NameChoice(
+      `"${words}" is a contact (${c.code}) and also one of your own sessions. Nothing was done. To write to the person: peerlink message ${c.code}: <text>. Or give the session another name. Type in it: peerlink rename <new name>`,
+      words,
+      [c],
+      "Write to the person?",
+      [`"${words}" is a contact (${c.code}) and also one of your own sessions.`, "To write to your session, give it another name. Type in it: peerlink rename <new name>"],
+      "No, send nothing",
+    );
   return link;
 }
 
@@ -285,7 +340,8 @@ async function contactsIn(app: SessionApp, names: string): Promise<Contact[]> {
       out.push(await oneContact(app, p));
     } catch (e) {
       // Several names in one line: one that is wrong changes nothing for the others either, and the answer says so.
-      if (all.length > 1 && e instanceof UserError) throw new UserError(`${e.message}\nThe other names in this line were not changed either.`);
+      // (A name with rows to choose from: the rows, and the whole line runs again with the chosen one.)
+      if (all.length > 1 && e instanceof UserError && !(e instanceof NameChoice)) throw new UserError(`${e.message}\nThe other names in this line were not changed either.`);
       throw e;
     }
   }
@@ -307,7 +363,15 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   }
   // The line that takes access away, exactly as the person typed it a moment ago, passed on by an agent that has no
   // hook for typed lines: it is the person's own line also in a turn that another person's text started.
-  const r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
+  let r: Record<string, unknown>;
+  try {
+    r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
+  } catch (e) {
+    // Words that can mean more than one contact: rows, and the same line runs with the chosen one.
+    const rows = e instanceof NameChoice ? await nameRows(e, input) : null;
+    if (!rows) throw e;
+    r = rows;
+  }
   // The person typed it: they see this answer, so also the question in it.
   if (typed) app.markShown(r.confirm_id);
   return r;
@@ -805,6 +869,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
 
   const { name, contactId, rest, candidates } = await splitName(app, words, typed);
   if (candidates.length) {
+    // Rows: one for each contact that the name can mean, with the same text (nothing to type again), and "None of them".
+    const known = await loadContacts();
+    const found = (await app.findContact(name)) as { exact: Array<{ contact_id: string }>; similar: Array<{ contact_id: string }> };
+    const people = [...found.exact, ...found.similar].flatMap((x) => known.filter((c) => !c.blocked && isPerson(c, x.contact_id)));
+    if (people.length) {
+      const question = rest ? `Who gets "${clip(rest)}"?` : `"${name}" could mean more than one contact. Which one?`;
+      return { say: question, choose: { question, multi: false, options: [...(await personRows(people)).map((p) => ({ label: p.label, then: `message ${p.c.code}:${rest ? ` ${rest}` : ""}` })), { label: "None of them", then: "not now" }] } };
+    }
     return {
       say: `"${name}" could mean more than one contact: ${candidates.join(", ")}. Nothing was sent. Type the full name, for example: message ${candidates[0]!.replace(/ \(.*$/, "").toLowerCase()}: ${rest || "<text>"}`,
     };
@@ -1048,17 +1120,21 @@ const whoIs = (c: Contact): string => `username ${c.name}, code ${c.code}, added
  * name two things, and a person can choose such a username on purpose. Nothing is shared; both are shown, with the line
  * for each. Null: the words name one thing.
  */
-async function twoThings(app: SessionApp, words: string, c: Contact, rowWord: string): Promise<Record<string, unknown> | null> {
+async function twoThings(app: SessionApp, words: string, c: Contact, rowWord: string): Promise<null> {
   const agent = agentNamed(words) ?? agentNamed(c.name);
   const own = (await app.localLink(words).catch(() => null)) ?? (normalizeName(words) === normalizeName(c.name) ? null : await app.localLink(c.name).catch(() => null));
   if (!agent && !own) return null;
   const mine = own ? `your session ${own.name}` : `your own ${agentWord(agent!)}`;
-  return {
-    status: "not_done",
-    say: answer(failed("Not shared"), {
-      notes: [`"${words}" names two things: ${mine}, and a person in your contacts (${whoIs(c)}).`, `For the person: peerlink share ${c.code}${rowWord}`, own ? `For your session: give it another name first. Type in it: peerlink rename <new name>` : null],
-    }),
-  };
+  // Rows: the person, or nothing. The line runs again with the person's code (runCommand). A session of mine cannot be
+  // named by these words at all: the line before the question says how.
+  throw new NameChoice(
+    answer(failed("Not shared"), { notes: [`"${words}" names two things: ${mine}, and a person in your contacts (${whoIs(c)}).`, `For the person: peerlink share ${c.code}${rowWord}`, own ? `For your session: give it another name first. Type in it: peerlink rename <new name>` : null] }),
+    words,
+    [c],
+    `Share "${app.sessionLabel}" with the person ${c.name}?`,
+    [`"${words}" names two things: ${mine}, and a person in your contacts (${whoIs(c)}).`, own ? "For your session: give it another name first. Type in it: peerlink rename <new name>" : null],
+    "No, share nothing",
+  );
 }
 
 /**
@@ -1077,8 +1153,7 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   const tail = said.row ? ` ${rowLabel(said.row).toLowerCase()}` : "";
   const named = words && !/^pl-/i.test(words) ? nameMatches(contacts, words).exact : [];
   if (named.length === 1) {
-    const both = await twoThings(app, words, named[0]!, tail);
-    if (both) return both;
+    await twoThings(app, words, named[0]!, tail);
   }
   // "share more 17": the next people of the list (its row "More people"). A contact with that name wins.
   const page = /^more\s+(\d{1,4})$/i.exec(names);
@@ -1111,8 +1186,7 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   const { people: picked, row } = people;
   if (!picked.length) return { say: "Type the contact's name: peerlink share <name>" };
   for (const c of picked) {
-    const both = /^pl-/i.test(words) ? null : await twoThings(app, c.name, c, tail);
-    if (both) return both;
+    if (!/^pl-/i.test(words)) await twoThings(app, c.name, c, tail);
   }
   // "It's me" for a person's account, from the agent's call on the person's words: the person's own yes first, to a
   // question that says plainly that this is a person (and who: the username, the code, how and since when) (INV-M2, M4).
