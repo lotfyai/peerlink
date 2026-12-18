@@ -95,7 +95,8 @@ export class RelayHttp {
   /** One HTTP request with a time limit; no answer and no connection are errors that name the cause. */
   private async http(path: string, init: RequestInit = {}): Promise<Response> {
     try {
-      return await fetch(`${this.base}${path}`, { ...init, signal: AbortSignal.timeout(httpMs()) });
+      // (A server never sends us on to another address: a redirect could lead to http or to a private network. INV-S7)
+      return await fetch(`${this.base}${path}`, { ...init, redirect: "error", signal: AbortSignal.timeout(httpMs()) });
     } catch (e) {
       throw this.noAnswer(e);
     }

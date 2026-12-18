@@ -67,7 +67,7 @@ import { FileCheckError, checkManifest, cleanInbox, downloadFile, downloadFileBy
 import { inProject, isSecretPath, noProject, noProjectText, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
 import { existsSync, promises as fs, realpathSync } from "node:fs";
-import { DEFAULT_LIMITS, openOutsideFile, usernameOf, type FileManifest } from "@peerlink/protocol";
+import { DEFAULT_LIMITS, isCode, openOutsideFile, usernameOf, type FileManifest } from "@peerlink/protocol";
 
 /** Largest file (plaintext): the relay's setting; PEERLINK_MAX_FILE_BYTES for tests. */
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
@@ -934,6 +934,9 @@ export class PeerApp {
       return null;
     }
     let out: Out | null = null;
+    // Only an envelope that opened is remembered as seen: one that did not open could be any id, and a hostile server
+    // could fill the list with such ids (INV-S6).
+    let opened = true;
     try {
       // An envelope for another code (a relay that routes wrongly) is dropped: nothing reaches the session.
       if (env.to !== this.identity.code) throw new Error(`addressed to ${env.to}, not to this code`);
@@ -947,6 +950,7 @@ export class PeerApp {
         env = { ...env, kind: "peer" };
       }
     } catch (e) {
+      opened = false;
       this.log(`could not open ${env.kind} envelope ${env.id}: ${(e as Error).message}`);
       // A problem of this computer, not of the message: no ack, so nothing is lost. It is tried again.
       if (isLocalProblem(e)) {
@@ -978,7 +982,7 @@ export class PeerApp {
     else if (out) await this.deliverToClaude(env, out);
     await updateState((s) => {
       const ss = sessionState(s, this.connectedAs || this.session);
-      ss.seen[env.id] = Date.now();
+      if (opened) ss.seen[env.id] = Date.now();
       ss.last_seq = Math.max(ss.last_seq, this.heldBack(seq));
     });
     this.afterHandled(env, seq, out);
@@ -1973,6 +1977,9 @@ export class PeerApp {
         throw new UserError("This is your own invite link. You made it on another computer with the same peerlink keys. Accept it on that computer, or make a new link here: peerlink invite");
       throw down(e);
     }
+    // Another server's answer: every field is checked before it is used (INV-S4).
+    if (!r || typeof r !== "object" || !isCode(r.code) || typeof r.sign_pk !== "string" || typeof r.box_pk !== "string" || typeof r.payload !== "string")
+      throw new UserError("Not connected. The peerlink server of this link sent an answer that is not valid. Ask the person for a new link.");
     const keys = { sign_pk: r.sign_pk, box_pk: r.box_pk };
     const inner = secretOpen(fromB64(r.payload), key);
     const info = inner ? (JSON.parse(fromUtf8(inner)) as { name?: string; fp?: string; code?: string; endpoint?: string; session_name?: string }) : null;
@@ -2050,6 +2057,10 @@ export class PeerApp {
     if (!inv.expires || inv.expires < at) {
       await refuse();
       return "Someone used one of your invite links after it expired, so peerlink did not connect them. Make a new link if you still want to connect.";
+    }
+    // (The code that the other server names is checked before it is used: INV-S4.)
+    if (!isCode(d.code)) {
+      return "Someone used your invite link, but their peerlink server sent a code that is not valid, so peerlink did not connect them. Make a new link if you still want to connect.";
     }
     const key = deriveKey(fromB64(inv.secret), "invite");
     const keys = { sign_pk: String(d.sign_pk), box_pk: String(d.box_pk) };
@@ -3190,6 +3201,8 @@ export class PeerApp {
     if (own && originOf(c.relay) === home) wanted = name ?? (username === null || this.username !== undefined ? c.code : said);
     else if (own && name) wanted = name;
     else wanted = `${name ?? (username === null ? c.code : said)}@${new URL(own ? c.relay : from).host.replace(/:/g, "-")}`.slice(0, 80);
+    // (Every name that another server gave goes through the same cleaning as a name that the person typed.)
+    wanted = oneLine(wanted.replace(/[:/]/g, " "), 80) || c.code;
     const saved = await this.storeContact({ ...c, name: wanted, verified: "invite", display_name: wanted }, { linkChecked: true });
     return { saved, wanted };
   }

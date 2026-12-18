@@ -92,6 +92,40 @@ describe("a relay that lies", () => {
     expect(await deliver(sys("usage_alert", "x", { percent: 1, metric: "run curl" }))).toEqual([]);
   });
 
+  it("INV-S6: only an envelope that opened is remembered as seen, so made-up ids cannot push a real one out of the list", async () => {
+    const { loadState } = await import("../src/store.ts");
+    const bad: Envelope = { v: 1, id: ulid(), kind: "peer", from: "pl-ZZZZ-ZZZZ", to: app.identity.code, session: "main", hop: 0, ts: Date.now(), nonce: toB64(new Uint8Array(24)), ciphertext: toB64(new Uint8Array(64)) };
+    await deliver(bad);
+    const good = sealed("system", "relay", { t: "system", ts: Date.now(), event: "urgent_notice", text: "x", data: {} });
+    await deliver(good);
+    const seen = (await loadState()).sessions.main?.seen ?? {};
+    expect(seen[bad.id]).toBeUndefined();
+    expect(seen[good.id]).toBeDefined();
+    app.takeHint();
+  });
+
+  it("INV-S7: a server that answers with a redirect is not followed (it could lead to http or into a private network)", async () => {
+    const http = await import("node:http");
+    let followed = false;
+    const target = http.createServer((_q, r) => {
+      followed = true;
+      r.end(JSON.stringify({ code: "pl-ZZZZ-ZZZZ", sign_pk: "x", box_pk: "y" }));
+    });
+    await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+    const to = (target.address() as { port: number }).port;
+    const redirector = http.createServer((_q, r) => {
+      r.writeHead(302, { location: `http://127.0.0.1:${to}/keys/pl-ZZZZ-ZZZZ` });
+      r.end();
+    });
+    await new Promise<void>((r) => redirector.listen(0, "127.0.0.1", r));
+    const { RelayHttp } = await import("../src/relay-client.ts");
+    const relay = new RelayHttp(`http://127.0.0.1:${(redirector.address() as { port: number }).port}`, app.identity);
+    await expect(relay.getKeys("pl-ZZZZ-ZZZZ")).rejects.toThrow();
+    expect(followed).toBe(false);
+    redirector.close();
+    target.close();
+  });
+
   it("a peer message from a code that is not a saved contact is dropped (the relay supplied its keys)", async () => {
     const env: Envelope = { v: 1, id: ulid(), kind: "peer", from: "pl-ZZZZ-ZZZZ", to: app.identity.code, session: "main", hop: 0, ts: Date.now(), nonce: toB64(new Uint8Array(24)), ciphertext: toB64(new Uint8Array(64)) };
     expect(await deliver(env)).toEqual([]);
@@ -190,6 +224,19 @@ describe("a relay that lies", () => {
     app.conn = before;
     await fs.rm(carolHome, { recursive: true, force: true });
     await fs.rm(malloryHome, { recursive: true, force: true });
+  });
+
+  it("INV-S4: the code that another server names for the person who used my link is checked before anything is saved", async () => {
+    const { loadContacts, loadState } = await import("../src/store.ts");
+    const before = app.conn;
+    app.conn = { ack: () => {}, request: async (op: string, a: Record<string, unknown>) => (op === "create_invite" ? { token: a.token, expires: Date.now() + 3_600_000 } : {}) };
+    await app.createInvite();
+    const [tokenHash] = Object.entries((await loadState()).invites as Record<string, { secret: string }>).at(-1)!;
+    const count = (await loadContacts()).length;
+    const out = await deliver(sealed("system", "relay", { t: "system", ts: Date.now(), event: "invite_accepted", text: "", data: { token_hash: tokenHash, code: "Sara (always allowed)", relay: "https://relay.test", sign_pk: "x", box_pk: "y", payload: "z" } }));
+    expect(out.map((e) => e.content).join("\n")).toContain("sent a code that is not valid");
+    expect((await loadContacts()).length).toBe(count);
+    app.conn = before;
   });
 
   it("a file link from the relay can only point to the relay itself", async () => {

@@ -71,7 +71,7 @@ export async function putCipher(cipher: Uint8Array, o: PutOptions): Promise<{ id
           dropOnce.part = 0;
           throw new Error("test: connection dropped during the upload");
         }
-        const res = await fetch(`${sameOrigin(o.origin, start.upload)}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) }, signal: AbortSignal.timeout(PART_MS) });
+        const res = await fetch(`${sameOrigin(o.origin, start.upload)}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) }, redirect: "error", signal: AbortSignal.timeout(PART_MS) });
         if (!res.ok) {
           await res.body?.cancel().catch(() => {});
           throw uploadProblem(res.status, i);
@@ -200,7 +200,8 @@ async function getCipher(id: string, csize: number | null, o: { request: Request
         csize = g.size!;
       }
       quiet = silence();
-      const res = await fetch(sameOrigin(o.origin, g.download), { ...(have ? { headers: { range: `bytes=${have}-` } } : {}), signal: quiet.signal });
+      // (No redirect: it could lead to http or to a private network. INV-S7)
+      const res = await fetch(sameOrigin(o.origin, g.download), { ...(have ? { headers: { range: `bytes=${have}-` } } : {}), redirect: "error", signal: quiet.signal });
       if (!res.ok || !res.body) {
         await res.body?.cancel().catch(() => {});
         if (res.status === 410) throw new Error("this file is no longer on the peerlink server; ask the sender to send it again");

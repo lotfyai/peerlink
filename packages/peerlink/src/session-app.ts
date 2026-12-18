@@ -3221,14 +3221,15 @@ export class SessionApp extends PeerApp {
 
   /**
    * One line in ~/.peerlink/allowed.log for each message that a strong row lets through: when, which session, who, the
-   * row, and the start of the text. For the owner's eyes; peerlink never reads it. Kept under 1 MB.
+   * row, and the message's id. Never a word of the message (peerlink keeps no message text). For the owner's eyes;
+   * peerlink never reads it. Kept under 1 MB; uninstall removes it (fsutil.ts HOME_ENTRIES).
    */
   private noteAllowed(out: Out): void {
     try {
       const file = path.join(peerlinkHome(), "allowed.log");
       if (existsSync(file) && statSync(file).size > 1_000_000) renameSync(file, `${file}.1`);
-      const text = out.content.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
-      appendFileSync(file, `${new Date().toISOString()}  ${this.sessionLabel}  ${oneLine(out.meta.from_name ?? "?")}  ${out.meta.row === "me" ? "it's me" : "always allow"}  ${text}\n`, { mode: 0o600 });
+      const id = /^[0-9A-Za-z]{6,40}$/.test(out.meta.msg_id ?? "") ? `#${out.meta.msg_id!.slice(-8)}` : "";
+      appendFileSync(file, `${new Date().toISOString()}  ${this.sessionLabel}  ${oneLine(out.meta.from_name ?? "?")}  ${out.meta.row === "me" ? "it's me" : "always allow"}  ${id}\n`, { mode: 0o600 });
     } catch (e) {
       this.log(`allowed.log not written: ${(e as Error).message}`);
     }
