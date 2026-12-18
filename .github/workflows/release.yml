@@ -98,5 +98,8 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$WANT"
           printf 'npm: staged for approval on npmjs.com (peerlink-cli %s).\n\n### SHA-256\n```\n%s\n```\n' "${GITHUB_REF_NAME#v}" "$(cat SHA256SUMS.txt)" > notes.md
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "peerlink $GITHUB_REF_NAME" --notes-file notes.md
+          # A test version (a dash in the tag, for example v0.3.0-rc.19) is a pre-release on GitHub, never "Latest".
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag $pre --title "peerlink $GITHUB_REF_NAME" --notes-file notes.md
           gh release upload "$GITHUB_REF_NAME" peerlink-*.tgz SHA256SUMS.txt --clobber

@@ -62,7 +62,7 @@ Setup changes nothing in OpenCode. For now, OpenCode loads peerlink only through
 
 **Gemini CLI** has no support any more: Google replaced it with Antigravity CLI for personal accounts in June 2026. Setup and uninstall take the old peerlink extension away.
 
-**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.18 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
+**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.19 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
 
 ## On in one project at a time
 
