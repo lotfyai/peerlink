@@ -57,7 +57,7 @@ describe("a numbered list instead of names", () => {
   it("nobody to write to: the next step; then one row for each shared session; a number with the text sends it", async () => {
     await until(() => type(app, "message"), /^No contact shared a session with you yet\. To ask for one: peerlink ask <name> for access$/);
     expect(await app.signal({ event: "RunCommand", args: "1: hello", prefixed: true })).toMatchObject({ handled: true, say: "There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message" });
-    for (const p of [payments, web]) await p.call("command", { args: "share with ali" });
+    for (const p of [payments, web]) await p.call("command", { args: "share with ali always allow" });
     const list = await until(() => type(app, "message"), /sara\/web[\s\S]*Type|sara\/payments[\s\S]*sara\/web/);
     expect(list).toMatch(/^Who gets the message\?\n\n {4}1 {2}sara\/(payments|web)\n {4}2 {2}sara\/(payments|web)\n\n {2}Type the number: peerlink 1: <text>$/);
     const n = /(\d) {2}sara\/web/.exec(list)![1]!;
@@ -80,8 +80,8 @@ describe("a numbered list instead of names", () => {
 
   it("peerlink sessions: every session that is shared with me, with its state, and who can write to mine", async () => {
     const say = await type(app, "sessions");
-    expect(say).toMatch(/^Sessions\n\n {2}Shared with you:\n {4}sara\/(payments|web) +[●○] \w+\n {4}sara\/(payments|web) +[●○] \w+\n\n {2}Your sessions:\n[\s\S]*\n\n {2}To write to one: peerlink message$/);
-    expect(await type(payments, "sessions")).toMatch(/Your sessions:\n {4}payments +this session, shared with Ali\n {4}web +Claude Code/);
+    expect(say).toMatch(/^Sessions\n\n {2}Shared with you:\n {4}sara\/(payments|web) +[●○] \w+, you are always allowed\n {4}sara\/(payments|web) +[●○] \w+, you are always allowed\n\n {2}Your sessions:\n[\s\S]*\n\n {2}To write to one: peerlink message$/);
+    expect(await type(payments, "sessions")).toMatch(/Your sessions:\n {4}payments +this session, Ali always allowed\n {4}web +Claude Code/);
   }, 60_000);
 
   it("the terminal has its own list", async () => {

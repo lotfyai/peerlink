@@ -140,11 +140,12 @@ export async function newWakeAddress(endpoint: string, lost: string[] = []): Pro
  * there now (held by a living helper, or handed over by one that closed). Everybody else gets a notice with no address,
  * which takes an older one away.
  */
-export async function wakeFor(endpoint: string, code: string): Promise<{ wake?: string }> {
+export async function wakeFor(endpoint: string, code: string): Promise<{ wake?: string; row?: "always" | "me" }> {
   const e = await sessionById(endpoint);
   if (!e || !e.shares.includes(code)) return {};
   const rec = (await loadWake()).sessions[endpoint];
-  if (rec && isHeld(rec) && Object.hasOwn(rec.grants, code)) return { wake: rec.wake };
+  // (Held by the background service: the row lives there, also while a helper of this session starts.)
+  if (rec && isHeld(rec) && Object.hasOwn(rec.grants, code)) return { wake: rec.wake, row: rec.grants[code]!.row };
   const r = rowsOf(e)[code];
   if (!isStrong(r) || typeof r.by !== "number" || !pidAlive(r.by)) return {};
   // (The helper that gave the row is the one that tells its sender: its grants go into the record now.)
@@ -296,6 +297,18 @@ export async function handOver(endpoint: string, agentHint?: string | null, help
   if (!kept.size) return kept;
   // The service must run to hold it. It reads the file by itself; the call only makes it faster.
   if (!serviceInfo()) await syncService().catch(() => null);
+  // With no service on this computer (it could not be installed) the rows end at the close (W-05): nothing is held.
+  const st = await serviceState().catch(() => null);
+  if (!serviceInfo() && !st?.installed) {
+    await updateWake((f) => {
+      const r = f.sessions[endpoint];
+      if (r && r.held) {
+        delete r.held;
+        r.grants = {};
+      }
+    });
+    return new Set();
+  }
   await askService({ event: "Sync", endpoint }, 2000);
   return kept;
 }
@@ -311,7 +324,7 @@ export async function adopt(endpoint: string, grants: unknown, helper = process.
       rows[code] = { row: g.row, since: g.since, key: g.key, by: helper };
       got.push(code);
     }
-    if (got.length) (e as Endpoint & { rows?: Rows }).rows = rows;
+    if (got.length) (e as { rows?: unknown }).rows = rows;
   });
   return got;
 }

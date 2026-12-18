@@ -265,8 +265,11 @@ describe("H6: many IPv6 networks of one customer", () => {
   }, 60_000);
 });
 
+/** The strangers whose request counts at this person now (the server keeps no request itself). */
+const asked = (c: Client): Promise<string[]> => runInDurableObject(env.MAILBOX.getByName(c.code), (_i: Mailbox, s) => s.storage.sql.exec<{ code: string }>("SELECT code FROM strangers WHERE ts > 0").toArray().map((x) => x.code));
+
 describe("H7: contact requests stay open for honest people", () => {
-  it("one network places 2 new requests a day with one person; each stranger has one waiting message, the newest", async () => {
+  it("one network places 2 new requests a day with one person; more messages of the same stranger are no new request", async () => {
     const r = await person();
     const ip = "198.51.100.71";
     const results: string[] = [];
@@ -281,9 +284,10 @@ describe("H7: contact requests stay open for honest people", () => {
     }
     expect(results).toEqual(["request_sent", "request_sent", "rate_limited", "rate_limited"]);
     for (let i = 0; i < 12; i++) expect(statusOf(await first!.req("send", { env: peerEnvelope(who!, r, `again ${i}`) }))).toBe("request_sent");
+    // (The server keeps no request: only that these two codes asked, for the limits.)
+    expect(await asked(r)).toHaveLength(2);
     const rc = await connect(r, "main");
-    const waiting = (await rc.req("list_requests")).data as { requests: Array<{ from_code: string; n: number }> };
-    expect(waiting.requests.map((x) => x.n)).toEqual([1, 1]);
+    expect(((await rc.req("list_requests")).data as { requests: unknown[] }).requests).toEqual([]);
     // An honest person from another network.
     const h = await person();
     const hc = await connectFrom(h, "x", "198.51.100.72");
@@ -317,10 +321,7 @@ describe("H7: contact requests stay open for honest people", () => {
     const bad = [await send("198.51.100.74"), await send("198.51.100.74")];
     const honest = [await send("198.51.100.75"), await send("198.51.100.76")];
     expect([...bad, ...honest].map((x) => x.status)).toEqual(Array(4).fill("request_sent"));
-    const rc = await connect(r, "main");
-    const codes = ((await rc.req("list_requests")).data as { requests: Array<{ from_code: string }> }).requests.map((x) => x.from_code).sort();
-    expect(codes).toEqual([bad[1]!.code, honest[0]!.code, honest[1]!.code].sort());
-    rc.close();
+    expect((await asked(r)).sort()).toEqual([bad[1]!.code, honest[0]!.code, honest[1]!.code].sort());
   });
 });
 
@@ -340,6 +341,9 @@ describe("H10: a block cannot be seen", () => {
       return out;
     };
     expect(await answers(blocking)).toEqual(await answers(plain));
+    // The open helper got the one request from before the block, and nothing after it.
+    await sleep(100);
+    expect(bc.frames.filter((x) => x.t === "env")).toHaveLength(1);
     expect(((await bc.req("list_requests")).data as { requests: unknown[] }).requests).toEqual([]);
     sc.close();
     bc.close();

@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { randomInstanceId } from "@peerlink/protocol";
 import { loadIdentity } from "../src/identity.ts";
 import { RelayConnection, RelayHttp } from "../src/relay-client.ts";
-import { WakeService, keyMark, type Deps } from "../src/service-core.ts";
+import { WakeService, type Deps } from "../src/service-core.ts";
 import { WAKE_PROMPT as HOOK_PROMPT } from "../../../plugin/hooks/lib.mjs";
 import { WAKE_PROMPT, type WakeCommand } from "../src/wake.ts";
 import { isHeld, loadWake, runIn, runLines, runsNow } from "../src/wake-store.ts";
@@ -67,7 +67,9 @@ const filesWith = (dir: string, text: string): string[] => {
       return or;
     }
   };
-  const all = (d: string): string[] => safe(() => readdirSync(d, { withFileTypes: true }), []).flatMap((f) => (f.isDirectory() ? (f.name === "app" ? [] : all(path.join(d, f.name))) : safe(() => statSync(path.join(d, f.name)).isFile(), false) ? [path.join(d, f.name)] : []));
+  // (allowed.log: the three rows' own record for the owner of each message that a strong row let in, written as in a
+  // window when the session takes the message; DESIGN-access-kinds. Not a store of the run.)
+  const all = (d: string): string[] => safe(() => readdirSync(d, { withFileTypes: true }), []).flatMap((f) => (f.isDirectory() ? (f.name === "app" ? [] : all(path.join(d, f.name))) : f.name !== "allowed.log" && safe(() => statSync(path.join(d, f.name)).isFile(), false) ? [path.join(d, f.name)] : []));
   return all(dir).filter((f) => safe(() => readFileSync(f, "utf8").includes(text), false));
 };
 
@@ -147,7 +149,7 @@ beforeAll(async () => {
   conv = bob.conv;
   await bob.call("accept_invite", { link: (await alice.call("create_invite", { name: "Bob" })).data.link });
   await until(async () => /Bob/.test(await say(alice, "status")));
-  expect(await say(bob, "share with Alice")).toMatch(/Alice can write to this session/);
+  expect(await say(bob, "share with Alice ask first")).toMatch(/Alice can write to this session/);
   const eps = Object.values((JSON.parse(readFileSync(path.join(homeB, "endpoints.json"), "utf8")) as { byDir: Record<string, { id: string; shares: string[] }> }).byDir);
   session = eps.find((e) => e.shares.length)!.id;
   await until(() => ((JSON.parse(readFileSync(path.join(homeA, "state.json"), "utf8")) as { reachable?: unknown[] }).reachable ?? []).length > 0);
@@ -169,15 +171,11 @@ afterAll(async () => {
 /** The service holds Bob's closed session and is connected at its second address (a moment after the window closed). */
 const heldOnline = (): Promise<boolean> => until(() => ((svc?.state() as { sessions?: Array<{ online: boolean }> } | undefined)?.sessions ?? []).some((x) => x.online), 15_000);
 
-/** Alice gets "Always allow" in Bob's session: the row as the three rows write it, given by the window's own helper. */
+/** Alice gets "Always allow" in Bob's session: the person's own typed line, as the three rows take it (fast path). */
 async function giveStrongRow(p: Peer): Promise<void> {
-  const a = (JSON.parse(readFileSync(path.join(homeB, "contacts.json"), "utf8")) as { contacts: Array<{ code: string; name: string; sign_pk: string; box_pk: string }> }).contacts.find((c) => c.name === "Alice")!;
-  const file = path.join(homeB, "endpoints.json");
-  const f = JSON.parse(readFileSync(file, "utf8")) as { byDir: Record<string, { id: string; rows?: Record<string, unknown> }> };
-  for (const e of Object.values(f.byDir)) if (e.id === session) e.rows = { [a.code]: { row: "always", since: Date.now() - 1000, key: keyMark(a), by: helperOf(p) } };
-  await fs.writeFile(file, JSON.stringify(f, null, 2));
-  // The share notice goes again, and now it carries the session's second address, for Alice only.
-  expect(await say(p, "share with Alice")).toMatch(/Alice/);
+  const r = await p.signal({ event: "RunCommand", args: "share with Alice always allow", prefixed: true });
+  expect(String(r?.say)).toMatch(/Alice is always allowed in this session/);
+  // The share list carries the session's second address, sealed for Alice only.
   await until(() => Object.keys((JSON.parse(readFileSync(path.join(homeA, "state.json"), "utf8")) as { wake_to?: Record<string, string> }).wake_to ?? {}).length === 1);
 }
 
@@ -275,7 +273,8 @@ describe("wake: the whole way with real helpers", () => {
     };
     const before = { runs: runs.length, lines: (await runLines()).length };
     expect(await heldOnline()).toBe(true);
-    await alice.send("Bob", "NO-FILE-9913 a text that stays in memory");
+    const dbg = await alice.send("Bob", "NO-FILE-9913 a text that stays in memory");
+    if (process.env.WAKE_DEBUG) console.log("NOFILE-SEND", JSON.stringify(dbg.data ?? dbg.text).slice(0, 400), JSON.stringify((JSON.parse(readFileSync(path.join(homeA, "state.json"), "utf8")) as { wake_to?: unknown }).wake_to), JSON.stringify((await loadWake()).sessions[session]).slice(0, 300), JSON.stringify(svc!.state()).slice(0, 300));
     await until(() => runs.length === before.runs + 1);
     await until(async () => (await runLines()).length === before.lines + 1);
     if (process.env.WAKE_DEBUG) console.log("NOFILE", JSON.stringify(before), runs.length, JSON.stringify(await runLines()));
@@ -306,7 +305,7 @@ describe("wake: the whole way with real helpers", () => {
     await until(async () => (await runLines()).length === 3);
     // After the run the window's helper is the session's helper: the same session, with its row taken back.
     await until(async () => (await win.call("my_code").catch(() => null))?.data?.connection === "online", 15_000);
-    expect(await say(win, "status")).toMatch(/shared with Alice/);
+    expect(await say(win, "status")).toMatch(/Alice always allowed/);
     expect(isHeld((await loadWake()).sessions[session])).toBe(false);
     // The window read the conversation before the run's end: the hook asks the person to read it again first.
     const old = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "go on with my work" }));
@@ -338,7 +337,7 @@ describe("wake: the whole way with real helpers", () => {
     const before = (await loadWake()).sessions[session]!.wake;
     const win = await openBob();
     // (The window took the row back; the unshare is the person's own line there.)
-    expect(await say(win, "unshare Alice")).toMatch(/Alice/);
+    expect(String((await win.signal({ event: "RunCommand", args: "unshare Alice", prefixed: true }))?.say)).toMatch(/Alice cannot write to this session any more/);
     await closeWindow(win);
     process.env.PEERLINK_HOME = homeB;
     const rec = (await loadWake()).sessions[session];

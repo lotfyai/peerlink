@@ -103,7 +103,21 @@ export class Peer {
     return this.callRaw("command", { args });
   }
 
+  /**
+   * The person's own prompt started a turn (userSays) and no Stop came: the turn is open. A message from another person
+   * never enters a turn that runs, so a test that waits for one first lets the turn end, as it ends in a real session
+   * when the agent has nothing more to do. (`keepTurn`: a test about a turn that still runs.)
+   */
+  turnOpen = false;
+  keepTurn = false;
+  async endTurn(): Promise<void> {
+    if (!this.turnOpen) return;
+    this.turnOpen = false;
+    await this.signal({ event: "Stop" }).catch(() => null);
+  }
+
   async waitEvent(pred: (e: Event) => boolean = () => true, timeoutMs = 8000): Promise<Event> {
+    if (!this.keepTurn && !this.events.some(pred)) await this.endTurn();
     const end = Date.now() + timeoutMs;
     for (;;) {
       const i = this.events.findIndex(pred);
@@ -126,6 +140,7 @@ export class Peer {
   /** The signal a real prompt typed by the user produces (Claude Code's UserPromptSubmit hook). */
   async userSays(said = "yes", last = this.asked): Promise<void> {
     this.asked = undefined;
+    this.turnOpen = true;
     // The helper writes its registry file right after it starts: wait for it (at most 5 s).
     const file = path.join(this.home, "run", `h-${this.pid}.json`);
     for (let i = 0; i < 100; i++) {
@@ -133,6 +148,20 @@ export class Peer {
       await new Promise((r) => setTimeout(r, 50));
     }
     const reg = JSON.parse(await fs.readFile(file, "utf8")) as { sock: string };
+    // As in a real session: the agent showed its question (or its answer) and its turn ended; then the person types. (A
+    // prompt that is typed while a guarded turn still runs joins that turn and keeps its guard.)
+    const send = (msg: Record<string, unknown>) =>
+      new Promise<void>((resolve, reject) => {
+        const c = net.connect(reg.sock);
+        c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+        c.on("data", () => {
+          c.end();
+          resolve();
+        });
+        c.on("end", () => resolve());
+        c.on("error", reject);
+      });
+    if (!this.keepTurn) await send({ event: "Stop", ...(typeof last === "string" ? { last } : {}) });
     await new Promise<void>((resolve, reject) => {
       const c = net.connect(reg.sock);
       c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, said, last, exact: true, msg_ids: [] })}\n`));
@@ -146,6 +175,8 @@ export class Peer {
 
   /** Send any hook signal to this helper (as Claude Code's or Codex's hooks do); returns its answer. */
   async signal(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    if (msg.event === "Stop") this.turnOpen = false;
+    else if (msg.event === "UserPromptSubmit") this.turnOpen = true;
     const file = path.join(this.home, "run", `h-${this.pid}.json`);
     for (let i = 0; i < 100; i++) {
       if (await fs.access(file).then(() => true, () => false)) break;
@@ -208,13 +239,13 @@ export class Peer {
   }
 }
 
-export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}, opts: { waitOnline?: boolean; cwd?: string } = {}): Promise<Peer> {
+export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}, opts: { waitOnline?: boolean; cwd?: string; cli?: string } = {}): Promise<Peer> {
   // As Claude Code does: each conversation has its id, and the same one again means that it was opened again.
   const conv = extraEnv.CLAUDE_CODE_SESSION_ID ?? randomUUID();
   const transport = new StdioClientTransport({
-    // As setup starts it: behind the keeper (src/keeper-sh.ts).
-    command: process.platform === "win32" ? process.execPath : "/bin/sh",
-    args: process.platform === "win32" ? [CLI, "serve"] : [KEEPER, process.execPath, CLI],
+    // As setup starts it: behind the keeper (src/keeper-sh.ts). (Another build of peerlink, `opts.cli`: as that build starts.)
+    command: process.platform === "win32" || opts.cli ? process.execPath : "/bin/sh",
+    args: process.platform === "win32" || opts.cli ? [opts.cli ?? CLI, "serve"] : [KEEPER, process.execPath, CLI],
     env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, CLAUDE_CODE_SESSION_ID: conv, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_OPEN_ACCESS: "1", PEERLINK_TEST_CLAUDE_ARGS: "", ...extraEnv },
     stderr: "pipe",
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
@@ -288,17 +319,18 @@ export async function nextBarNotice(home: string, want: RegExp | string = "accep
 }
 
 /** Two contacts open one session each to the other ("peerlink share with ..."): an invite alone opens none. */
-export async function shareBoth(a: Peer, bName: string, b: Peer, aName: string): Promise<void> {
+/** Each side shares its session with the other one. `row`: the row for both ("always allow": messages are done at once; "ask first": each one waits for a yes; "it's me"). */
+export async function shareBoth(a: Peer, bName: string, b: Peer, aName: string, row: "always allow" | "ask first" | "it's me" = "always allow"): Promise<void> {
   for (const [p, who] of [[a, bName], [b, aName]] as const) {
     const end = Date.now() + 10_000;
     for (;;) {
-      let r = await p.call("command", { args: `share with ${who}` });
+      let r = await p.call("command", { args: `share with ${who} ${row}` });
       if (r.data?.opens === true) {
         await p.userSays();
         r = await p.call("confirm_send", { confirm_id: r.data.confirm_id });
         await p.signal({ event: "Stop" });
       }
-      if (/can write to this session/.test(r.text) || /can write to this session/.test(String(r.data?.say))) break;
+      if (/can write to this session|always allowed in this session|is you in this session/.test(`${r.text}\n${String(r.data?.say)}`)) break;
       if (Date.now() > end) throw new Error(`share with ${who}: ${r.text}`);
       await new Promise((x) => setTimeout(x, 200));
     }

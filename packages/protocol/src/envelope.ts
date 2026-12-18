@@ -189,7 +189,8 @@ export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waitin
 export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open", "dropped"];
 
 /**
- * Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or a task ran too long.
+ * Why a message was dropped: it could not be opened or checked there, too many unread ones waited, a task ran too long, or
+ * the window of that session closed before its agent read it ("closed": nothing of it is kept on that computer).
  * From the background service of a closed session (WAKE): "closed" (the sender has no strong row there, so nothing opens),
  * "not_opened" (the agent could not start: `note` says why), "no_progress" and "far_limit" (the run was ended),
  * "stopped" (the person there ended the run).
@@ -216,6 +217,11 @@ export interface ReceiptPlain extends BoundFields {
   note?: string;
   /** This receipt is from the background service of a closed session, not from a window's helper. */
   wake?: true;
+  /**
+   * The message asks the owner first: "waits" for their yes (with state "queued"), they said "yes" (with "started") or
+   * "no" (with "dropped"), or the session "ended" before they answered (with "dropped"). Older helpers ignore it.
+   */
+  ask?: "waits" | "yes" | "no" | "ended";
 }
 
 /**
@@ -238,6 +244,8 @@ export interface ControlPlain extends BoundFields {
    * A share notice without it takes it away. Never shown to a person or a model.
    */
   wake?: string;
+  /** share: the row that the owner chose for me there ("always": always allow, "me": it is the owner themselves). None: the owner is asked first. */
+  access?: "always" | "me";
 }
 
 export type PeerPlain = PeerMsgPlain | KeyChangePlain | ControlPlain;

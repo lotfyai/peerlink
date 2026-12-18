@@ -37,10 +37,15 @@ beforeEach(() => {
   dir = mkdtempSync(path.join(os.tmpdir(), "pl-wakeh-"));
   process.env.PEERLINK_HOME = path.join(dir, "pl");
   host = serviceHost({ PEERLINK_SERVICE_HOST: `fake-files:${path.join(dir, "mgr")}`, PEERLINK_SERVICE_PLATFORM: "darwin", PEERLINK_HOME: path.join(dir, "pl") });
+  // (The hand-over at a close installs the service when none is there: the same stand-in manager.)
+  process.env.PEERLINK_SERVICE_HOST = `fake-files:${path.join(dir, "mgr")}`;
+  process.env.PEERLINK_SERVICE_PLATFORM = "darwin";
 });
 afterEach(() => {
   delete process.env.PEERLINK_HOME;
   delete process.env.PEERLINK_WAKE_RUN;
+  delete process.env.PEERLINK_SERVICE_HOST;
+  delete process.env.PEERLINK_SERVICE_PLATFORM;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -139,6 +144,16 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
     expect(r.wake).toMatch(/^e[a-z0-9]{19}$/);
     // Paths of the agent's own folders only: no key, no token.
     expect(Object.keys(r.env ?? {}).every((k) => /^(?:CLAUDE_CONFIG_DIR|CODEX_HOME|XDG_[A-Z]+_HOME|OPENCODE_CONFIG(?:_DIR)?|GEMINI_CLI_HOME|PEERLINK_(?:HOME|BIN_DIR|LAUNCHER))$/.test(k))).toBe(true);
+  });
+
+  it("with no background service on the computer (it cannot be installed), a strong row ends at the close: nothing is held", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    // (No stand-in manager: under vitest the real one is refused, as on a Linux with no user systemd.)
+    delete process.env.PEERLINK_SERVICE_HOST;
+    expect((await handOver(e.id)).size).toBe(0);
+    const r = (await loadWake()).sessions[e.id]!;
+    expect(isHeld(r)).toBe(false);
+    expect(r.grants).toEqual({});
   });
 
   it("nothing is handed over: no conversation id, an agent that cannot be woken, or no strong row of this helper", async () => {

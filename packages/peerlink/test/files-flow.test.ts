@@ -120,7 +120,7 @@ describe("files between contacts", () => {
 
   it("a changed byte: the receiver refuses the file, and the sender's timeline says why", async () => {
     const flipper = await session(sara, "flipper", { PEERLINK_TEST_FLIP_BYTE: "1" });
-    await cmd(flipper, "share with ali");
+    await cmd(flipper, "share with ali always allow");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/flipper"));
     await yes(aliApp, "file sara/flipper: notes.md");
     await until(async () => peerText(flipper), (t) => t.includes("Ali sent notes.md"));
@@ -151,7 +151,7 @@ describe("files between contacts", () => {
 
   it("the receiver's session is closed: the file is not sent and nothing waits; when it is open again, she gets it", async () => {
     const later = await session(sara, "later");
-    await cmd(later, "share with ali");
+    await cmd(later, "share with ali always allow");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/later"));
     await later.close();
     const refused = await yes(aliApp, "file sara/later: notes.md");
@@ -159,14 +159,36 @@ describe("files between contacts", () => {
     expect(refused.data.say).toContain("✗ Not sent: sara/later is closed");
     await new Promise((r) => setTimeout(r, 1500));
     const back = await session(sara, "later", { CLAUDE_CODE_SESSION_ID: later.conv });
-    // The same conversation, opened again, stays shared. Nothing waited for it; the file goes now.
+    // The same conversation, opened again, stays shared. Nothing waited for it; Ali sends the file again now.
     await new Promise((r) => setTimeout(r, 1000));
     expect(peerText(back)).not.toContain("notes.md");
     await until(() => yes(aliApp, "file sara/later: notes.md"), (x) => x.data.status !== "closed" && x.data.status !== "not_reachable", 15_000);
-    await until(async () => peerText(back), (t) => t.includes("Ali sent notes.md"), 30_000);
+    // Its strong row ended with the session, so the message with the
+    // file asks first: the person sees the file's name on the screen. Nothing is downloaded, and no list names the file.
+    await back.waitEvent((e) => e.meta.kind === "peer" && e.meta.access === "wait", 30_000);
+    expect(String(((await back.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("  │ File: notes.md (45 bytes, text). Fetched only after your yes.");
+    expect(JSON.stringify(await back.call("command", { args: "files" }))).not.toContain("notes.md");
+    // After the yes the file is received as the file of every message: the person asks for it.
+    back.events.length = 0;
+    await back.signal({ event: "RunCommand", args: "yes", prefixed: true });
+    expect((await back.waitEvent((e) => e.meta.access === "yes", 15_000)).content).toMatch(/^Ali sent notes\.md \(45 bytes, text\)\. To get it: peerlink get notes\.md$/);
+    await back.signal({ event: "Stop" });
     const got = await yes(back, "get notes.md");
     expect(got.data.say).toContain("✓ notes.md is saved, ");
   }, 60_000);
+
+  it("the window closes before the person fetched an announced file: it is given back, and the sender is told", async () => {
+    const closing = await session(sara, "closing");
+    await cmd(closing, "share with ali always allow");
+    await until(() => cmd(aliApp, "status all").then((r) => String(r.data.say)), (s) => s.includes("sara/closing"));
+    await until(() => yes(aliApp, "file sara/closing: notes.md"), (x) => !x.isError && !["closed", "not_reachable", "not_shared"].includes(String(x.data.status)), 15_000);
+    await until(async () => peerText(closing), (t) => t.includes("Ali sent notes.md"), 30_000);
+    // Sara closes the window and never typed "get".
+    await closing.close();
+    await until(async () => sysText(aliApp), (t) => t.includes("refused notes.md: that session was closed before it took the file; send it again when it is open."), 20_000);
+    const st = JSON.parse(await fs.readFile(path.join(sara.home, "state.json"), "utf8")) as { files_in?: Array<{ session: string; state: string; name: string }> };
+    expect((st.files_in ?? []).filter((f) => f.name === "notes.md" && f.state === "waiting")).toEqual([]);
+  }, 90_000);
 
   it("the daily limit per person: the next file is refused with the limit and the reset time", async () => {
     // The test relay allows 9 files a day: send until one is refused (each upload start counts).

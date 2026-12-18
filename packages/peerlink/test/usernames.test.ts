@@ -219,7 +219,7 @@ describe("the server answers about a session only to the people it is shared wit
     expect(await raw()).toBe("idle");
     await cmd(b, "unshare annika");
     expect(await raw()).toBe("unknown");
-    await cmd(b, "share with annika");
+    await cmd(b, "share with annika always allow");
     expect(await raw()).toBe("idle");
     // Removed in a terminal: the list of the open session changes too.
     const r = await cli(["remove", "annika"], { PEERLINK_HOME: bh, PEERLINK_NAME: "" }, { tty: true });
@@ -243,7 +243,7 @@ describe("the server answers about a session only to the people it is shared wit
     await take(b, "dora-d");
     await cmd(b, `accept ${linkIn((await cmd(first, "invite")).say)}`);
     await nextBarNotice(ah);
-    await until(() => cmd(second, "share with dora-d"), (r) => /dora-d can write to this session/.test(r.say));
+    await until(() => cmd(second, "share with dora-d always allow"), (r) => /dora-d is always allowed in this session/.test(r.say));
     const id = (await until(async () => (JSON.parse(await fs.readFile(path.join(bh, "state.json"), "utf8")) as { reachable?: Array<{ endpoint: string }> }).reachable ?? [], (x) => x.length > 0))[0]!.endpoint;
     const raw = async () => ((await b.call("get_status", { contact: "cleo-c", session: id })).data.sessions as Array<{ status: string }>)[0]!.status;
     expect(await raw()).toBe("idle");

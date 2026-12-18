@@ -304,7 +304,7 @@ function front(h, Box, Text, m, n, maxRows = 40) {
   // A low window: no empty lines, then no groups of their own.
   const rows = parts.reduce((k, p) => k + p.length, 0);
   const airy = rows + parts.length - 1 <= maxRows;
-  return h(Box, { flexDirection: "column", paddingLeft: 2 }, ...parts.flatMap((p, i) => [...(airy && i ? [h(Text, null, " ")] : []), ...p]));
+  return h(Box, { flexDirection: "column", paddingLeft: 2, marginTop: 1 }, ...parts.flatMap((p, i) => [...(airy && i ? [h(Text, null, " ")] : []), ...p]));
 }
 
 export const register = (on) => {
@@ -435,7 +435,8 @@ export const register = (on) => {
     const wide = Math.max(...rows.map((x) => x.text.trim().replace(/:$/, "").length)) + 3;
     return h(
       Box,
-      { flexDirection: "column", paddingLeft: 2 },
+      // (One empty line above: the list never touches the text over it.)
+      { flexDirection: "column", paddingLeft: 2, marginTop: 1 },
       h(Text, { bold: true }, menu.title),
       ...rows.map((x, n) => {
         const here = from + n === menu.i;

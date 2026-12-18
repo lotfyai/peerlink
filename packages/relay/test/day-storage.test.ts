@@ -31,6 +31,8 @@ const CODE = /^pl-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 const HASH = /^[0-9a-f]{64}$/;
 /** A short id, name of a limit, state word, day, session id, version: no room for content, and no sealed bytes. */
 const SHORT = /^[A-Za-z0-9 _.:~#@/+=,-]{0,80}$/;
+/** One sealed entry of a share list: the name of a session and a row, for one person (at most 400 characters). */
+const SEALED_NAME = /^[A-Za-z0-9+/]{56,400}={0,2}$/;
 /** A public key (32 bytes in base64). */
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 const kind = (v: unknown): string => {
@@ -41,6 +43,13 @@ const kind = (v: unknown): string => {
   if (HASH.test(s)) return "hash";
   if (KEY.test(s)) return "key";
   if (SHORT.test(s)) return "short";
+  if (SEALED_NAME.test(s) && s.length <= 400) return "sealed-name";
+  try {
+    const o = JSON.parse(s) as unknown;
+    if (o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length > 0 && Object.entries(o).every(([k, v]) => CODE.test(k) && typeof v === "string" && SEALED_NAME.test(v) && v.length <= 400)) return "sealed-names";
+  } catch {
+    /* not JSON */
+  }
   // Counts and settings as JSON: only numbers, booleans, codes, hashes, keys and short words inside.
   try {
     const walk = (x: unknown): boolean =>
@@ -68,7 +77,9 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   // A person's own object.
   "mailbox.meta": { k: S, v: ANY },
   "mailbox.contacts": { code: "code", state: S, ts: N },
-  "mailbox.shares": { session: S, codes: "plain-json", at: N },
+  // (names: for each code of the list, the session's name and the row, sealed for that one person: sealed-names.)
+  "mailbox.shares": { session: S, codes: "plain-json", at: N, names: "sealed-names|plain-json" },
+  "mailbox.shared_to_me": { code: "code", session: S, name: "sealed-name", at: N },
   "mailbox.sessions": { name: S, instance: S, machine: S, folder: S, last_seen: N, state: S, since: N, wip_next: N, wip_step: N },
   "mailbox.strangers": { code: "code", net: "short|hash", ts: N, blocked: N },
   "mailbox.counters": { k: S, n: N, exp: N },
@@ -189,12 +200,17 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const [ac, sc] = [await connect(ali, "main", { auto: true }), await connect(sara, "main", { auto: true })];
   for (const [x, o] of [[ac, sara], [sc, ali]] as const) {
     await ok(x, "allow", { code: o.code });
-    await ok(x, "set_shares", { session: "main", codes: [o.code] });
+    // (The session's name, sealed by the helper for that one person: random bytes of that size here.)
+    await ok(x, "set_shares", { session: "main", codes: [o.code], names: { [o.code]: toB64(randomBytes(70)) } });
   }
   // A username.
   expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);
   // A message to an open session: Sara's helper confirms it at once.
   sent.open = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data as { status: string }).status;
+  // A message from a stranger while Sara is open: her helper gets it as a request (and keeps it on her computer).
+  const oc = await connect(omar, "main", { auto: true });
+  await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
+  expect((await sc.next((f) => f.t === "env" && f.request === 1)).env).toMatchObject({ from: omar.code });
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
   await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
   // A webhook of Sara.
@@ -206,9 +222,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await new Promise((r) => setTimeout(r, 300));
   // A message to the closed session: Ali hears at once that it is closed.
   sent.closed = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") })).data as { status: string }).status;
-  // A message from a stranger.
-  const oc = await connect(omar, "main", { auto: true });
-  await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
+  // The stranger again, now that nobody is there: lost, with the same answer.
+  expect((await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) })).data).toMatchObject({ status: "request_sent" });
   // A file for the closed session (the helper encrypts it; here its bytes stand for that).
   const data = randomBytes(3000);
   const put = await ac.req("file_put_start", { to: sara.code, to_session: "main", size: data.length });
@@ -229,8 +244,7 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "step 3: a message of a person is not kept any more (see the test below); a webhook event, a chat question and a notice of the server still are",
-  "mailbox.requests": "step 3: a request of a stranger goes only to an open session",
+  "mailbox.envelopes": "a message of a person, a contact request and the notice 'that session closed' are not kept any more. Still kept: a receipt and a hidden notice between two helpers for a person who is closed (step 3b), 'accepted your invite' (step 8), a webhook event (nd-hooks), a chat question (nd-chat)",
   "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
   "mailbox.files_in": "step 4",
   "bucket.object": "step 4: the bucket and its code go away",

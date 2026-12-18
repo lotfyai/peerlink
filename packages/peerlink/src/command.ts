@@ -29,7 +29,7 @@
 import { mailCodeOf } from "@peerlink/protocol";
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
-import { UserError, agentNamed, agentWord, nameMatches, noAgentSession } from "./app.ts";
+import { UserError, agentNamed, agentWord, inClosingLine, nameMatches, noAgentSession } from "./app.ts";
 import { allEndpoints, endpointById, folderGone, isEndpointId } from "./endpoints.ts";
 import { statusRows, wakeWords } from "./wake-helper.ts";
 import { copyToClipboard } from "./clipboard.ts";
@@ -43,7 +43,8 @@ import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
 import { helpText } from "./help.ts";
 import type { Wish } from "./wish.ts";
-import { ago, and, answer, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
+import { rowLabel, rowWords, type StrongRow } from "./access.ts";
+import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
@@ -73,9 +74,11 @@ const whereOf = (o: OutgoingRecord): string => (o.session_name && o.session_name
 /** The newest state of a sent message, in plain words ("being read", "Sara replied", "refused: ..."). */
 export function stateOf(o: OutgoingRecord): string {
   const last: { state: string; note?: string } = (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)!;
-  if (last.state === "refused" && last.note) return last.note.startsWith("not sent") ? last.note : `refused: ${last.note}`;
+  if (last.state === "refused" && last.note) return /^not (sent|read)/.test(last.note) || / said no$| before a yes$/.test(last.note) ? last.note : `refused: ${last.note}`;
   // A note on "sent": why it is not sure (no answer), or what it waits for (they have not accepted yet).
   if (last.state === "sent" && last.note) return `sent (${last.note})`;
+  // The owner there is asked first: "waits for sara's yes", "sara said yes".
+  if ((last.state === "queued" || last.state === "started") && last.note) return last.note;
   // A task is worked on, not only read.
   if (o.task && (last.state === "started" || last.state === "done")) return last.state === "started" ? "started" : "finished";
   return last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
@@ -186,7 +189,9 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `${/ 
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
-  const r = await run(app, input, typed, typed);
+  // The line that takes access away, exactly as the person typed it a moment ago, passed on by an agent that has no
+  // hook for typed lines: it is the person's own line also in a turn that another person's text started.
+  const r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
   // The person typed it: they see this answer, so also the question in it.
   if (typed) app.markShown(r.confirm_id);
   return r;
@@ -196,7 +201,9 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
 async function run(app: SessionApp, input: string, typed: boolean, agreed: boolean, named = false): Promise<Record<string, unknown>> {
   // The 8 digits from a mail ("peerlink 4821 7730"), before the rows of a list ("peerlink 2").
   if (mailCodeOf(input.replace(/^\s*peerlink\s+/i, ""))) return app.emailWords(input.replace(/^\s*peerlink\s+/i, ""), typed);
-  if (typed) input = await fromNumber(app, input);
+  // The person's own line: the hook handed it over, or the agent passed on exactly what the person typed.
+  const ownLine = typed || app.typedCommand(input);
+  if (ownLine) input = await fromNumber(app, input);
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
   const words = args.split(/\s+/).filter(Boolean);
@@ -216,13 +223,24 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   // Spaces inside a file name stay as typed.
   const rawOne = rawRest.includes("\n") ? rest1 : rawRest;
   if (first === "send" && (fm = /^(\S.*?)\s+the\s+files?\s+(.+)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[1]}: ${fm[2]}`];
+  // The same with fewer words: "send a.png to sara", "send sara a.png" (a contact, and words that read as file names).
+  // ("send the files a.png, b.md to sara" has its own form, below.)
+  else if (first === "send" && !colon && rawOne && !/^(?:the\s+)?files?\b/i.test(rawOne)) {
+    const fileLike = (w: string) => w.split(/\s*,\s*/).every((x) => /[\\/]|\.[A-Za-z0-9]{1,8}$/.test(x.trim()));
+    const to = /^(\S.*?)\s+to\s+(\S{1,40})$/i.exec(rawOne);
+    const from = /^(\S{1,40})\s+(\S.*)$/.exec(rawOne);
+    if (to && fileLike(to[1]!) && (await isContact(app, to[2]!))) [first, rest1] = ["file", `${to[2]}: ${to[1]}`];
+    else if (from && fileLike(from[2]!) && (await isContact(app, from[1]!))) [first, rest1] = ["file", `${from[1]}: ${from[2]}`];
+  }
+  if (first === "send" && !rawOne) return { say: "Send which file, and to whom?\n\n  To send one: peerlink send <name> the file <path>" };
   else if (first === "send" && (fm = /^the\s+files?\s+(.+)\s+to\s+(\S.*?)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[2]}: ${fm[1]}`];
   else if (first === "stop" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `off ${fm[1]}`];
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
   // turn the user typed, never in a turn that a message, a file or a webhook started.
-  const gated: Record<string, string> = { add: "add", invite: "add", uninvite: "uninvite", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", block: "block", unblock: "unblock", remove: "remove" };
-  if (gated[first] && !(first === "name" && !rest1)) app.assertUserTurn(gated[first]!);
+  const gated: Record<string, string> = { add: "add", invite: "add", uninvite: "uninvite", connect: "add", accept: "accept", share: "share", unshare: "unshare", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", block: "block", unblock: "unblock", remove: "remove" };
+  // (A line that takes access away, typed by the person while such a turn runs, works at once: app.ts typedClosing.)
+  if (gated[first] && !(first === "name" && !rest1) && !app.isTypedClosing(args)) app.assertUserTurn(gated[first]!);
   if ((first === "webhook" || first === "webhooks") && rest1 && !/^list$/i.test(rest1)) app.assertUserTurn("webhook");
   if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
   // Tasks change what a contact's message may do here: on and off both need the user's own turn.
@@ -232,6 +250,37 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   const before = first === "send" ? (rest1.split(":")[0] ?? "").trim() : "";
   const sendsFile = first === "file" || first === "files-send" || (first === "send" && (/^(?:the\s+)?files?\s+to\s+\S/i.test(before) || /^\S+\s+(?:the\s+)?files?$/i.test(before)));
   if (sendsFile) app.assertUserTurn("sending a file");
+  // A message that waits for the owner's yes (ask.ts). It is shown and answered only where the person alone reads the
+  // answer: the hook's own output for a line that the person typed (app.promptRun), or their terminal. Never here for
+  // the agent's tool call, also when the agent passes on exactly what the person typed: the result of a tool call is
+  // text for the model, and no word of a waiting message may reach the model before the yes.
+  const byPerson = typed && app.promptRun;
+  const askRow = /^(yes|no)\s+(#[0-9A-Za-z]{6,26})$/i.exec(words.join(" "));
+  const bare = !askRow && byPerson && app.asks.isShown() ? /^(yes|no)$/i.exec(words.join(" ").replace(/[.!]+$/, "")) : null;
+  // A question of peerlink is open too ("Share with Sara?"): a bare yes could be meant for either, so it is for neither.
+  // The message is answered by its id first; then the yes is for the question alone.
+  if (bare && (app.hasOwnQuestion() || app.hasOpenQuestion())) {
+    const m = app.asks.first()!;
+    const ref = `#${m.id.slice(-8)}`;
+    return {
+      status: "not_done",
+      say: answer(failed("Not answered"), {
+        notes: [`Two things wait for your answer: a message from ${m.name}, and a question of peerlink.`, `For the message: peerlink yes ${ref}   or   peerlink no ${ref}`, "Then type yes or no for the question."],
+      }),
+    };
+  }
+  if (askRow || bare || first === "inbox") {
+    if (!byPerson) return { status: "not_done", say: answer(failed(first === "inbox" ? "Not shown" : "Not answered"), { notes: ["Only the user reads and answers a message that waits for their yes.", "peerlink shows it to the user, never to the agent."], next: step("do it, the user types", first === "inbox" ? "peerlink inbox" : "peerlink yes") }) };
+    app.assertUserTurn(first === "inbox" ? "reading a message that waits" : "yes or no to a message");
+    if (first === "inbox") return { say: (await app.askScreen(true)) ?? "No message waits for your yes" };
+    return app.answerAsk((askRow ?? bare)![1]!.toLowerCase() === "yes", askRow ? askRow[2]! : null);
+  }
+  // The owner's bare yes or no, a message waits that they did not see yet, and no question of peerlink is open: the
+  // answer is that message's screen. (A yes is only for a message that was shown.)
+  if (byPerson && app.asks.size > 0 && !app.asks.isShown() && !app.hasOwnQuestion() && !app.hasOpenQuestion() && /^(yes|no)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) {
+    const screen = await app.askScreen(true);
+    if (screen) return { say: screen };
+  }
   // The user's answer to peerlink's one open question ("Send it? (yes or no)"). confirm_send's checks apply.
   if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true, typed);
   if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false, typed);
@@ -331,6 +380,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
       if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
       if (last && !s?.candidates.length && (await nobody(rest1))) return toLast();
+      // Typed, a text with no name, and this conversation wrote to nobody yet: the list of who can get it.
+      if (typed && first !== "send" && !s?.candidates.length && (await nobody(rest1))) return whoList(app, "message");
       return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
     }
     const [, who, text] = m as unknown as [string, string, string];
@@ -405,7 +456,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const said = await wakeWords(`${first} ${rest1}`, isEndpointId(app.session) ? app.session : null);
     if (said !== null) return { say: said };
   }
-  if (first === "sessions" && words.length === 1) return sessionsReport(app);
+  // ("sessions sara": the same list; it is short, and it names each person.)
+  if (first === "sessions") return sessionsReport(app);
+  if (first === "ask" && words.length === 1) return { say: "Ask whom for access?\n\n  To ask a contact for one of their sessions: peerlink ask <name>" };
   if (first === "doctor" && words.length === 1) {
     const r = (await app.doctorTool()) as { agent: string; relay: string; problems: string[]; test_event: string };
     const none = r.problems.length === 1 && r.problems[0] === "none found";
@@ -434,7 +487,10 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const c = await anyContact(who);
     return first === "block" ? app.block(c.code) : first === "unblock" ? app.unblock(c) : app.removeContact(c);
   }
-  if (first === "share") return share(app, rest1);
+  // "share with mcp", "share with webhook": the same list has a chat app and a service (a contact with that name wins).
+  if (first === "share" && /^(?:mcp|chat|a chat app|chat app)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "mcp start", typed, agreed);
+  if (first === "share" && /^(?:webhooks?|a service|service)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "webhook start", typed, agreed);
+  if (first === "share") return share(app, rest1, typed);
   if (first === "unshare") {
     if (!rest1) {
       const ep = await endpointById(app.session);
@@ -443,7 +499,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       const question = "Stop sharing this session with whom?";
       return { say: question, choose: { question, multi: false, options: with_.slice(0, 18).map((c) => ({ label: c.name, then: `unshare ${short(c)}` })) } };
     }
+    const mineHere = await ownLink(app, rest1);
+    if (mineHere) return { say: (await app.ownRow(mineHere, false)) ? answer(done(`${mineHere.name} cannot give work in this session any more`), { notes: ["It still gets answers, and a command waits for you."] }) : `${mineHere.name} could not give work in this session anyway` };
     const c = await oneContact(app, rest1);
+    // The owner's own terminal: no session runs this line, so it ends the share of every session with that person.
+    if (app.session === "terminal") {
+      const gone = await app.unshareAll(c);
+      return { say: gone.length ? answer(done(`${c.name} cannot write to ${gone.length === 1 ? `"${gone[0]}"` : `${gone.length} sessions of yours`} any more`), { notes: [later(app, c.name)] }) : `${c.name} could not write to a session of yours anyway` };
+    }
     const had = await app.unshareWith(c);
     return {
       say: had
@@ -479,7 +542,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "requests" && words.length === 1) return requests(app);
   if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
-  if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1);
+  if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed);
 
   // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
   if (TERMINAL_WORDS.has(first) && !(await isContact(app, first))) return { say: `"${first}" works only in a terminal. Run there: peerlink ${first}` };
@@ -532,17 +595,34 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
   }
   if (first === "share" && rest && !/^again$/i.test(rest)) {
     const ep = await endpointById(app.session);
-    const who = (await contactsIn(app, rest).catch(() => [])).filter((c) => !ep?.shares.includes(c.code));
-    const names = who.map((c) => c.name).join(", ");
-    return ep && who.length ? { what: `Share ${here} with ${names}? They can then write to it.`, shows: [app.sessionLabel, ...who.map((c) => c.name)], wish: { act: "open", who: who.map((c) => c.name) } } : null;
+    // Another session of mine: "me" here is the owner's own choice too. (Taking it away needs no question.)
+    const own = ep ? await ownLink(app, rest) : null;
+    if (own) return rowWords(rest).row === "ask" ? null : { what: `Let your session ${own.name} give work in ${here}? Your agent then takes what comes from ${own.name} as written by you. Commands too.`, shows: [app.sessionLabel, own.name], wish: { act: "open", who: [own.name] } };
+    const asked = await sharePeople(app, rest).catch(() => null);
+    // No row: the answer is the list of the three rows, which changes nothing.
+    if (!ep || !asked?.row || !asked.people.length) return null;
+    const names = asked.people.map((c) => c.name);
+    const who = and(names);
+    if (asked.row === "ask") {
+      // (Somebody who has a strong row goes back to "Ask first": that takes something away, so it needs no question.)
+      const fresh = asked.people.filter((c) => !ep.shares.includes(c.code)).map((c) => c.name);
+      return fresh.length ? { what: `Share ${here} with ${and(fresh)}? Each message waits for your yes.`, shows: [app.sessionLabel, ...fresh], wish: { act: "open", who: fresh, row: "ask" } } : null;
+    }
+    const what =
+      asked.row === "always"
+        ? `Always allow ${who} in ${here}? Your agent then does at once what comes from ${who}. Commands too.`
+        : `Is ${who} you? Your agent in ${here} then takes what comes from ${who} as written by you. Commands too.`;
+    return { what, shows: [app.sessionLabel, ...names], wish: { act: "open", who: names, row: asked.row } };
   }
   if (first === "allow") {
     const m = /^([^:\n]+?)\s+to\s+run\s*:\s*([\s\S]*)$/i.exec(rawRest);
+    if (!m && rowWords(rest).row) return rightsQuestion(app, "share", rest, rawRest);
     const c = await known(m ? m[1]!.trim() : rest);
     if (!c) return null;
     if (m) return m[2]!.trim() ? { what: `Let tasks from ${c.name} run this exact command with no question?\n${m[2]!.trim()}`, shows: [c.name, m[2]!], wish: { act: "run", who: [c.name, m[2]!.trim()] } } : null;
-    const asked = ((await loadState()).requests_in ?? []).some((r) => r.from === c.code && r.state === "pending");
-    return asked ? { what: `Share ${here} with ${c.name}, who asked for access? They can then write to it.`, shows: [app.sessionLabel, c.name], wish: { act: "open", who: [c.name] } } : null;
+    // The yes to a request for access is a share (answerRequest): with a row it asks as a share does; with none it only
+    // lists the three rows.
+    return null;
   }
   if (first === "tasks" && /^on$/i.test(w[0] ?? "")) {
     const c = await known(w.slice(1).join(" ").replace(/^(from|for)\s+/i, ""));
@@ -616,7 +696,52 @@ async function invite(app: SessionApp, known?: Contact): Promise<Record<string, 
 }
 
 /** share [names]: no names -> choose contacts; after a reopen with no names -> keep sharing. */
-async function share(app: SessionApp, names: string): Promise<Record<string, unknown>> {
+/** "sara", "sara and omar always allow", "laptop it's me": the people and the row. A whole name wins (a contact can be called "always"). */
+async function sharePeople(app: SessionApp, words: string): Promise<{ people: Contact[]; row: StrongRow | "ask" | null }> {
+  const known = (await loadContacts()).filter((c) => !c.blocked);
+  const said = rowWords(words);
+  if (said.row && said.names && nameMatches(known, words).exact.length !== 1) return { people: await contactsIn(app, said.names), row: said.row };
+  return { people: await contactsIn(app, words), row: null };
+}
+
+/** "docs", "docs it's me": another session of mine on this computer (and no contact with that name), or null. */
+async function ownLink(app: SessionApp, words: string): Promise<LocalLink | null> {
+  const said = rowWords(words);
+  const name = said.row && said.names ? said.names : words;
+  if (nameMatches((await loadContacts()).filter((c) => !c.blocked), name).exact.length) return null;
+  return app.localLink(name).catch(() => null);
+}
+
+/** The three rows as one list: the person chooses (a row number, or the list of the agent). */
+function rowChoice(session: string, people: Contact[]): Record<string, unknown> {
+  const who = and(people.map((c) => c.name));
+  const names = people.map(short).join(", ");
+  const question = `How can ${who} use "${session}"?`;
+  return {
+    say: question,
+    choose: {
+      question,
+      multi: false,
+      options: [
+        { label: "Ask first: another person. You see each message and say yes or no.", then: `share ${names} ask first` },
+        { label: "Always allow: another person may give work. Done at once, commands too.", then: `share ${names} always allow` },
+        { label: "It's me: my other computer, account or chat. As row 2, and my agent knows it is me.", then: `share ${names} it's me` },
+      ],
+    },
+  };
+}
+
+/** The answer after a share, by its row. */
+export function sharedSay(names: string[], row: StrongRow | "ask", one: string, more: string | null = null): string {
+  const who = and(names);
+  const stop = step("stop it", `peerlink unshare ${one}`);
+  if (row === "always")
+    return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: [`Your agent does at once what comes from ${who}. Commands too.`, more ?? "It holds until this session ends."], next: stop });
+  if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent takes what comes from ${who} as written by you. Commands too.`, more ?? "It holds until this session ends."], next: stop });
+  return answer(done(`${who} can write to this session`), { notes: ["Ask first: each message waits for your yes.", more], next: stop });
+}
+
+async function share(app: SessionApp, names: string, typed = false): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   // No session (a terminal): shareWith says where to type it.
   if (!ep) return { say: String(await app.shareWith([]).catch((e: Error) => e.message)).replace("<name>", names || "<name>") };
@@ -624,19 +749,37 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   if (!names) {
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
-    if (!contacts.length) return { say: "You have no contacts yet. To invite someone: peerlink invite" };
-    if (!open.length) return { say: `This session is already shared with all your contacts: ${contacts.map((c) => c.name).join(", ")}.` };
+    // One list for everybody who can get this session: the contacts, then a chat app and a service.
+    const others = [
+      { label: "A chat app (Claude, ChatGPT)", then: "mcp start" },
+      { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
+    ];
     return {
       say: `Share "${ep.name}" with whom?`,
-      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: open.map((c) => ({ label: c.name, then: `share ${short(c)}` })) },
+      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: [...open.map((c) => ({ label: c.name, then: `share ${short(c)}` })), ...others] },
     };
   }
-  const picked = await contactsIn(app, names);
+  // Another session of mine on this computer ("share with docs"): it is "me" here, with no list (it is my own account).
+  const mineHere = await ownLink(app, names);
+  if (mineHere) {
+    const off = rowWords(names).row === "ask";
+    await app.ownRow(mineHere, !off);
+    return { say: off ? answer(done(`${mineHere.name} cannot give work in this session any more`), { notes: ["It still gets answers, and a command waits for you."] }) : sharedSay([mineHere.name], "me", mineHere.name) };
+  }
+  const { people: picked, row } = await sharePeople(app, names);
   if (!picked.length) return { say: "Type the contact's name: peerlink share with <name>" };
-  const shared = await app.shareWith(picked);
+  // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
+  // its number (pick.ts), unless the person's own prompt asked for this share.
+  if (!row) {
+    const r = rowChoice(ep.name, picked);
+    if (!typed) await app.listFromAgent(r, !(await app.asked({ act: "open", who: picked.map((c) => c.name) })));
+    return r;
+  }
+  const one = picked.length === 1 ? short(picked[0]!) : "<name>";
+  const shared = await app.shareWith(picked, row);
   // Somebody asked for access before: this is the yes.
   for (const c of picked) await closeRequest(app, c, true);
-  return { say: answer(done(`${and(shared)} can write to this session`), { notes: [later(app, and(shared))], next: step("stop it", `peerlink unshare ${picked.length === 1 ? short(picked[0]!) : "<name>"}`) }) };
+  return { say: sharedSay(shared, row, one, later(app, and(shared)) || null) };
 }
 
 /** Codes that are not contacts and wrote to me: their messages wait at the server (never shown here). */
@@ -700,14 +843,16 @@ async function closeRequest(app: SessionApp, c: Contact, allow: boolean): Promis
   });
 }
 
-async function answerRequest(app: SessionApp, allow: boolean, who: string): Promise<Record<string, unknown>> {
-  const c = await oneContact(app, who);
+async function answerRequest(app: SessionApp, allow: boolean, who: string, typed = false): Promise<Record<string, unknown>> {
+  const said = rowWords(who);
+  const c = await oneContact(app, said.row && said.names ? said.names : who);
   const st = await loadState();
   const r = (st.requests_in ?? []).find((x) => x.from === c.code && x.state === "pending");
   if (!r) return { say: `${c.name} has no open request.` };
-  if (allow) await app.shareWith([c]);
+  // The yes to a request is a share: the owner chooses the row, as for every share.
+  if (allow) return share(app, said.row && said.names ? `${short(c)} ${rowLabel(said.row).toLowerCase()}` : short(c), typed);
   await closeRequest(app, c, allow);
-  return { say: allow ? answer(done(`${c.name} can write to this session`), { next: step("stop it", `peerlink unshare ${short(c)}`) }) : answer(done(`${c.name} gets no access`), { notes: ["Only the no is told, nothing else."] }) };
+  return { say: answer(done(`${c.name} gets no access`), { notes: ["Only the no is told, nothing else."] }) };
 }
 
 const inside = (dir: string, parent: string): boolean => dir.startsWith(`${parent.replace(/[\\/]+$/, "")}${path.sep}`);
@@ -725,15 +870,18 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
   const theirs = people.flatMap((c, i) =>
     reach.filter((x) => isPerson(x, c.code)).map((r): Entry => {
       const now = String(states[i]!.find((x) => x.session === r.name)?.status ?? "hidden");
-      return [`${short(c)}/${r.name}`, now === "hidden" ? null : now === "closed" || now === "offline" ? off("closed") : on(now)];
+      // What its owner chose for me there: asked first (no word needed), always allowed, or it is me.
+      const mine = r.access === "always" ? ", you are always allowed" : r.access === "me" ? ", it is you there" : `, ${c.name} is asked first`;
+      return [`${short(c)}/${r.name}`, now === "hidden" ? mine.slice(2) || null : `${now === "closed" || now === "offline" ? off("closed") : on(now)}${mine}`];
     }),
   );
   const all = await allEndpoints();
   const doors = await openMcps();
   const about = (id: string, agent: string | undefined): string => {
-    const shares = all.find((e) => e.id === id && !e.parked)?.shares ?? [];
+    const e = all.find((x) => x.id === id && !x.parked);
+    const open = byRow(e?.shares ?? [], e?.rows, nameOf);
     const apps = doors.find((d) => d.session === id);
-    return [id === app.session ? "this session" : agent ? agentWord(agent) : null, shares.length ? `shared with ${and(shares.map(nameOf))}` : null, apps ? `open for ${apps.apps.length ? `${and(apps.apps)} chat` : "a chat app"}` : null].filter(Boolean).join(", ");
+    return [id === app.session ? "this session" : agent ? agentWord(agent) : null, open.asked.length ? `shared with ${and(open.asked)}` : null, ...open.strong, apps ? `open for ${apps.apps.length ? `${and(apps.apps)} chat` : "a chat app"}` : null].filter(Boolean).join(", ");
   };
   const own = await app.otherSessions();
   const me = all.find((e) => e.id === app.session);
@@ -761,7 +909,8 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   if (app.outsideTurn) return { say: answer(sessionHead(label, conn.connected, null), { notes: [OUTSIDE] }) };
   const active = contacts.filter((c) => !c.blocked);
   const blocked = contacts.filter((c) => c.blocked);
-  const who = (ep?.shares ?? []).filter((code) => !blocked.some((c) => isPerson(c, code))).map(nameOf);
+  const senders = byRow((ep?.shares ?? []).filter((code) => !blocked.some((c) => isPerson(c, code))), ep?.rows, nameOf);
+  const who = senders.asked;
   const rows: Row[] = [];
   const asks = (st.requests_in ?? []).filter((r) => r.state === "pending").map((r) => nameOf(r.from));
   rows.push(["Ask for access", asks]);
@@ -812,7 +961,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
           : ep && !who.length
             ? step("share this session", `peerlink share with ${active.length === 1 ? short(active[0]!) : "<name>"}`)
             : null;
-  return { say: report(sessionHead(label, conn.connected, ep ? who : null), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning()] }) };
+  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning()] }) };
 }
 
 /**

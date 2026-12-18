@@ -27,7 +27,7 @@ async function hook(home: string, script: string, args: string[], input: Record<
   return { ms: performance.now() - t0, stdout };
 }
 
-const channelPrompt = (msgId: string, from: string) => `<channel source="peerlink" kind="peer" from_name="${from}" session="main" msg_id="${msgId}">please check the build</channel>`;
+const channelPrompt = (msgId: string, from: string, code?: string) => `<channel source="peerlink" kind="peer" from_name="${from}"${code ? ` from_code="${code}"` : ""} session="main" msg_id="${msgId}">please check the build</channel>`;
 
 async function person(label: string, display: string, session: string) {
   const home = await newHome(label);
@@ -102,8 +102,9 @@ describe("receipts and status", () => {
   it("an answer at once, and the turn goes on: the message stays answered, never 'being read' after it", async () => {
     const s = await alice.p.send("Bob", "a quick one");
     const e = await bob.p.waitEvent((x) => x.content === "a quick one");
-    await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: channelPrompt(e.meta.msg_id!, "Alice") });
-    await bob.p.reply(e.meta.msg_id, "yes, at once");
+    // (The tag as peerlink writes it, with the sender's code: the turn holds only Alice's text, so the answer goes at once.)
+    await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: channelPrompt(e.meta.msg_id!, "Alice", e.meta.from_code) });
+    expect((await bob.p.call("reply", { msg_id: e.meta.msg_id, text: "yes, at once" })).data.status).toBe("delivered");
     await alice.p.waitEvent((x) => x.content === "yes, at once");
     await new Promise((r) => setTimeout(r, 400));
     expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("replied");
@@ -157,6 +158,11 @@ describe("receipts and status", () => {
 
 describe("guard on tainted turns", () => {
   it("a turn that carries a peer message denies secrets and asks before every unsafe command; a user turn does not", async () => {
+    // (The turn of Alice's last message ended, and the person typed since. The message of this prompt is one that the
+    // helper does not know, so no row counts for it: the data guard, as for a reply or a webhook.)
+    await hook(bob.home, "signal.mjs", ["Stop"], {});
+    await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: "ok" });
+    await hook(bob.home, "signal.mjs", ["Stop"], {});
     await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: channelPrompt("01ABCDEFGHJKMNPQRSTVWXYZ00", "Alice") });
     const taint = (await fs.readdir(path.join(bob.home, "run"))).find((f) => f.startsWith("taint-"));
     expect(taint).toBe(`taint-${process.pid}.json`);
@@ -175,8 +181,9 @@ describe("guard on tainted turns", () => {
     await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: "show me .env please" });
     const soon = await hook(bob.home, "guard.mjs", [], { tool_name: "Read", tool_input: { file_path: ".env" }, cwd: "/w" });
     expect(JSON.parse(soon.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
-    // ... later, the user's own turn has no guard output at all.
+    // ... later, when that turn has ended, the user's own turn has no guard output at all.
     await new Promise((r) => setTimeout(r, 5200));
+    await hook(bob.home, "signal.mjs", ["Stop"], {});
     await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: "show me .env please" });
     const after = await hook(bob.home, "guard.mjs", [], { tool_name: "Read", tool_input: { file_path: ".env" }, cwd: "/w" });
     expect(after.stdout).toBe("");
@@ -186,6 +193,9 @@ describe("guard on tainted turns", () => {
 
 describe("liveness", () => {
   it("a stopped helper (SIGSTOP): the sender hears within 20 s that the session is offline; nothing waits at the server; after SIGCONT a message arrives one time", async () => {
+    // (The turns before have ended: Bob's session gets one message now and does not read it before the freeze.)
+    await alice.p.send("Bob", "not read before the freeze");
+    await bob.p.waitEvent((x) => x.content === "not read before the freeze");
     const pid = helperOf(bob.p);
     process.kill(pid, "SIGSTOP");
     try {
@@ -247,8 +257,9 @@ describe("liveness", () => {
     await hook(bob.home, "signal.mjs", ["SessionEnd"], { reason: "prompt_input_exit" });
     const n = await alice.p.waitEvent((x) => x.meta.event === "peer_closed", 5000);
     expect(Date.now() - t0).toBeLessThan(3000);
-    // Earlier messages in this file were never "done" (no Stop), so they count too.
-    expect(n.content).toMatch(/^(Your message|\d+ of your messages) to Bob (was|were) not finished: Bob closed session worker\./);
+    // Earlier messages in this file count too: the ones that Bob's agent never read are "not read" (nothing of them is kept
+    // there), and this one had started.
+    expect(n.content).toMatch(/^(Your message|\d+ of your messages) to Bob (was|were) not (finished: Bob closed session worker\.|read: Bob closed session worker before its agent read (it|them)\. Nothing of (it|them) is kept there\. Send (it|them) again when the session is open\.( One more was not finished\.)?)$/);
     expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("closed");
     await new Promise((r) => setTimeout(r, 500));
     expect(carol.p.events.filter((x) => x.meta.event === "peer_closed")).toHaveLength(0);

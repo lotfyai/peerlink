@@ -2,6 +2,7 @@
 // The helper of that session runs it there, with the same rules as the peerlink tool: it knows the session, the turn,
 // and what the person typed. The shell itself proves nothing, so a question still needs the person's yes.
 import { agentPpid } from "./parent.ts";
+import { TEST_BUILD } from "./test-build.ts";
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -22,7 +23,7 @@ const AGENTS: Array<[ShellAgent, RegExp]> = [
 
 /** The agent whose shell runs this process (the nearest one above it); null: a person's own terminal, or a script. */
 export function agentAbove(info: (pid: number) => { ppid: number; args: string } = processInfo, from = agentPpid()): { agent: ShellAgent; pid: number } | null {
-  if (process.env.VITEST && info === processInfo) {
+  if (TEST_BUILD && info === processInfo) {
     // The tests can run inside an agent themselves: there only what a test says counts.
     const t = /^(claude|codex|opencode|antigravity):(\d+)$/.exec(process.env.PEERLINK_TEST_SHELL ?? "");
     return t ? { agent: t[1] as ShellAgent, pid: Number(t[2]) } : null;
@@ -119,4 +120,36 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
   if (typeof r?.say === "string") return { say: r.say, ok: r.ok === true };
   // Codex can keep its shell away from everything outside the project.
   return { ok: false, say: `peerlink did not answer this shell. It is not sure that anything was done.\nIn the chat box, type: ${/^(?:message|reply|task|send|file)\b/i.test(words) ? "peerlink status" : here}` };
+}
+
+/**
+ * "peerlink inbox", "peerlink yes" and "peerlink no" in the person's own terminal: the messages that wait for a yes in
+ * the open sessions of this computer. The text of such a message lives in its session's helper; here it is printed for
+ * the person, outside every agent. (For an agent that has no place which only the person reads, this is the way.)
+ */
+export async function waitingInTerminal(words: string): Promise<{ say: string; ok: boolean }> {
+  const { allHelpers } = await import("./bridge.ts");
+  const ask = async (sock: string, args: string) => (await askHelper(sock, { event: "RunCommand", args, terminal: true }, 20_000)) ?? {};
+  const helpers = await allHelpers();
+  const NONE = "No message waits for your yes";
+  // (Each helper says with `found` whether it had something for these words: no text is compared.)
+  if (/^inbox$/i.test(words)) {
+    const screens = (await Promise.all(helpers.map((h) => ask(h.sock, "inbox")))).filter((r) => r.found === true && typeof r.say === "string").map((r) => String(r.say));
+    return { ok: true, say: screens.length ? screens.join("\n\n") : NONE };
+  }
+  // A yes or no is for one message. With its id it finds its session; without one, only one session may have a message on the screen.
+  const states = await Promise.all(helpers.map(async (h) => ({ h, r: await ask(h.sock, "waiting?") })));
+  const waiting = states.filter((x) => Number(x.r.waiting) > 0);
+  if (!waiting.length) return { ok: true, say: NONE };
+  if (/#/.test(words)) {
+    for (const x of waiting) {
+      const r = await ask(x.h.sock, words);
+      if (r.found === true && typeof r.say === "string") return { ok: true, say: r.say };
+    }
+    return { ok: false, say: "✗ Not answered\n\n  No message that waits has this id.\n  To see what waits: peerlink inbox" };
+  }
+  const shown = waiting.filter((x) => typeof x.r.shown === "string");
+  if (shown.length > 1) return { ok: false, say: `✗ Not answered\n\n  ${shown.length} sessions show a message that waits for your yes.\n  Type the id of the one you mean: peerlink ${words.toLowerCase()} #${String(shown[0]!.r.shown)}` };
+  const r = await ask((shown[0] ?? waiting[0]!).h.sock, words);
+  return { ok: true, say: typeof r.say === "string" && r.found === true ? r.say : NONE };
 }

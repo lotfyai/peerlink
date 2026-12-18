@@ -11,6 +11,7 @@ import { promises as fs, statSync } from "node:fs";
 import path from "node:path";
 import { sessionNameFromFolder } from "@peerlink/protocol";
 import { homeFile, peerlinkHome, readJson, updateJson } from "./fsutil.ts";
+import type { Grant } from "./access.ts";
 import { forgetMcp } from "./mcp-store.ts";
 import { normalizeName } from "./names.ts";
 import { loadState, updateState } from "./store.ts";
@@ -24,6 +25,11 @@ export interface Endpoint {
   dir: string;
   /** Contact codes that may reach this session. */
   shares: string[];
+  /**
+   * The strong row of a code in `shares` (access.ts). No entry, or a value that this version does not know: "Ask first".
+   * So an older file, a lost field and every share from before ask first. A strong row ends when the session ends.
+   */
+  rows?: Record<string, Grant>;
   created_at: number;
   /** Named by the person from the terminal (`peerlink invite my-codex`, accepted here): their terminal and
    * their other sessions can send it messages by that name. */
@@ -66,6 +72,8 @@ export interface StartNews {
   was?: string;
   /** Shared in the moment before the start (see Endpoint.carry). */
   carried?: true;
+  /** A strong row ended with the last end of this session: these people are asked-first senders again (their codes). */
+  ended?: string[];
 }
 
 interface EndpointsFile {
@@ -330,7 +338,10 @@ export async function openConversation(dir: string, agent: string | null, win: A
       delete base.carry;
       for (const code of base.shares.filter((c) => !carry.codes.includes(c))) dropped.push({ id: base.id, code });
       base.shares = base.shares.filter((c) => carry.codes.includes(c));
-      if (base.shares.length) base.news = { carried: true };
+      // A strong row is never carried to another start: the person chooses it again there.
+      const ended = Object.keys(base.rows ?? {}).filter((c) => base.shares.includes(c));
+      delete base.rows;
+      if (base.shares.length) base.news = { carried: true, ...(ended.length ? { ended } : {}) };
       return take(base);
     }
     // claude -p: a session for this one run. A conversation that a person has in this folder keeps its place.
@@ -380,6 +391,24 @@ export async function openConversation(dir: string, agent: string | null, win: A
 export async function sameConversation(id: string, conv: string): Promise<void> {
   if ((await endpointById(id))?.convs?.[0] === conv) return;
   await updateEndpoint(id, (e) => void (e.convs = [conv, ...(e.convs ?? []).filter((x) => x !== conv)].slice(0, 20)));
+}
+
+/**
+ * This session ends, or a helper starts for it again: its strong rows end (access.ts). Its senders stay, and are asked
+ * first. Returns their codes; the next start says it once.
+ */
+export async function endRows(id: string, keep: ReadonlySet<string> = new Set()): Promise<string[]> {
+  let ended: string[] = [];
+  if (!Object.keys((await endpointById(id))?.rows ?? {}).length) return ended;
+  await updateEndpoint(id, (e) => {
+    // (`keep`: rows that do not end here: WAKE hands them over, or a helper of the same window took them over.)
+    ended = Object.keys(e.rows ?? {}).filter((c) => e.shares.includes(c) && !keep.has(c));
+    const left = Object.fromEntries(Object.entries(e.rows ?? {}).filter(([c]) => keep.has(c)));
+    if (Object.keys(left).length) e.rows = left;
+    else delete e.rows;
+    if (ended.length) e.news = { ...e.news, ended: [...new Set([...(e.news?.ended ?? []), ...ended])] };
+  });
+  return ended;
 }
 
 /** What the person must hear once at the start of this session, or null. */
@@ -527,6 +556,7 @@ export async function unshareEverywhere(code: string): Promise<Endpoint[]> {
     for (const e of Object.values(f.byDir)) {
       if (e.shares.includes(code)) had.push(e);
       e.shares = e.shares.filter((x) => x !== code);
+      if (e.rows) delete e.rows[code];
       e.unshared = { ...e.unshared, [code]: Date.now() };
     }
   });

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Plugin hook: tell this session's peerlink helper what Claude is doing.
 // Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { waitForHelpers, AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { waitForHelpers, AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside, holdsPeerlinkLine, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -35,6 +35,9 @@ function runCommandRequest(args, prefixed) {
   writeFileSync(path.join(runDir(), name), args, { mode: 0o600, flag: "wx" });
   return { event: "RunCommand", args_file: name, prefixed };
 }
+
+/** A prompt as one value: the helper knows the prompts that an agent scheduled, and such a prompt is not "typed by the person". */
+const promptHash = (text) => (typeof text === "string" && text.trim() ? createHash("sha256").update(text.trim()).digest("hex") : undefined);
 
 const event = process.argv[2];
 
@@ -66,6 +69,49 @@ async function main() {
   const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
+    case "Scheduled": {
+      // The agent schedules a prompt for later (CronCreate, ScheduleWakeup, RemoteTrigger). When it comes, it looks like a
+      // prompt of the person. The helper notes its text: for peerlink it is never the person's own typed line.
+      // Every text in the tool's input, whatever its fields are called (a field that this version does not know can hold
+      // the prompt too; a text that is JSON is opened).
+      const texts = [];
+      const collect = (v, depth) => {
+        if (texts.length >= 200 || depth > 6) return;
+        if (typeof v === "string") {
+          if (!v.trim()) return;
+          texts.push(v);
+          if (/^\s*[[{]/.test(v) && v.length < 200_000) {
+            try {
+              collect(JSON.parse(v), depth + 1);
+            } catch {
+              /* plain text */
+            }
+          }
+        } else if (Array.isArray(v)) for (const x of v) collect(x, depth + 1);
+        else if (v && typeof v === "object") for (const x of Object.values(v)) collect(x, depth + 1);
+      };
+      const refuse = (reason) => out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      // An input that cannot be read: the prompt in it cannot be checked or noted, so it is not scheduled.
+      if (!input || typeof input !== "object" || input.tool_input === null || typeof input.tool_input !== "object") {
+        refuse("peerlink could not read this schedule call, so it was not scheduled.");
+        return;
+      }
+      collect(input.tool_input, 0);
+      // A prompt for later that is a peerlink command ("peerlink share with eve", "/peerlink-share ...") is never made by
+      // an agent: when it came, it would look like a line that the person typed. In every turn, also the person's own.
+      if (texts.some(holdsPeerlinkLine)) {
+        refuse("peerlink: a scheduled prompt cannot hold a peerlink command. A peerlink command is only a line that the user types themselves. Schedule the prompt without that line.");
+        return;
+      }
+      const hashes = texts.map(promptHash).filter(Boolean);
+      const helpers = [helper, ...others].filter(Boolean);
+      if (!hashes.length || !helpers.length) return;
+      // Every helper that runs notes the prompt (and saves it for a session that opens later). One that does not answer
+      // would take the prompt for a typed line: then the prompt is not scheduled.
+      const told = await Promise.all(helpers.map((h) => request(h, { event: "Scheduled", hashes }, 3000)));
+      if (told.some((r) => !r || typeof r !== "object" || r.ok !== true)) refuse("peerlink could not note this scheduled prompt, so it was not scheduled. Try it again in a moment.");
+      return;
+    }
     case "SessionStart": {
       // A run with no window works in this conversation (the person opened its window meanwhile): the window says so. The
       // helper of this window starts after the run. (Codex locks such a window itself.)
@@ -135,7 +181,7 @@ async function main() {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {
-          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen };
+          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt) };
         } catch {
           /* the run folder cannot be written: answered below */
         }
@@ -211,7 +257,7 @@ async function main() {
       const sources = sourcesOfTags(fromPeer);
       // Background agents that finished (their result is in this prompt): the helper knows which ran a peer's task.
       const agentIds = finishedAgentIds(input.prompt);
-      const facts = { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
+      const facts = { ...base, prompt_hash: promptHash(input.prompt), msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
       // A run with no window: its one prompt is peerlink's own fixed line, and the helper answers with the messages that the
       // run was started for (it takes them from the background service first, so it gets more time).
       const wake = typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT;
@@ -230,7 +276,9 @@ async function main() {
                 exposed: before?.exposed === true,
                 hook: before ? (before.hook === oneHook ? oneHook : null) : oneHook,
               }
-            : before && !typed
+            : // (A typed prompt too, when a helper runs and did not answer: only the helper knows whether the guarded
+              // turn has ended. With no helper at all nothing can have arrived.)
+              before && (!typed || helper)
               ? before
               : { tainted: false };
       if (state.tainted) {
@@ -240,12 +288,13 @@ async function main() {
           from: state.from || from,
           exposed: state.exposed === true,
           hook: typeof state.hook === "string" ? state.hook : null,
+          ...(["wait", "allowed", "yes"].includes(state.access) ? { access: state.access } : {}),
         });
       }
       else clearTaint();
       // A notice from the helper for the user (for example: the inbox monitor stopped), and in Codex
       // (no bar) the notices for the person ("Sara accepted your invite"). Never to the model.
-      const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 600) : "", ...(await personNotices(helper))].filter(Boolean);
+      const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 4000) : "", ...(await personNotices(helper))].filter(Boolean);
       // For the model: in Codex the rules after the helper woke, and in every agent what the user decided for the person whose
       // message started this turn (session-app.ts). Only the helper writes it; no text of another person is in it.
       const context = r && typeof r === "object" && typeof r.context === "string" ? r.context.slice(0, 8000) : "";
@@ -295,5 +344,7 @@ async function main() {
 }
 
 main()
-  .catch(() => {})
-  .finally(() => process.exit(0));
+  // The hook of the schedule tools fails closed: with an error the prompt was not checked and not noted (hooks.json
+  // blocks the tool call on this exit code). Every other event keeps the agent working.
+  .then(() => 0, () => (process.argv[2] === "Scheduled" ? 2 : 0))
+  .then((code) => process.exit(code));

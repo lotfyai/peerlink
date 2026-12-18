@@ -268,7 +268,7 @@ describe("peerlink ... and Enter", () => {
   it("becomes Claude Code's own command; a sentence, a task, a paste and other text stay as typed", async () => {
     expect(await enter("peerlink status")).toBe("/peerlink status");
     expect(await enter("peerlink message sara: hi\nsecond line")).toBe("/peerlink message sara: hi\nsecond line");
-    for (const t of ["fix the bug", "peerlink share is broken, please find out why it fails", "peerlink read a.md", "peerlink task sara: run the tests", "peerlink message sara: [Pasted text #1 +20 lines]", "yes"])
+    for (const t of ["fix the bug", "peerlink share is broken, please find out why it fails always allow", "peerlink read a.md", "peerlink task sara: run the tests", "peerlink message sara: [Pasted text #1 +20 lines]", "yes"])
       expect(await enter(t), t).toBe(t);
   });
 

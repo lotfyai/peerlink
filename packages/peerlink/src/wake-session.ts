@@ -14,8 +14,8 @@ import type { Envelope } from "@peerlink/protocol";
 import type { HookSignal } from "./bridge.ts";
 import { endpointById } from "./endpoints.ts";
 import type { StateFile } from "./store.ts";
-import { RunSide, begin, forgetWake, handOver, syncService } from "./wake-helper.ts";
-import { runIn } from "./wake-store.ts";
+import { RunSide, begin, forgetWake, handOver, sessionById, syncService } from "./wake-helper.ts";
+import { isHeld, loadWake, runIn } from "./wake-store.ts";
 
 type Held = NonNullable<StateFile["held"]>[number];
 
@@ -139,6 +139,23 @@ export class WakeSession {
     const kept = await handOver(this.h.session(), await this.h.agent()).catch((err) => (this.h.log(`wake: nothing handed over: ${(err as Error).message}`), new Set<string>()));
     if (kept.size) this.h.log(`wake: ${kept.size} strong row(s) handed over to the background service`);
     return kept;
+  }
+
+  /**
+   * The strong rows that do not end at this helper's start (rows code: endStrongRows): the ones that THIS helper holds
+   * (given here, or taken over by a keeper restart or from a held conversation), and the ones that the background service
+   * holds for this session (the helper of a run starts while the service holds them).
+   */
+  async mine(): Promise<Set<string>> {
+    const e = await sessionById(this.h.session()).catch(() => null);
+    const rows = ((e as { rows?: Record<string, { by?: unknown }> } | null)?.rows ?? {}) as Record<string, { by?: unknown }>;
+    return new Set([...Object.entries(rows).filter(([, r]) => r?.by === process.pid).map(([c]) => c), ...(await this.heldFor(this.h.session()))]);
+  }
+
+  /** The codes that the background service holds for this session now (a window that opens its conversation takes them). */
+  async heldFor(endpoint: string): Promise<Set<string>> {
+    const r = (await loadWake().catch(() => null))?.sessions[endpoint];
+    return new Set(r && isHeld(r) ? Object.keys(r.grants) : []);
   }
 
   /** This window went on to another conversation (the agent said which one it has): the same questions again. */

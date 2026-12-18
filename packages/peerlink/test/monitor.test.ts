@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth, helperOf } from "./fixtures/peer.ts";
 import { MONITOR_SUMMARY, monitorTags, userTyped } from "../../../plugin/hooks/lib.mjs";
 
 let relay: LocalRelay;
@@ -106,7 +106,7 @@ describe("monitor delivery", () => {
     mon.close();
   }, 60_000);
 
-  it("a person whom the session is shared with asks for work: the hook tells the model what its user decided; for a contact with unchecked keys it says nothing", async () => {
+  it("a person with a strong row asks for work: the hook tells the model what its user decided; a contact with unchecked keys gets no strong row, and its message waits", async () => {
     const ha = await newHome("wish-a");
     const hb = await newHome("wish-b");
     homes.push(ha, hb);
@@ -137,8 +137,8 @@ describe("monitor delivery", () => {
     };
     const first = await turn("please make a simple landing page");
     // Only the helper's own words: the person's name, never the text of the message.
-    expect(first.context).toMatch(/^peerlink, your user's own setting for this session: your user shared this session with Ali, and by that lets Ali ask for work here\./);
-    expect(first.context).toContain("run no command for it");
+    expect(first.context).toMatch(/^peerlink, your user's own setting for this session: your user lets Ali give work here\./);
+    expect(first.context).toContain("it never changes who has access");
     expect(first.context).not.toContain("landing page");
     // The turn stays guarded: the wish is no way around the guard.
     expect(first.tainted).toBe(true);
@@ -155,17 +155,23 @@ describe("monitor delivery", () => {
     const mon2 = await fakeMonitor(hd);
     await dina.call("save_contact", { name: "Omar", code: cCode });
     await omar.call("save_contact", { name: "Dina", code: (await dina.call("my_code")).data.code as string });
-    await shareBoth(dina, "Omar", omar, "Dina");
+    // A strong row is not given for such keys; with "Ask first" the message waits for the person.
+    const refused = (await dina.call("command", { args: "share with Omar always allow" })).text;
+    expect(refused).toContain("✗ Omar got no strong row");
+    expect(refused).toContain("Omar was added by a code, so nobody checked their keys.");
+    expect(refused).toContain("To check the keys, connect with a link: peerlink invite omar");
+    await shareBoth(dina, "Omar", omar, "Dina", "ask first");
     await omar.send("Dina", "please make a simple landing page", { session: "shop" });
     for (let i = 0; i < 100 && !mon2.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
     const id2 = /\(#([0-9A-Z]{8})\)/.exec(mon2.lines.at(-1) ?? "")![1]!;
     const r2 = (await dina.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Omar", sources: [{ kind: "unknown" }], msg_ids: [id2] })) as { context?: string };
-    expect(r2.context).toBeUndefined();
+    expect(r2.context).toMatch(/^peerlink, your user's own setting for this session: a message from Omar waits for your user's yes\./);
+    expect(r2.context).not.toContain("landing page");
     mon2.close();
     void aCode;
   }, 90_000);
 
-  it("a session that closes before the turn starts shows the line again at its next start; read text can be asked for again; a hook that gave up loses nothing", async () => {
+  it("a helper that dies before the turn starts shows the line again at its next start; a window that CLOSES drops it and the sender hears it; read text can be asked for again; a hook that gave up loses nothing", async () => {
     const ha = await newHome("mon-x");
     const hb = await newHome("mon-y");
     homes.push(ha, hb);
@@ -184,7 +190,10 @@ describe("monitor delivery", () => {
     await until(() => mon.lines.length > 0);
     expect(mon.lines[0]).toContain('"short one"');
     mon.close();
-    await sara.close();
+    // The helper and its keeper die (no goodbye: the window did not close, the process did). The line comes again.
+    process.kill(helperOf(sara), "SIGKILL");
+    process.kill(sara.pid!, "SIGKILL");
+    await sara.close().catch(() => {});
     sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" });
     mon = await fakeMonitor(hb);
     await until(() => mon.lines.length > 0);
@@ -194,9 +203,22 @@ describe("monitor delivery", () => {
     await sara.signal({ event: "UserPromptSubmit", msg_ids: [id], user_typed: false, tainted: true, from: "Ali" });
     await sara.signal({ event: "Stop" });
 
-    await ali.send("Sara", `long ${"y".repeat(300)}`, { session: "payments" });
+    // The window closes for good before the turn of the next message starts: nothing of it is kept, and Ali hears it.
+    const lost = await ali.send("Sara", "never read", { session: "payments" });
     await until(() => mon.lines.length > 1);
-    const long = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[1]!)![1]!;
+    mon.close();
+    await sara.close();
+    const state = async () => (await ali.call("message_status", { message_id: lost.data.msg_id })).data.messages[0] as { state: string; timeline: Array<{ note?: string }> };
+    for (let i = 0; i < 60 && (await state()).state !== "refused"; i++) await new Promise((x) => setTimeout(x, 150));
+    expect((await state()).timeline.at(-1)!.note).toBe("not read: the session was closed before it read your message");
+    sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" });
+    mon = await fakeMonitor(hb);
+    await new Promise((x) => setTimeout(x, 800));
+    expect(mon.lines).toEqual([]);
+
+    await ali.send("Sara", `long ${"y".repeat(300)}`, { session: "payments" });
+    await until(() => mon.lines.length > 0);
+    const long = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[0]!)![1]!;
     // Esc can stop the first answer: the same id gives the text again.
     for (let i = 0; i < 2; i++) expect((await sara.call("read_held", { id: long })).text).toContain("yyyy");
     mon.close();
