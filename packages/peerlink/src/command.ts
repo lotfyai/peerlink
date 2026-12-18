@@ -88,6 +88,9 @@ function placeOf(o: OutgoingRecord): string {
   const parts = [last.pos !== undefined ? `place ${last.pos} in the queue` : "", last.eta_s !== undefined ? `starts in about ${wait(last.eta_s)}` : ""].filter(Boolean);
   return parts.length ? `, ${parts.join(", ")}` : "";
 }
+/** A message left this session (also one that waits at the server for a closed session). */
+const SENT = /^(?:delivered|queued|waiting_open|sent)$/;
+
 /** Split "sara ali hello there" into the longest leading words that name exactly one contact, and the rest. */
 async function splitName(app: SessionApp, words: string[], typed: boolean): Promise<{ name: string; contactId: string | null; rest: string; candidates: string[] }> {
   for (let k = Math.min(3, words.length); k >= 1; k--) {
@@ -189,7 +192,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
 }
 
 /** `agreed`: the person typed it, or said yes to the question of rightsQuestion. */
-async function run(app: SessionApp, input: string, typed: boolean, agreed: boolean): Promise<Record<string, unknown>> {
+async function run(app: SessionApp, input: string, typed: boolean, agreed: boolean, named = false): Promise<Record<string, unknown>> {
   // The 8 digits from a mail ("peerlink 4821 7730"), before the rows of a list ("peerlink 2").
   if (mailCodeOf(input.replace(/^\s*peerlink\s+/i, ""))) return app.emailWords(input.replace(/^\s*peerlink\s+/i, ""), typed);
   if (typed) input = await fromNumber(app, input);
@@ -315,26 +318,41 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     // "message sara: hello", "message sara/payments: hello". The colon ends the name.
     const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
     if (!m && !rest1 && first !== "send") return whoList(app, "message");
+    // A typed text with no name: it goes to the one this conversation wrote to last (`named`: that name is in the line now).
+    const last = typed && !named && first !== "send" ? await app.lastTarget() : null;
+    const toLast = (): Promise<Record<string, unknown>> => run(app, `message ${last}: ${rawRest}`, typed, agreed, true);
+    const nobody = async (w: string): Promise<boolean> => {
+      const r = (await app.findContact(w)) as { exact: unknown[]; similar: unknown[] };
+      return !r.exact.length && !r.similar.length && agentNamed(w) === null;
+    };
     if (!m) {
       // "tell sara the build is fixed": a contact and a text, with no colon between them.
       const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
       if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
+      if (last && !s?.candidates.length && (await nobody(rest1))) return toLast();
       return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
     }
     const [, who, text] = m as unknown as [string, string, string];
     const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
+    // "message serve it at http://localhost:8080": the colon is in the text, and no name is that long.
+    if (last && !slashed && who.trim().split(/\s+/).length >= 3 && (await nobody(who.trim()))) return toLast();
     const link = slashed ? null : await ownSession(app, who.trim());
     if (!link && /^(?:her|him|them|she|he|they|it|me)$/i.test(who.trim())) {
       const r = (await app.findContact(who.trim())) as { exact: unknown[] };
       if (!r.exact.length) return { ask: `Who is "${who.trim()}"? Type the person's name.`, next: "Then call the command tool with: message <name>: <text>" };
     }
+    // The person typed this name (or chose its row), and something went out: the next text with no name goes there too.
+    const kept = async (r: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      if (typed && !named && SENT.test(String(r.status ?? ""))) await app.rememberTarget(who.trim());
+      return r;
+    };
     if (link) {
       if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
-      return app.sendLocal(link, text.trim());
+      return kept(await app.sendLocal(link, text.trim()));
     }
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
-    return app.sendMessage(c.code, typed ? c.code : c.name, text.trim(), slashed ? slashed[2]! : null, {});
+    return kept(await app.sendMessage(c.code, typed ? c.code : c.name, text.trim(), slashed ? slashed[2]! : null, {}));
   }
   if (first === "task") {
     // "task sara: run the tests", "task sara/payments: ...": like a message, with the task flag. The text

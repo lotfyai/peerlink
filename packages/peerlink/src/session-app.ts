@@ -1759,6 +1759,34 @@ export class SessionApp extends PeerApp {
     }
   }
 
+  /**
+   * The person typed a message while the agent works. It cannot run inside that turn (the turn may hold somebody
+   * else's text, and its guard must stay), so it waits and goes out by itself when the turn ends.
+   */
+  private afterTurn: Array<{ raw: string; prefixed: boolean }> = [];
+
+  private async afterThisTurn(raw: string, a: string, prefixed: boolean): Promise<{ handled: boolean; say?: string }> {
+    const named = /^(?:message|tell|task)\s+([^:\n]{1,80}?)\s*:\s*\S/i.exec(a)?.[1]?.trim();
+    const to = /^(?:message|tell)\b/i.test(a) && (!named || named.split(/\s+/).length >= 3) ? await this.lastTarget() : (named ?? null);
+    // Nobody to send it to yet (a name is missing, and a list cannot be answered later): as before, the person sends it again.
+    if ((/^(?:message|tell)\b/i.test(a) && !to) || this.afterTurn.length >= 5)
+      return { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends,\n  press Enter again (your text is still in the input box)." };
+    const where = to ? `Then it goes to ${oneLine(to)}.` : "Then it goes out.";
+    if (this.afterTurn.some((x) => x.raw === raw)) return { handled: true, say: `✓ It already waits for the end of this turn\n\n  ${where} Nothing more to do.` };
+    this.afterTurn.push({ raw, prefixed });
+    return { handled: true, say: `✓ It goes out when this turn ends\n\n  ${where} Nothing more to do.` };
+  }
+
+  /** The turn ended: what the person typed meanwhile runs now, in order, as their own words. */
+  private async sendAfterTurn(): Promise<void> {
+    while (this.afterTurn.length && this.status !== "busy") {
+      const { raw, prefixed } = this.afterTurn.shift()!;
+      const r = await this.runFromHook(raw, { prefixed }).catch((e) => ({ handled: true, say: (e as Error).message }));
+      const line = (r.say?.split("\n")[0] ?? "").replace(/^[✓✗]\s*/, "").replace(/\.$/, "").slice(0, 160);
+      if (line) this.userNotice(line);
+    }
+  }
+
   /** Codex: the state of this session under the answer (Claude Code has its bar). A question stays the last line. */
   private async withState(r: { handled: boolean; say?: string; watch?: string }): Promise<{ handled: boolean; say?: string; watch?: string }> {
     if (!r.handled || !r.say || !/^(?:codex|antigravity)$/.test(this.agentLabel() ?? "") || OPEN_QUESTION.test(r.say) || HAS_SESSION_HEAD.test(r.say)) return r;
@@ -1777,6 +1805,12 @@ export class SessionApp extends PeerApp {
     // message" (the word peerlink makes it clear); a typed line break may start a coding request.
     const isMessage = /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
+    // A pasted picture is the agent program's changed copy (smaller, other colours), never the file: it does not go out as "the picture".
+    if (/\[Image #\d+\]/.test(a) && /^(?:message|tell|reply|task|send|file)\b/i.test(a) && (opts.prefixed === true || isMessage)) {
+      const named = /^(?:message|tell|task|file)\s+([^:/\n]{1,40}?)\s*[:/]/i.exec(a)?.[1]?.trim() ?? /^send\s+(\S{1,40})\s+the\s+file/i.exec(a)?.[1];
+      const who = (named && (await this.findContact(named).then((r) => (r as { exact: unknown[] }).exact.length === 1, () => false)) ? named : (await this.lastTarget())?.split("/")[0]) ?? "<name>";
+      return { handled: true, say: `✗ Not sent\n\n  A pasted picture is only a changed copy of your file (smaller,\n  other colours). peerlink sends a file exactly as it is.\n  To send it: peerlink send ${who} the file <path>` };
+    }
     if (!a || (!longOk && (a.includes("\n") || a.length > 4000))) return { handled: false };
     // "message sara: tell her the plan we discussed": an order to the agent, which must write the text itself.
     if (!u.pastes && /^(?:message|reply)\b[^:]*:\s*(?:please\s+)?(?:tell|ask|remind|let)\s+(?:her|him|them)\b/i.test(a)) return { handled: false };
@@ -1785,7 +1819,7 @@ export class SessionApp extends PeerApp {
     if (this.printMode) return { handled: false };
     // Never inside a running turn: a peer's message may be in it, and this prompt must not end its guard.
     // A pasted message says so (it must not go to the model, which would have to copy all of it).
-    if (this.status === "busy") return longOk ? { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends,\n  press Enter again (your text is still in the input box)." } : { handled: false };
+    if (this.status === "busy") return longOk ? this.afterThisTurn(raw, a, opts.prefixed === true) : { handled: false };
     if (this.lastHookRun && Date.now() - this.lastHookRun.at > 30_000) this.lastHookRun = null;
     // A question that came after the last fast command: a yes/no to it is new, not a second Enter.
     const freshQuestion = /^(yes|no)$/i.test(a) && this.hookQuestion !== null && (!this.lastHookRun || this.hookQuestion.at > this.lastHookRun.at);
@@ -1814,6 +1848,8 @@ export class SessionApp extends PeerApp {
     // A message or task to a name that is not exactly one contact: the command says why (blocked, unknown, a
     // similar name, an own session). The model would have to copy the whole text to do the same.
     else if (longOk && /^(?:message|task)\s+[^:/]{1,40}?(?:\/[^:]{1,40})?\s*:/is.test(a)) args = a;
+    // "peerlink message <text>" with no name: this conversation wrote to somebody before, and the text goes there.
+    else if (opts.prefixed && /^(?:message|tell)\s+\S/i.test(a) && (await this.lastTarget())) args = a;
     // A row of the list that peerlink showed here, and the commands that show one.
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell|task)$/i.test(a))) args = a;
     else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" };
@@ -2206,6 +2242,7 @@ export class SessionApp extends PeerApp {
     this.startedThisTurn.clear();
     this.approvalTold.clear();
     this.settleChats();
+    if (this.afterTurn.length) void this.sendAfterTurn().catch((e) => this.log(`after the turn: ${(e as Error).message}`));
   }
 
   /** Subagents that a guarded turn started: who the turn's messages came from. */

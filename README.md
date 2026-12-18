@@ -78,6 +78,7 @@ Type these lines in your coding session, or choose them from the list.
 | :-- | :-- |
 | `peerlink message sara: <text>` | Her session wakes up and gets the text. Code, logs and long texts go as they are, up to 10 MB. |
 | `peerlink message sara/payments: <text>` | The same, to one of the sessions that she shares with you. |
+| `peerlink message <text>` | No name: the text goes to the person and session that this conversation wrote to last. A new conversation starts with nobody chosen. |
 | `peerlink message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
 | `peerlink reply sara: <text>` | Answers her last message. |
 

@@ -1,8 +1,9 @@
-// Files between contacts (0.2.0): what may be sent, safe names, metadata removal, and the read step.
+// Files between contacts (0.2.0): what may be sent, safe names, and the read step.
 //
 // The rules are code, not words: a file is sent only when its real type (from its content) is on
-// the list and its extension matches; secrets are refused even with an allowed extension; images
-// lose location and camera data; names lose paths and control characters.
+// the list and its extension matches; secrets are refused even with an allowed extension; a file
+// goes byte for byte (a picture keeps its camera data, and the sender is told); names lose paths
+// and control characters.
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -179,83 +180,41 @@ export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd
     const hit = findSecretPattern(text);
     if (hit) throw new FileRefused(`${name} contains what looks like a secret (${hit.kind}); nothing was sent`);
   }
-  if (kind === "image") {
-    const r = stripImageMetadata(bytes, type);
-    if (r.removed) notes.push(`location and camera data were removed from ${name}`);
-    bytes = r.bytes;
-  }
+  if (kind === "image" && carriesCameraData(bytes, type)) notes.push(`${name} keeps its camera data, which can hold the place of the photo: it goes exactly as it is`);
   return { name, kind, type, bytes, notes };
 }
 
 // ---------------------------------------------------------------- image metadata
 
-/** Remove Exif (GPS, camera), XMP and IPTC from JPEG, PNG and WebP. GIF carries none of these. */
-export function stripImageMetadata(b: Uint8Array, type: string): { bytes: Uint8Array; removed: boolean } {
-  if (type === "image/jpeg") return stripJpeg(b);
-  if (type === "image/png") return stripPng(b);
-  if (type === "image/webp") return stripWebp(b);
-  return { bytes: b, removed: false };
-}
-
-function stripJpeg(b: Uint8Array): { bytes: Uint8Array; removed: boolean } {
-  const out: Uint8Array[] = [b.subarray(0, 2)];
-  let i = 2;
-  let removed = false;
-  while (i + 4 <= b.length && b[i] === 0xff) {
-    const marker = b[i + 1]!;
-    if (marker === 0xda) break; // start of scan: image data follows
-    const len = (b[i + 2]! << 8) | b[i + 3]!;
-    const seg = b.subarray(i, i + 2 + len);
-    // APP1 (Exif, XMP), APP13 (IPTC/Photoshop), COM (comments) go; APP0 (JFIF), APP2 (ICC color) and the rest stay.
-    if (marker === 0xe1 || marker === 0xed || marker === 0xfe) removed = true;
-    else out.push(seg);
-    i += 2 + len;
+/**
+ * Does this picture carry Exif (camera, maybe GPS), XMP, IPTC or comments? A file goes out byte for byte, so nothing
+ * is removed: the sender is told instead. (Taking Exif out also took the picture's rotation and its HDR data, so it
+ * looked different on the other side.) GIF carries none of these.
+ */
+export function carriesCameraData(b: Uint8Array, type: string): boolean {
+  if (type === "image/jpeg") {
+    // APP1 (Exif, XMP), APP13 (IPTC/Photoshop), COM (comments), before the image data starts.
+    for (let i = 2; i + 4 <= b.length && b[i] === 0xff && b[i + 1] !== 0xda; i += 2 + ((b[i + 2]! << 8) | b[i + 3]!)) if ([0xe1, 0xed, 0xfe].includes(b[i + 1]!)) return true;
+    return false;
   }
-  out.push(b.subarray(i));
-  return { bytes: concat(out), removed };
-}
-
-function stripPng(b: Uint8Array): { bytes: Uint8Array; removed: boolean } {
-  const out: Uint8Array[] = [b.subarray(0, 8)];
-  let i = 8;
-  let removed = false;
-  while (i + 12 <= b.length) {
-    const len = ((b[i]! << 24) >>> 0) + (b[i + 1]! << 16) + (b[i + 2]! << 8) + b[i + 3]!;
-    const type = String.fromCharCode(...b.subarray(i + 4, i + 8));
-    const end = i + 12 + len;
-    if (["eXIf", "tEXt", "zTXt", "iTXt", "tIME"].includes(type)) removed = true;
-    else out.push(b.subarray(i, end));
-    i = end;
-    if (type === "IEND") break;
-  }
-  return { bytes: concat(out), removed };
-}
-
-function stripWebp(b: Uint8Array): { bytes: Uint8Array; removed: boolean } {
-  const chunks: Uint8Array[] = [];
-  let i = 12;
-  let removed = false;
-  while (i + 8 <= b.length) {
-    const type = String.fromCharCode(...b.subarray(i, i + 4));
-    const len = b[i + 4]! | (b[i + 5]! << 8) | (b[i + 6]! << 16) | (b[i + 7]! << 24);
-    const end = i + 8 + len + (len & 1);
-    if (type === "EXIF" || type === "XMP ") removed = true;
-    else {
-      const c = b.slice(i, end);
-      if (type === "VP8X") c[8] = c[8]! & ~0x0c; // clear the EXIF and XMP flags
-      chunks.push(c);
+  if (type === "image/png") {
+    for (let i = 8; i + 12 <= b.length; ) {
+      const kind = String.fromCharCode(...b.subarray(i + 4, i + 8));
+      if (["eXIf", "tEXt", "zTXt", "iTXt", "tIME"].includes(kind)) return true;
+      if (kind === "IEND") break;
+      i += 12 + ((b[i]! << 24) >>> 0) + (b[i + 1]! << 16) + (b[i + 2]! << 8) + b[i + 3]!;
     }
-    i = end;
+    return false;
   }
-  const body = concat(chunks);
-  const head = new Uint8Array(12);
-  head.set(b.subarray(0, 12));
-  const size = body.length + 4;
-  head[4] = size & 255;
-  head[5] = (size >> 8) & 255;
-  head[6] = (size >> 16) & 255;
-  head[7] = (size >>> 24) & 255;
-  return { bytes: concat([head, body]), removed };
+  if (type === "image/webp") {
+    for (let i = 12; i + 8 <= b.length; ) {
+      const kind = String.fromCharCode(...b.subarray(i, i + 4));
+      if (kind === "EXIF" || kind === "XMP ") return true;
+      const len = (b[i + 4]! | (b[i + 5]! << 8) | (b[i + 6]! << 16) | (b[i + 7]! << 24)) >>> 0;
+      i += 8 + len + (len & 1);
+    }
+  }
+  return false;
 }
 
 function concat(parts: Uint8Array[]): Uint8Array {

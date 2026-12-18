@@ -6,6 +6,7 @@ const GROUPS = (session: string | null): Group[] => [
     title: "Talk",
     rows: [
       ["message sara: <text>", "write to a session of Sara, or to your own"],
+      ["message <text>", "write again to the one you wrote to last"],
       ["reply sara: <text>", "answer the last message"],
       ["task sara: <text>", "a task that Sara's session may run"],
       ["send sara the file a.png", "text, code, pictures, PDF, 10 MB each"],

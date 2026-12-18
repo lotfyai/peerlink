@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.0-rc.17
+
+- **You choose the person one time.** After `peerlink message sara/payments: ...`, a plain `peerlink message <text>` goes to the same person and session. It holds for this conversation; a new one starts with nobody chosen.
+- **A pasted picture is no longer sent as if it were your file.** Your agent program keeps only a changed copy of a pasted picture (smaller, other colours), so the picture that arrived looked different. peerlink now says so and names the exact way: `peerlink send sara the file <path>`. A file that goes by its path arrives byte for byte.
+- **A picture arrives byte for byte.** peerlink took the camera data out of a JPEG, PNG or WebP before it left (and out of a picture from a chat app or a webhook when it arrived). With the camera data went the picture's rotation and its HDR data, so it could look different on the other side. Now nothing is changed; when a photo carries camera data, which can hold its place, the sender is told.
+- **A message typed while your agent works is not lost any more.** It waits, and goes out by itself when the turn ends. Before, peerlink answered "Nothing done" and you had to type it again.
+
 ## 0.3.0-rc.16
 
 - A person with access asks for work, and the agent now does it. In rc.15 it could still answer "the request comes from sara, not from you": peerlink told it two opposite things, and it never heard that you gave this person access. Now peerlink's hook tells the agent what you decided for that person.

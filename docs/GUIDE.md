@@ -18,6 +18,7 @@ Each session is private until its owner shares it:
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
 | `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
+| `peerlink message <text>` | With no name, the text goes to the one this conversation wrote to last (the same person and session). Another conversation starts with nobody chosen. A short name that is nobody (`message omar: ...`) is still refused, so a text never reaches the wrong person. |
 | `peerlink uninvite` | Take an invite link back that nobody used yet (a list when there are several). |
 | `peerlink sessions` | All sessions that are shared with you (online, working or closed), and your own sessions that you share. |
 | `peerlink ask sara for access` | Ask Sara for access. Her peerlink bar shows it beside the sharing status until she answers with `peerlink allow <name>` or `peerlink deny <name>`. |
@@ -61,7 +62,8 @@ Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it: p
 - Allowed: text and code files (valid UTF-8: .md .txt .json .csv .yaml .yml .toml .log .xml .html .css .js .ts .jsx .tsx .py .go .rs .java .kt .swift .rb .php .c .h .cpp .cs .sh .sql), PNG, JPEG, WebP and GIF images, and PDF. The content decides the type, and the extension must match. 10 MB per file.
 - `peerlink save a.png as img/me.png` copies a file that you got into your project. It never replaces a file that is there.
 - Refused: programs, apps, installers, scripts and code files with the executable bit (`chmod -x` removes it), archives, disk images, SVG, office files, folders, unknown or mismatched types, and secret files (also a `.env` renamed to `.txt`).
-- Images lose their location and camera data before they leave your computer, and you are told.
+- A file arrives byte for byte, also a picture: peerlink changes nothing in it, and the receiver checks its SHA-256. A photo keeps its camera data, which can hold the place where it was taken; you are told when you send one.
+- A picture that you **paste** into the prompt is not your file: the agent program keeps only a changed copy of it (smaller, other colours). peerlink does not send that copy. Send the file by its path: `peerlink send sara the file photo.jpg`.
 - Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server (Cloudflare R2) stores only encrypted bytes, deletes each file when it is downloaded, and after 24 hours at the latest.
 - Limits: 50 files a day per person (500 MB), 500 MB waiting for one session, at most 375 MB of it from one person. A file goes out at once, and the receiver gets it only when they ask for it. `files off ali` stops files from Ali in all your sessions; `files on ali` allows them again. `files off` with no name is for one session, so type it in that session, not in a terminal.
 - Links in messages are plain text: the session opens one only if you ask.

@@ -352,7 +352,9 @@ export const register = (on) => {
     }
     const mine = /^peerlink(?:\s+([\s\S]+))?$/i.exec(line);
     const words = mine ? (mine[1] ?? "") : asked && /^(?:yes|no)$/i.test(line) ? line : null;
-    if (words === null || !answers(words) || /\[(?:Pasted text|Image) #\d/.test(text)) return next(e);
+    // (A pasted picture in a message: peerlink itself says that it is only a changed copy. Nothing of it goes to the model to send.)
+    const picture = /\[Image #\d/.test(text) && !/^(?:message|tell|reply|task|send|file)\b/i.test(words ?? "");
+    if (words === null || !answers(words) || /\[Pasted text #\d/.test(text) || picture) return next(e);
     await $.prompt.fill({ text: `/peerlink ${words}`.trim() });
     return next(e);
   });

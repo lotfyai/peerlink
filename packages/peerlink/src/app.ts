@@ -2096,7 +2096,7 @@ export class PeerApp {
     return {
       status: r.status,
       say: answer(done(`${names} sent to ${c.name}, ${sizeText(total)}`), {
-        notes: [`${c.name} decides when to download ${manifests.length === 1 ? "it" : "them"}.`, ...notes.map((n) => `${n.charAt(0).toUpperCase()}${n.slice(1)}, in the copy only.`), refused.length ? `Not sent: ${refused.join("; ")}.` : null],
+        notes: [`${c.name} decides when to download ${manifests.length === 1 ? "it" : "them"}.`, ...notes.map((n) => `${n.charAt(0).toUpperCase()}${n.slice(1)}.`), refused.length ? `Not sent: ${refused.join("; ")}.` : null],
       }),
       msg_id: env.id,
     };
@@ -3488,6 +3488,22 @@ export class PeerApp {
   }
 
   /** Contacts that match the user's words: what find_contact returns. */
+  /**
+   * Who the person wrote to last from this conversation, as they typed it ("sara", "sara/payments", the name of an own
+   * session): "peerlink message <text>" with no name goes there. It belongs to the conversation: a new one has none.
+   */
+  async lastTarget(): Promise<string | null> {
+    if (!isEndpointId(this.session)) return null;
+    const ep = await endpointById(this.session);
+    return ep?.last_to && ep.last_to.conv === (ep.convs?.[0] ?? null) ? ep.last_to.to : null;
+  }
+
+  async rememberTarget(to: string): Promise<void> {
+    const words = oneLine(to, 90);
+    if (!words || !isEndpointId(this.session)) return;
+    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null })).catch(() => {});
+  }
+
   async findContact(words: string): Promise<Record<string, unknown>> {
     const list = (await loadContacts()).filter((c) => !c.blocked);
     const m = nameMatches(list, words);

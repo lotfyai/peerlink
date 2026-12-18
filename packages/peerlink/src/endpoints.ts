@@ -51,6 +51,8 @@ export interface Endpoint {
   carry?: { until: number; codes: string[] };
   /** For the person, at the next start line only (startNews). */
   news?: StartNews;
+  /** Who the person wrote to last from this conversation (`conv`: which one): a typed message with no name goes there. */
+  last_to?: { to: string; conv: string | null };
 }
 
 /** What the start of a session must say once. */

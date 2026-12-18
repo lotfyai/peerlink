@@ -108,14 +108,14 @@ describe("files between contacts", () => {
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
   }, 90_000);
 
-  it("a photo with GPS data: removed before upload, and the sender is told", async () => {
+  it("a photo arrives byte for byte, with its camera data (rotation and HDR data are in there), and the sender is told", async () => {
     const r = await yes(aliApp, "file sara: photo.jpg");
-    expect(r.data.say).toContain("Location and camera data were removed from photo.jpg, in the copy only.");
+    expect(r.data.say).toContain("Photo.jpg keeps its camera data, which can hold the place of the photo: it goes exactly as it is.");
     await until(async () => peerText(payments), (t) => t.includes("Ali sent photo.jpg"));
     const got = await yes(payments, "get photo.jpg");
     const bytes = await fs.readFile(String(got.data.path));
-    expect(bytes.includes("GPS")).toBe(false);
-    expect(bytes.includes("JFIF")).toBe(true);
+    expect(bytes.equals(await fs.readFile(path.join(projectOf(ali, "ali-app"), "photo.jpg")))).toBe(true);
+    expect(bytes.includes("GPS")).toBe(true);
   }, 60_000);
 
   it("a changed byte: the receiver refuses the file, and the sender's timeline says why", async () => {
