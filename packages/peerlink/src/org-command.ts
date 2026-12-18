@@ -156,6 +156,19 @@ export async function colleague(app: SessionApp, words: string, look = false): P
 }
 
 /**
+ * The colleagues of my org list that are no contact yet, for the bare share list: after the contacts, marked, and only
+ * "Ask first" (their keys come from the server until a link checks them). An individual, a paused org, a turn that another
+ * person started, or a list that cannot be read now: none.
+ */
+export async function colleaguesToShare(app: SessionApp): Promise<string[]> {
+  if (app.outsideTurn) return [];
+  const info = await list(app).catch(() => null);
+  if (!info || info.state === "paused") return [];
+  const contacts = await loadContacts();
+  return info.members.filter((m) => m.code !== app.identity.code && !contacts.some((c) => isPerson(c, m.code))).map((m) => m.name);
+}
+
+/**
  * A saved contact has this name, and a colleague with another code has it as a username: peerlink never guesses. (Only with
  * the list that this session has in memory: a name that is a contact starts no look at the list.)
  */

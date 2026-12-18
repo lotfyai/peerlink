@@ -47,7 +47,7 @@ import type { Wish } from "./wish.ts";
 import { rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
-import { askedText, codeLine, colleague, colleagueSaved, orgCommand, orgRow, ownLine as ownsLine, sameName } from "./org-command.ts";
+import { askedText, codeLine, colleague, colleagueSaved, colleaguesToShare, orgCommand, orgRow, ownLine as ownsLine, sameName } from "./org-command.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
 /** Plain words for a message timeline state. */
@@ -1016,14 +1016,16 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   }
   if (!names) {
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
-    // One list for everybody who can get this session: the contacts, then a chat app and a service.
+    // One list for everybody who can get this session: the contacts, the colleagues of my org (Ask first only), then a chat
+    // app and a service.
+    const mates = (await colleaguesToShare(app).catch(() => [] as string[])).slice(0, 12).map((name) => ({ label: `${name} (colleague, Ask first)`, then: `share ${name}` }));
     const others = [
       { label: "A chat app (Claude, ChatGPT)", then: "mcp start" },
       { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
     ];
     return {
       say: `Share "${ep.name}" with whom?`,
-      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: [...open.map((c) => ({ label: c.name, then: `share ${short(c)}` })), ...others] },
+      choose: { question: `Share "${ep.name}" with whom?`, multi: true, options: [...open.map((c) => ({ label: c.name, then: `share ${short(c)}` })), ...mates, ...others] },
     };
   }
   // Another session of mine on this computer ("share with docs"): it is "me" here, with no list (it is my own account).
