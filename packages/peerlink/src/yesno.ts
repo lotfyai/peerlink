@@ -72,7 +72,8 @@ export function questionRows(question: string): [safe: string, yes: string] {
  * Esc closes the list, and the message keeps waiting. `ref`: the end of its id, "AB12CD34".
  */
 export function heldRows(name: string, ref: string): { first?: { label: string }; rows: Answer[] } {
-  return { rows: [{ label: "Allow: let my agent do it", then: `yes #${ref}` }, { label: fit(`Deny: refuse it, and tell ${nm(name)}`), then: `no #${ref}` }] };
+  // (Deny first, and so the marked row: an Enter by accident never lets a stranger's text run.)
+  return { rows: [{ label: fit(`Deny: refuse it, and tell ${nm(name)}`), then: `no #${ref}` }, { label: "Allow: let my agent do it", then: `yes #${ref}` }] };
 }
 
 /** A short id of a question: never the token itself (the agent can read state.json). */
