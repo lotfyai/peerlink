@@ -6,11 +6,21 @@ runs on your computer for it, and how you stop it.
 
 ## When it happens
 
-Only for a sender that has one of the two strong rows in that session: **Always allow** or **It's me**. A sender with
-**Ask first** gets the answer "closed" at once, and so does everybody else. Nothing starts for them.
+Only for a sender that has one of the two strong rows in that session: **Always allow** or **It's me**. That is a person,
+your own session on another computer, or a chat app (your phone: see "From the phone" below). A sender with **Ask first**
+gets the answer "closed" at once, and so does everybody else. Nothing starts for them.
 
-A strong row holds after the window closed. It ends when you unshare, block or remove that person, when you change the row
-to "Ask first", when you start a new conversation in that folder, or when you turn the background work off.
+**When a strong row ends** (one rule for people and chat apps): when you take it away (unshare, block, remove, a change to
+"Ask first", `peerlink mcp stop` for a chat app), when a new conversation starts in that folder, or when peerlink's helper
+of that window is killed and the window did not end in the normal way. A restart of the helper inside an open window (its
+keeper starts it again) does not end it. When the window ends in the normal way, the row goes to the background work, if
+it runs on this computer; with no background work it ends with the window. `peerlink status` says which of the two holds.
+
+How peerlink knows that a window ended in the normal way: while the window is open, the helper keeps a small record of its
+strong rows in `~/.peerlink/wake.json` (who, since when, the keys then; never a message). Claude Code ends peerlink's helper
+in the moment of `/exit` and runs its end hook 2 seconds later: that end hook, which runs only at a normal end, names its
+own process, and only the record of that window is marked. Codex keeps the helper after the window closes, so the helper
+says it itself. A window that is killed has no end hook, so its rows end. The background work never makes a row itself.
 
 A run with no window is exactly as strong as a window. peerlink's hook gives the agent your decision in peerlink's own
 fixed words, the guard checks every tool call, and the refused things stay refused (secret files, the agent's settings and
@@ -18,8 +28,9 @@ hooks, peerlink's files, schedules, other agents, and everything that changes wh
 agent with a switch that allows more than your own setting of that conversation.
 
 **A step that needs your yes is refused.** Nobody is there to answer, so the agent itself refuses what a window would ask
-you. The sender reads which step waits ("the work waits for Bob: `npm publish` needs their yes") when the agent names the
-step. Codex names no step: its sender reads "a step needed Bob's yes, so the work stopped there".
+you, and nothing waits for you afterwards. The sender reads "`npm publish` needed Bob's yes, so it was not done" when the
+agent names the step; Codex names no step, so its sender reads "a step needed Bob's yes, so it was not done". The agent's
+reply, if it wrote one, says what was done.
 
 ## Which agents
 
@@ -29,7 +40,7 @@ Tried with the real programs on 2026-12-18 (a stand-in model, test folders, a lo
 | --- | --- | --- |
 | Claude Code 2.1.352 | yes | `claude -p --resume <id>`. Hooks, guard and peerlink's tools load. A step that would ask is refused by Claude Code (`--permission-prompts none`), and its last line names the step. |
 | Codex 0.178.0 | yes | `codex exec resume <id>`. Hooks, guard and tools load. While Codex's own background program still has the conversation, a second program is refused ("already has an active writer"); peerlink checks this first and then runs through that program (`--remote`). A step that would ask is refused by Codex; no line names it. |
-| OpenCode 2.5.1 | yes | `peerlink opencode run --session <id>` (peerlink's launcher adds its plugin for that run only). The guard and the tools load. A step that would ask is refused, and a line names it. |
+| OpenCode 2.5.1 | **no** | A run with no window loads the guard and the tools, but a window that opens the same conversation during a run does the run's unfinished prompt a second time, and a plain `opencode` window has no peerlink, so nothing can hold it back. A closed OpenCode session stays closed: its senders read "closed". |
 | Antigravity CLI | **no** | In print mode peerlink's helper does not start, and peerlink's own tools are refused ("the mcp permission cannot be asked"). The guard would be off, so a closed Antigravity session stays closed: its senders read "closed". |
 
 Also not possible: a conversation that the agent does not keep on disk, a conversation of an editor or a desktop app that the
@@ -55,8 +66,14 @@ it. `peerlink uninstall` removes it too.
 It starts again at your next login. The computer must be on, awake and logged in. **peerlink never keeps a computer awake**:
 a sleeping computer is "not reachable".
 
-Its memory: 71 MB with 4 closed sessions (measured; Node.js alone is 38 MB, a window's helper is 105 to 155 MB). A test fails
-above 90 MB. `peerlink status` shows the number.
+Its memory: 71 MB with 4 closed sessions (measured; Node.js alone is 38 MB, a window's helper is 105 to 155 MB); 58 to 67 MB
+in the real runs with Claude Code. A test fails above 90 MB. `peerlink status` shows the number. (Where your keys are in a
+key file instead of the system keychain, the service opens that file in a short worker thread: the key derivation needs
+64 MB that would otherwise stay.)
+
+A run that waits for its own long command (a 25-minute build or test) makes progress: a command that the agent started and
+that still runs counts, so only the far limit of 6 hours ends such a run. (Codex through its own background program: its
+commands run there, not below the run, so only its output counts.)
 
 Limits, for your computer's memory and for nothing else: one run at a time for a session (more messages wait and go into the
 same conversation, one after the other), and at most 2 runs at one time on the computer (an agent program is some hundred
@@ -88,19 +105,43 @@ Your own prompt does not start in that time. What each agent does there, tried w
 - Claude Code: both programs write one file with no damage, and the window would not see the run's last answer. So
   peerlink's hook holds your prompt until the run ended, and then asks you to type `/resume` and choose the conversation
   again; after that the window shows all of it.
-- Codex: Codex itself locks the window ("This conversation is open in another app. Close it there and press R").
+- Codex: the run goes through Codex's own background program, which also serves your window: the window shows the run's
+  turn as it works, and Codex sends your prompt only after that turn ended (one writer). peerlink also holds a prompt that
+  comes while the run works.
 - OpenCode: OpenCode would do the run's unfinished prompt a second time. So `peerlink opencode` waits before it starts
   OpenCode while a run works in that folder, says who it works for, and starts when the run ended. A plain `opencode`
   window has no peerlink and is not held back.
+
+## From the phone (a chat app)
+
+A chat app with "It's me" or "Always allow" in a session (`peerlink share with claude chat it's me`) opens that session
+while its window is closed, exactly as a person does. The list in the chat app says `closed, opens when you write`; after
+the message, `opening`, then `works`, then `done`. The answer waits for the chat app, also when you ask in a new chat
+conversation ("is it done?"), until the chat app read it or 24 hours passed. **These answers are in the memory of the
+background program only, never in a file, locked for the chat app (peerlink cannot read them), and they are gone when the
+background program stops** (`peerlink service stop`, a restart of the computer). No file goes to or comes from a closed
+session: open its window for that.
+
+**One honest risk:** a chat model that acts with no tap from you (an "Auto" mode, a research mode, or a web page that it
+read) can now start work in a closed session too, by that agent's own settings. For work from the phone, keep "Needs
+approval" for peerlink's write tools in the chat app.
+
+## After a restart of the computer
+
+The background program starts at your next login (not before: a computer that waits at the login screen after an update is
+"not reachable"). A session is held again only if its window ended in the normal way before the restart: whether each agent
+runs its end hook when the computer shuts down was not tried. If it did not, that session stays closed until you open it.
 
 ## Where a message is
 
 The server stores nothing of it (see [WHAT-THE-SERVER-SEES.md](WHAT-THE-SERVER-SEES.md)). On your computer it is in the
 memory of the background program until the hook of the run took it; then it is in the agent's own conversation, as every
-message in a window. The background program writes no message text to any file. If it dies with a message in its memory, the
+message in a window (and, for a strong row, one line with its start in `~/.peerlink/allowed.log`, as in a window). The background program writes no message text to any file. If it dies with a message in its memory, the
 sender reads that it is not known if the message was read.
 
-**What the server can see more with this feature:** each closed session that can open has a second address at the server,
+**What the server can see more with this feature:** while a window is closed and the background program holds that session
+for a chat app, the server sees that this connection holds that session for these chat apps, with one state word (in its
+memory only, never text, names, rows or folders). And each closed session that can open has a second address at the server,
 with a random name. The server sees that one more address of your account is online, and that a message went to it. It does
 not see which session the address belongs to, and it learns nothing about rows. Only senders with a strong row know the
 address; they learn it end to end. The address changes when a strong row is taken away from anybody, so a former strong
