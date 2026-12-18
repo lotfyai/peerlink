@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // peerlink's part of Claude Code's status line (sessions started with peerlink). Claude Code runs it on
 // almost every update, so it is small: Node's own modules only (no peerlink program, no crypto). It runs
-// the user's own status line first, then adds who can reach this session and one recent item (a notice, the
-// last message, or this session's newest task).
+// the user's own status line first, then adds peerlink's mark: who can write to this session, and one thing that
+// happens now ("peer>● sara · read<link"). The words and their rules are in colors.mjs (barModel, barLine): the
+// same text stands under an answer in Codex and Antigravity.
 import { execFileSync, execSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AZURE, STATUS_COLORS, TASK_WORDS, insideMark, lightBackground, paint } from "./colors.mjs";
+import { BAR_ROOM, STATUS_COLORS, barLine, barModel, lightBackground } from "./colors.mjs";
 
 const sameFolder = (a, real) => {
   try {
@@ -28,17 +29,6 @@ const readJson = (f) => {
 };
 /** Columns of a text with colors in it. */
 const visible = (s) => [...s.replace(/\x1b\[[0-9;:]*m/g, "")].length;
-const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f<>]/g, " ").slice(0, 20);
-/** The last message, in as few words as possible. Read, and all is well: only the time. A word only when it says more. */
-function lastMessage(name, state, when) {
-  const say = (words, color) => ({ who: name, full: `${name} ${words}`, short: words, color });
-  if (["waiting_open", "queued", "closed", "lost"].includes(state)) return say(`waiting ${when.replace(/ ago$/, "")}`, "lost");
-  if (["refused", "failed", "expired"].includes(state)) return say(`not delivered ${when}`, "failed");
-  return say(`${{ done: "", started: "", replied: "answered " }[state] ?? `${wordOf(TASK_WORDS, state)} `}${when}`);
-}
-/** A task in one of these states is over: it stays in the bar for 10 minutes (an open one for an hour). */
-const TASK_OVER = new Set(["done", "replied", "refused", "failed", "expired"]);
-const wordOf = (words, state) => (Object.hasOwn(words, state) ? words[state] : clean(state));
 
 /**
  * Each conversation has its own session: the one that this Claude Code process has (holder), else the one that knows this
@@ -100,11 +90,9 @@ export async function main() {
   } catch {
     /* their command failed: peerlink's part only */
   }
-  // 2. The mark with this session's state and who can write to it, and one recent thing: "peer>● shared with sara · 5m ago<link". A shared
-  // session must never be forgotten.
+  // 2. The mark with this session's state, who can write to it, and one thing that happens now. A shared session must
+  // never be forgotten. No time and no command stand here: they are in "peerlink status" and "peerlink inbox".
   const color = !process.env.NO_COLOR && process.env.TERM !== "dumb";
-  const dim = (t) => (color ? `\x1b[2m${t}\x1b[22m` : t);
-  const palette = STATUS_COLORS[lightBackground() ? "light" : "dark"];
   const byDir = readJson(path.join(home(), "endpoints.json"))?.byDir;
   let ep = byDir?.[path.resolve(dir)];
   try {
@@ -116,104 +104,28 @@ export async function main() {
     /* the folder is gone */
   }
   ep = ofThisWindow(byDir, ep, info.session_id);
-  const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
-  const state = readJson(path.join(home(), "state.json"));
-  // The row of each sender (a strong row is said by its own words; no row: the owner is asked first).
-  const rowOf = (code) => (["always", "me"].includes(ep?.rows?.[code]?.row) ? ep.rows[code].row : null);
-  const open = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked);
-  const nameOf = (code) => clean(contacts.find((c) => c.code === code)?.name ?? code);
-  const shared = open.filter((code) => !rowOf(code)).map(nameOf);
-  const strong = open.filter(rowOf).map((code) => (rowOf(code) === "me" ? `${nameOf(code)} is you` : `${nameOf(code)} always allowed`));
-  // The helper writes run/state-<session>.json (online, working, lost, failed); a helper that is gone: closed.
-  let status = null;
-  const st = ep?.id ? readJson(path.join(home(), "run", `state-${ep.id}.json`)) : null;
-  if (st && typeof st.state === "string" && palette[st.state]) {
-    let alive = false;
+  // The helper writes run/state-<session>.json (its state, a message that waits for a yes, a notice). No file, or a
+  // helper that is gone: peerlink does not run in this conversation.
+  let live = ep?.id ? readJson(path.join(home(), "run", `state-${ep.id}.json`)) : null;
+  if (live && typeof live.state === "string") {
     try {
-      process.kill(Number(st.pid), 0);
-      alive = true;
+      process.kill(Number(live.pid), 0);
     } catch {
-      /* gone */
+      live = null;
     }
-    status = alive ? st.state : "closed";
-  }
-  // What needs the person (it takes the place of the recent item), and an open door for a chat app in two words.
-  let needs = null;
-  let chat = "";
-  // Someone asks for access: beside the sharing status, until it is answered.
-  const asks = (Array.isArray(state?.requests_in) ? state.requests_in : []).filter((r) => r?.state === "pending" && r.quiet !== true && contacts.some((c) => c.code === r.from && !c.blocked));
-  if (asks.length) {
-    const who = clean(contacts.find((c) => c.code === asks.at(-1).from)?.name ?? asks.at(-1).name);
-    needs = { who, full: `${who} asks for access: peerlink requests`, short: "asks for access: peerlink requests" };
-  }
-  // An open door for a chat app is two words, so it is never forgotten. One that came in the last 10 minutes needs a look.
-  const door = ep?.id ? readJson(path.join(home(), "mcp.json"))?.doors?.[ep.id] : null;
-  if (door) {
-    const fresh = Object.values(door.apps ?? {}).filter((a) => Date.now() - Number(a?.at) < 10 * 60_000).at(-1);
-    if (fresh && !needs) needs = { full: `${clean(fresh.name)} is connected now. Not you? peerlink mcp stop` };
-    else chat = "chat open";
-  }
-  // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
-  // message from this computer and its state (one hour), and this session's newest task.
-  const now = Date.now();
-  const ago = (at) => {
-    const mins = Math.max(0, Math.round((now - at) / 60_000));
-    return mins < 1 ? "now" : `${mins}m ago`;
-  };
-  const lastStep = (o) => (Array.isArray(o.timeline) && o.timeline.length ? o.timeline : [{ state: "sent", at: o.sent_at }]).at(-1);
-  const items = [];
-  // A notice (for example "Sara accepted your invite"); on equal times it wins.
-  const n = st?.notice && typeof st.notice.text === "string" && Number.isFinite(st.notice.at) && now - st.notice.at < 600_000 ? st.notice : null;
-  if (n) {
-    const full = String(n.text).replace(/(?:[.,;] (?:To|If) [^:]*)?: peerlink .*$/, "").replace(/[\u0000-\u001f\u007f<>]/g, " ").slice(0, 80);
-    const who = shared.find((x) => full.startsWith(`${x} `));
-    items.push({ at: n.at, who, full, short: who ? full.slice(who.length + 1) : full });
-  }
-  const outgoing = Array.isArray(state?.outgoing) ? state.outgoing : [];
-  // The last message (tasks have their own item below).
-  for (let i = outgoing.length - 1; i >= 0; i--) {
-    const o = outgoing[i];
-    if (!o || typeof o !== "object" || o.task === true) continue;
-    const e = lastStep(o);
-    if (e && Number.isFinite(e.at) && now - e.at < 3_600_000) items.push({ at: e.at, ...lastMessage(clean(o.name), e.state, ago(e.at)) });
-    break;
-  }
-  // This session's newest task (sent from this session, or with no sending session saved): "Sara finished your
-  // task" for 10 minutes after its result came; else its last state, for 10 minutes when it is over, for an
-  // hour while it is open.
-  let task = null;
-  for (const t of outgoing) {
-    if (!t || typeof t !== "object" || t.task !== true) continue;
-    const owner = typeof t.from_session === "string" ? t.from_session : typeof t.from === "string" ? t.from : null;
-    if (owner && ep?.id && owner !== ep.id) continue;
-    const e = lastStep(t);
-    if (!e || !Number.isFinite(e.at)) continue;
-    const r = t.result && typeof t.result === "object" && Number.isFinite(t.result.at) ? t.result : null;
-    const to = clean(t.name ?? t.to);
-    const [at, full, short] = r ? [r.at, `${to} finished your task ${ago(r.at)}`, `finished your task ${ago(r.at)}`] : [e.at, `task to ${to}: ${wordOf(TASK_WORDS, e.state)} ${ago(e.at)}`, `task ${wordOf(TASK_WORDS, e.state)} ${ago(e.at)}`];
-    const item = { at, who: to, full, short };
-    if (now - item.at < (r || TASK_OVER.has(e.state) ? 600_000 : 3_600_000) && (!task || item.at > task.at)) task = item;
-  }
-  if (task) items.push(task);
-  const pick = items.reduce((a, b) => (!a || b.at > a.at ? b : a), null);
-  // Everything stands inside the mark. A short window: first no recent thing, then fewer names. The state, "shared" and
-  // "<link" always stay. A session that is not connected says only that.
-  const room = Number(process.env.COLUMNS) || 0;
+  } else live = null;
+  const model = barModel({
+    ep: ep ?? null,
+    contacts: readJson(path.join(home(), "contacts.json"))?.contacts ?? [],
+    state: readJson(path.join(home(), "state.json")),
+    live,
+    door: ep?.id ? (readJson(path.join(home(), "mcp.json"))?.doors?.[ep.id] ?? null) : null,
+  });
+  // A narrow window gets the shorter forms (colors.mjs barParts); peerlink's part never aims at more than 40 signs.
   const before = own ? `${own} · ` : "";
-  const here = status === null || status === "online" || status === "working";
-  const item = here ? (needs ?? pick) : null;
-  const line = (names, full) => {
-    // No name two times: the person of the recent thing stands last in the list, and only the rest follows.
-    const others = shared.filter((x) => x !== item?.who);
-    const listed = full && others.length < shared.length;
-    const order = listed ? [...others.slice(0, names - 1), item.who, ...others.slice(names - 1)] : shared;
-    const m = insideMark(status, order, { names, color, strong });
-    const text = item && (listed ? item.short : item.full);
-    const words = [m.quiet ? dim(m.words) : m.words, ...(here && full ? [text && (color && item.color ? paint(palette[item.color], text) : text), chat].filter(Boolean) : [])].join(" · ");
-    return `${before}peer>${color ? paint(status ? palette[status] : AZURE, m.sign) : m.sign} ${words}<link`;
-  };
-  const tries = [line(2, true), line(2, false), line(1, false), line(0, false)];
-  process.stdout.write(`${room > 0 ? (tries.find((t) => visible(t) <= room) ?? tries[3]) : tries[0]}\n`);
+  const columns = Number(process.env.COLUMNS) || 0;
+  const room = columns > 0 ? Math.min(BAR_ROOM, Math.max(0, columns - visible(before))) : BAR_ROOM;
+  process.stdout.write(`${before}${barLine(model, { palette: color ? STATUS_COLORS[lightBackground() ? "light" : "dark"] : null, room })}\n`);
 }
 
 // Run directly (Claude Code's statusLine command), not when imported by the peerlink command line.

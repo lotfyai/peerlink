@@ -95,7 +95,9 @@ describe("start, connect, ask, answer, stop", () => {
     const open = await eve.begin();
     claude = await connect(url);
     expect(shop.events).toHaveLength(0); // no turn started
-    expect(await bar("shop")).toContain(" · Claude is connected now. Not you? peerlink mcp stop<link");
+    // The bar names the new app in two words; "peerlink status" has the line that stops it.
+    expect(await bar("shop")).toBe("peer>● not shared · new: Claude<link\n");
+    expect(await typed(shop, "peerlink status")).toMatch(/New chat app: +Claude, connected just now\n[\s\S]*\n {2}To stop it, if it is not you: peerlink mcp stop/);
     expect((await shop.signal({ event: "SessionStart", source: "resume", session_id: shop.conv })) as object).toBeTruthy();
     expect(await eve.connect(open)).toBe(false);
     const late = await new ChatApp(url, "Eve").begin();
@@ -181,7 +183,7 @@ describe("start, connect, ask, answer, stop", () => {
     expect(await typed(api, "sessions")).toMatch(/Your sessions:\n {4}api +this session, open for ChatGPT chat\n {4}shop +.*open for Claude chat/);
     const started = JSON.stringify(await shop.signal({ event: "SessionStart", source: "startup" }));
     expect(started).toContain("Claude can ask this session (chat). To stop it: peerlink mcp stop");
-    expect(await bar("shop")).toMatch(/Claude is connected now|chat open/);
+    expect(await bar("shop")).toMatch(/^peer>● (?:not shared · new: Claude|Claude)<link\n$/);
     // Stop here touches nothing there, and the next start has a new address.
     expect(await typed(shop, "mcp stop")).toMatch(/^✓ No chat app can ask this session now\n\n {2}Claude lost access[\s\S]*new address/);
     expect([401, 200]).toContain((await claude.tool("coding_session_state")).status);

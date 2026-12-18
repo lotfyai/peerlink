@@ -235,7 +235,7 @@ describe("contacts vs session access", () => {
     const ask = await cmd(omarApp, "ask sara for access");
     expect(ask.data.say).toContain("is asked for access");
     // Sara's bar shows it beside the sharing status, until she answers (no alert of the operating system).
-    await until(() => bar(sara), (s) => s.includes("asks for access: peerlink requests"));
+    await until(() => bar(sara), (s) => s.includes(" · Omar asks<link"));
     // It never entered a session.
     for (const p of [payments, frontend, private_]) expect(p.events.filter((e) => /asks to reach|access/i.test(e.content))).toEqual([]);
     const req = await cmd(frontend, "requests");
@@ -248,16 +248,16 @@ describe("contacts vs session access", () => {
     await until(() => statusOf(omarApp), (s) => /You can write to: +sara\/web-ui/.test(s));
     // A second request, denied.
     await cmd(omarApp, "ask sara");
-    await until(() => bar(sara), (s) => s.includes("Omar asks for access"));
+    await until(() => bar(sara), (s) => s.includes("Omar asks"));
     const deny = await cmd(payments, "deny omar");
     expect(deny.data.say).toBe("✓ Omar gets no access\n\n  Only the no is told, nothing else.");
-    expect(await bar(sara)).not.toContain("asks for access");
+    expect(await bar(sara)).not.toContain("asks");
     await until(() => statusOf(omarApp), (s) => /You asked: +Sara: denied/.test(s));
     // "share" answers an open request too (this one is silent: it came soon after a deny).
     await cmd(omarApp, "ask sara");
     await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("allow omar"));
     expect((await cmd(payments, "share with omar always allow")).data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");
-    expect(await bar(sara)).not.toContain("asks for access");
+    expect(await bar(sara)).not.toContain("asks");
     await until(() => statusOf(omarApp), (s) => /You can write to: .*sara\/payments/.test(s));
     await cmd(payments, "unshare omar");
     expect(peerEvents(payments).filter((e) => /Omar/.test(e.meta.from_name ?? ""))).toEqual([]);

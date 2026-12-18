@@ -271,26 +271,32 @@ A message or reply can hold line breaks in two cases: they came in a paste (`mes
 
 ## The sharing bar
 
-A shared session must never be forgotten. Claude Code sessions where peerlink is on show one bar under the prompt input (Claude Code's status line, after the project's shared status line or your own one, if there is one). Everything stands inside peerlink's mark:
+A shared session must never be forgotten. Claude Code sessions where peerlink is on show one bar under the prompt input (Claude Code's status line, after the project's shared status line or your own one, if there is one). Everything stands inside peerlink's mark, in one short line:
 
 ```
-peer>● shared with sara · 5m ago<link
-peer>● shared with sara, ali · waiting 5m<link
+peer>● sara<link
+peer>● sara, ali +2 · read<link
+peer>● ali ask first, sara always<link
+peer>● sara · waits for your yes<link
 peer>● not shared<link
 peer>○ reconnecting<link
+peer>– off<link
 ```
 
-- **The sign is the state of this session.** A green `●` is online, and needs no word. Every other state has its own sign and a word, so nothing depends on the color alone: `◐ working` (a turn runs), `○ reconnecting` (the connection is gone and comes back by itself), `✗ not connected` (`/peer doctor` says why), `– closed`. With `NO_COLOR`, the word `online` is there too.
-- **Who can write to it:** at most two names, then how many more (`+3`).
-- **The last thing, in as few words as possible**, for one hour. Your last message was read: only the time. Else a word: `answered 5m ago`, `waiting 5m`, `not delivered`. The person it is about is the last one in the list, so no name stands two times; somebody who is not in the list has a name there.
-- A notice for you (`sara accepted your invite`) and the result of a task take the same place for 10 minutes. A person who asks for access, and a chat app that wants to connect, stay there until you answer.
-- A short window loses the last thing first, then names. The state and "shared" always stay.
+- **The names after the dot are the people who can write to this session.** At most two names, then how many more (`+2`). A name alone is a person whom you are asked about first. A person with a strong row has its word: `sara always`, `laptop is you`; then a person who is asked first has `ask first` too. A chat app that is connected is a name in this list (`claude chat is you`).
+- **The sign is the state of this session.** A green `●` is online, with no word. Every other state has its own sign and its word, so nothing depends on the color: `○ reconnecting` (the connection is gone and comes back by itself), `✗ not connected` (`/peer doctor` says why), `– off` (peerlink does not run in this conversation: not on yet, or its helper stopped).
+- **One thing that happens now, in at most three words, with no time.** Your last message: `sent`, `delivered`, `read`, `answered`, `waits for a yes` (the other person is asked first), `said no`, `waits` (their session is closed), `not delivered`. A message for you: `wrote` (your agent works on it), `answer sent`. A task: `task started`, `task done`. The person it is about is the last name of the list, so no name stands two times; somebody who cannot write here has the name there (`sara · ali read`).
+- **What needs you** is amber and stays until you answer: `waits for your yes` (`/peer inbox` shows the message), `ali asks` (a person asks for a session), `new: claude chat` (a chat app connected in the last 10 minutes; `/peer status` shows it and the line that stops it). What went wrong is red and stays an hour at most. A good thing (`read`) stays 10 minutes.
+- **No time and no command stand in the bar.** `/peer status` has the time and the session of your last message (`Last message: sara/payments, 5 min ago: delivered`), who waits for your yes, and what to type next.
+- **It stays short.** peerlink's part aims at 40 signs. A name has at most 12 signs. When the line is longer, a good thing goes first, then the names become a number (`5 people (2 always)`: a strong row is always named or counted), then a thing that needs you takes its short form (`your yes?`). The worst case of five people, two strong rows and a message that waits for your yes has 43 signs: `peer>● 5 people (2 always) · your yes?<link`.
 
-peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: peerlink does not change your own Codex footer. In Codex, the start line and the notices below take its place.
+Codex and Antigravity CLI have no bar: the same line stands under each answer of peerlink there (`peer>● sara<link`). An answer that starts with the line of the session itself (`/peer status`, the home screen) has no second line.
+
+peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. peerlink does not change your own Codex footer.
 
 When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. To stop it: /peer unshare". Claude Code and Codex show it when the session starts, Antigravity CLI at your first prompt; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: /peer share with sara".
 
-Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Antigravity CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
+Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") is one line for you at your next prompt ("peerlink: Sara accepted your invite"), never for the model; the Claude Code bar holds its short form for 10 minutes (`sara · accepted`). A long notice is never in the bar. Codex and Antigravity CLI show the line at their next hook. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 
 ### OpenCode: the peerlink tasks list in the sidebar
 

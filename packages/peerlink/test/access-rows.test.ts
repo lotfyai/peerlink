@@ -16,7 +16,7 @@ import { SCREEN_MAX, WAIT_FOR_MODEL, accessOfMessage, barred, grantOf, joinAcces
 import { Asks } from "../src/ask.ts";
 import { wishes } from "../src/wish.ts";
 import { decide } from "../../../plugin/hooks/guard.mjs";
-import { insideMark } from "../../../plugin/hooks/colors.mjs";
+import { barParts } from "../../../plugin/hooks/colors.mjs";
 import { byRow, sessionHead } from "../src/say.ts";
 import { guardDecision } from "../src/opencode-plugin.ts";
 import { antigravityGuard } from "../src/antigravity-hook.ts";
@@ -117,13 +117,16 @@ describe("the row of a sender (access.ts)", () => {
 });
 
 describe("the row in the bar and in the head line of a session", () => {
-  it("ACCESSKIND-013: a strong row has its own words; the people who are asked first stay \"shared with\"", () => {
-    expect(insideMark("online", ["sara"], { strong: [] }).words).toBe("shared with sara");
-    expect(insideMark("online", [], { strong: ["sara always allowed"] }).words).toBe("sara always allowed");
-    expect(insideMark("online", ["ali"], { strong: ["sara always allowed", "laptop is you"] }).words).toBe("shared with ali · sara always allowed · laptop is you");
-    expect(insideMark("online", [], { strong: [] })).toMatchObject({ words: "not shared", quiet: true });
-    // A strong row is never left out when the bar is short (no names).
-    expect(insideMark("online", ["ali", "omar"], { names: 0, strong: ["sara always allowed"] }).words).toBe("shared with 2 people · sara always allowed");
+  it("ACCESSKIND-013: a strong row has its own words in the bar and in the head line; a name alone is a person who is asked first", () => {
+    const inBar = (senders: Array<[string, "always" | "me" | null]>, room?: number) => barParts({ state: "online", senders: senders.map(([name, row]) => ({ name, row })), thing: null }, room);
+    expect(inBar([["sara", null]]).who).toBe("sara");
+    expect(inBar([["sara", "always"]]).who).toBe("sara always");
+    // With a strong row in the line, the person who is asked first has the words too: nobody reads "always" for both.
+    expect(inBar([["ali", null], ["sara", "always"], ["laptop", "me"]], 99).who).toBe("sara always, laptop is you +1");
+    expect(inBar([["ali", null], ["sara", "always"]]).who).toBe("ali ask first, sara always");
+    expect(inBar([])).toMatchObject({ who: "not shared", quiet: true });
+    // A strong row is never left out when the bar is short (no names): it is counted.
+    expect(inBar([["ali", null], ["omar", null], ["sara", "always"]], 10).who).toBe("3 people (1 always)");
     const rows = { a: { row: "always" }, b: { row: "me" }, c: { row: "root" }, d: "always" } as never;
     expect(byRow(["a", "b", "c", "d", "e"], rows, (c) => c.toUpperCase())).toEqual({ asked: ["C", "D", "E"], strong: ["A always allowed", "B is you"] });
     expect(sessionHead("shop", true, ["Eve"], ["Sara always allowed"])).toBe("shop   ● online   shared with Eve, Sara always allowed");

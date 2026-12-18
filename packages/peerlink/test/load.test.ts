@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { insideMark } from "../../../plugin/hooks/colors.mjs";
+import { barModel, barParts, barText } from "../../../plugin/hooks/colors.mjs";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -102,122 +102,84 @@ describe("the monitor is a tail of one file", () => {
 
 describe("inside the mark", () => {
   it("online is a green dot with no word; every other state has its own sign and its word", () => {
-    const m = (state: string | null, shared: string[], o = {}) => ((x) => `${x.sign} ${x.words}`)(insideMark(state, shared, o));
-    expect([m("online", ["sara"]), m("online", []), m(null, ["sara"]), m("working", ["sara"])]).toEqual(["● shared with sara", "● not shared", "● shared with sara", "◐ working, shared with sara"]);
-    expect([m("lost", ["sara"]), m("failed", ["sara"]), m("closed", [])]).toEqual(["○ reconnecting", "✗ not connected", "– closed"]);
-    expect(new Set(["online", "working", "lost", "failed", "closed"].map((s) => insideMark(s, []).sign)).size).toBe(5);
-    // No color: the word is back. Many people: two names, then how many more.
-    expect(m("online", ["sara"], { color: false })).toBe("● online, shared with sara");
-    expect([m("online", ["a", "b", "c", "d", "e"]), m("online", ["a", "b", "c"], { names: 0 })]).toEqual(["● shared with a, b +3", "● shared with 3 people"]);
+    const m = (state: string | null, shared: string[]) => ((x) => `${x.sign} ${x.who}`)(barParts(barModel({ ep: { id: "e1", shares: shared }, contacts: shared.map((name) => ({ name, code: name })), live: state ? { state } : null })));
+    // (A turn that runs is no state of the bar: the agent shows that it works. No helper: peerlink does not run here.)
+    expect([m("online", ["sara"]), m("online", []), m(null, ["sara"]), m("working", ["sara"])]).toEqual(["● sara", "● not shared", "– off", "● sara"]);
+    expect([m("lost", ["sara"]), m("failed", ["sara"]), m("closed", [])]).toEqual(["○ reconnecting", "✗ not connected", "– off"]);
+    expect(new Set(["online", "lost", "failed", null].map((s) => m(s, [])[0])).size).toBe(4);
+    // Many people: two names, then how many more; in a narrow window, a number.
+    expect(m("online", ["a", "b", "c", "d", "e"])).toBe("● a, b +3");
+    expect(barText(barParts(barModel({ ep: { id: "e1", shares: ["a", "b", "c"] }, contacts: ["a", "b", "c"].map((name) => ({ name, code: name })), live: { state: "online" } }), 10))).toBe("peer>● 3 people<link");
   });
 });
 
 describe("the status line is a small script", () => {
-  it("runs with Node's own modules only and prints the same line as before", async () => {
+  it("runs with Node's own modules only and prints peerlink's mark after the person's own line", async () => {
     const src = readFileSync(path.join(HOOKS, "status-line.mjs"), "utf8");
     expect([...src.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1])).toEqual(["node:child_process", "node:fs", "node:os", "node:path", "./colors.mjs"]);
     const home = path.join(tmp, "sl", ".peerlink");
     const proj = path.join(tmp, "sl-proj");
-    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
     await fs.mkdir(proj, { recursive: true });
     await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ v: 1, contacts: [{ name: "Ali", code: "pl-AAAA-AAAA" }] }));
-    await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: ["pl-AAAA-AAAA"] } } }));
+    const shares = (codes: string[]) => fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: codes } } }));
+    const helper = (pid: number | null, state = "online") => (pid === null ? fs.rm(path.join(home, "run", "state-e1.json"), { force: true }) : fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state, pid, at: Date.now() })));
     const cfg = path.join(tmp, "sl-claude");
     await fs.mkdir(cfg, { recursive: true });
     await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo my-own-line" } }));
-    const out = await new Promise<string>((resolve) => {
-      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: cfg, NO_COLOR: "1" } });
-      let o = "";
-      c.stdout.on("data", (d) => (o += d));
-      c.on("close", () => resolve(o));
-      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
-    });
-    expect(out.trim()).toBe("my-own-line · peer>● shared with Ali<link");
-    // Not shared: one dim word (no color here).
-    await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: [] } } }));
-    const none = await new Promise<string>((resolve) => {
-      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), NO_COLOR: "1" } });
-      let o = "";
-      c.stdout.on("data", (d) => (o += d));
-      c.on("close", () => resolve(o));
-      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
-    });
-    expect(none.trim()).toBe("peer>● not shared<link");
-    // With colors, and no helper yet: the dot is peerlink's Azure (#1D7CF2).
-    const colored = await new Promise<string>((resolve) => {
-      const env2 = { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), TERM: "xterm-256color" } as Record<string, string>;
-      delete env2.NO_COLOR;
-      void fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: ["pl-AAAA-AAAA"] } } })).then(() => {
-        const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: env2 });
-        let o = "";
-        c.stdout.on("data", (d) => (o += d));
-        c.on("close", () => resolve(o));
-        c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
-      });
-    });
-    expect(colored).toContain("peer>\x1b[38;2;29;124;242m●\x1b[39m shared with Ali<link");
-    // Online: the dot of the mark is green (#3CCB7F on a dark background), and needs no word.
-    await fs.mkdir(path.join(home, "run"), { recursive: true });
-    await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: process.pid, at: Date.now() }));
-    const withState = await new Promise<string>((resolve) => {
-      const env3 = { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), TERM: "xterm-256color" } as Record<string, string>;
-      delete env3.NO_COLOR;
-      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: env3 });
-      let o = "";
-      c.stdout.on("data", (d) => (o += d));
-      c.on("close", () => resolve(o));
-      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
-    });
-    expect(withState).toContain("peer>\x1b[38;2;60;203;127m●\x1b[39m shared with Ali<link");
-    // A helper that is gone: closed.
-    await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: 999999, at: Date.now() }));
-    const gone = await new Promise<string>((resolve) => {
-      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), NO_COLOR: "1" } });
-      let o = "";
-      c.stdout.on("data", (d) => (o += d));
-      c.on("close", () => resolve(o));
-      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
-    });
-    expect(gone.trim()).toBe("peer>– closed<link");
-    // A narrow window: first no recent thing, then fewer names. The state, "shared" and "<link" always stay.
-    await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ v: 1, contacts: ["Ali", "Sara", "Omar"].map((name, i) => ({ name, code: `pl-AAAA-AAA${"ABC"[i]}` })) }));
-    await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: ["pl-AAAA-AAAA", "pl-AAAA-AAAB", "pl-AAAA-AAAC"] } } }));
-    await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: process.pid, at: Date.now() }));
-    await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ outgoing: [{ id: "1", from: "e1", name: "Ali", sent_at: Date.now(), timeline: [{ state: "replied", at: Date.now() }] }] }));
-    const at = (columns: string) =>
+    const run = (env: Record<string, string | undefined>) =>
       new Promise<string>((resolve) => {
-        const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), NO_COLOR: "1", COLUMNS: columns } });
+        const all = { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), TERM: "xterm-256color", ...env } as Record<string, string>;
+        for (const k of ["NO_COLOR", "COLUMNS"]) if (env[k] === undefined) delete all[k];
+        const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: all });
         let o = "";
         c.stdout.on("data", (d) => (o += d));
         c.on("close", () => resolve(o.trim()));
         c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
       });
-    expect([await at("100"), await at("56"), await at("42"), await at("30")]).toEqual(["peer>● online, shared with Sara, Ali +1 · answered now<link", "peer>● online, shared with Ali, Sara +1<link", "peer>● online, shared with Ali +2<link", "peer>● online, shared with 3 people<link"]);
-    // No name stands two times, in any state: the person of the last thing stands last in the list, and only the rest follows.
+    await shares(["pl-AAAA-AAAA"]);
+    await helper(process.pid);
+    expect(await run({ NO_COLOR: "1", CLAUDE_CONFIG_DIR: cfg })).toBe("my-own-line · peer>● Ali<link");
+    // Not shared: two dim words (no color here).
+    await shares([]);
+    expect(await run({ NO_COLOR: "1" })).toBe("peer>● not shared<link");
+    // With colors. Online: the dot of the mark is green (#3CCB7F on a dark background), and needs no word.
+    await shares(["pl-AAAA-AAAA"]);
+    expect(await run({})).toBe("peer>\x1b[38;2;60;203;127m●\x1b[39m Ali<link");
+    // No helper yet, and a helper that is gone: peerlink does not run in this conversation. One sign and one word, gray and dim.
+    await helper(null);
+    expect(await run({})).toBe("peer>\x1b[38;2;154;160;168m–\x1b[39m \x1b[2moff\x1b[22m<link");
+    await helper(999999);
+    expect(await run({ NO_COLOR: "1" })).toBe("peer>– off<link");
+    // A narrow window: first no good thing, then the names become a number. The sign and "<link" always stay.
+    await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ v: 1, contacts: ["Ali", "Sara", "Omar"].map((name, i) => ({ name, code: `pl-AAAA-AAA${"ABC"[i]}` })) }));
+    await shares(["pl-AAAA-AAAA", "pl-AAAA-AAAB", "pl-AAAA-AAAC"]);
+    await helper(process.pid);
+    await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ outgoing: [{ id: "1", from: "e1", name: "Ali", own: true, sent_at: Date.now(), timeline: [{ state: "replied", at: Date.now() }] }] }));
+    const at = (columns: string) => run({ NO_COLOR: "1", COLUMNS: columns });
+    expect([await at("100"), await at("30"), await at("20")]).toEqual(["peer>● Sara, Ali +1 · answered<link", "peer>● Sara, Ali +1<link", "peer>● 3 people<link"]);
+    // No name stands two times, in any state: the person of the thing stands last in the list.
     const codes: Record<string, string> = { Ali: "pl-AAAA-AAAA", Sara: "pl-AAAA-AAAB", Omar: "pl-AAAA-AAAC" };
-    const bar = async (shares: string[], name: string, state: string, more: { task?: boolean; result?: boolean; notice?: string; asks?: string } = {}) => {
+    const bar = async (people: string[], name: string, state: string, more: { task?: boolean; result?: boolean; notice?: string; asks?: string } = {}) => {
       const t = Date.now() - 5 * 60_000;
-      await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: shares.map((x) => codes[x]) } } }));
-      await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: process.pid, at: Date.now(), ...(more.notice ? { notice: { text: more.notice, at: Date.now() } } : {}) }));
-      await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ outgoing: [{ id: "1", from: "e1", name, task: more.task, sent_at: t, timeline: [{ state, at: t }], ...(more.result ? { result: { at: t } } : {}) }], requests_in: more.asks ? [{ from: codes[more.asks], name: more.asks, state: "pending" }] : [] }));
-      return (await at("200")).replace("peer>● online, ", "").replace("<link", "");
+      await shares(people.map((x) => codes[x]!));
+      await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: process.pid, at: Date.now(), ...(more.notice ? { notice: { text: more.notice, at: Date.now(), who: "Ali", short: "accepted" } } : {}) }));
+      await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ outgoing: [{ id: "1", from: "e1", name, own: true, task: more.task, sent_at: t, timeline: [{ state, at: t }], ...(more.result ? { result: { at: t } } : {}) }], requests_in: more.asks ? [{ from: codes[more.asks], name: more.asks, state: "pending" }] : [] }));
+      return (await at("200")).replace("peer>● ", "").replace("<link", "");
     };
-    expect([await bar(["Ali"], "Ali", "done"), await bar(["Ali"], "Ali", "replied"), await bar(["Ali"], "Ali", "waiting_open"), await bar(["Ali"], "Ali", "refused"), await bar(["Ali"], "Sara", "done")]).toEqual([
-      "shared with Ali · 5m ago", "shared with Ali · answered 5m ago", "shared with Ali · waiting 5m", "shared with Ali · not delivered 5m ago", "shared with Ali · Sara 5m ago",
-    ]);
-    expect([await bar(["Ali", "Sara"], "Ali", "done"), await bar(["Ali", "Sara", "Omar"], "Ali", "done"), await bar(["Ali", "Sara"], "Ali", "done", { notice: "Ali accepted your invite" })]).toEqual([
-      "shared with Sara, Ali · 5m ago", "shared with Sara, Ali +1 · 5m ago", "shared with Sara, Ali · accepted your invite",
-    ]);
-    // A notice without what to type; an open door for a chat app stands after the time, which belongs to the name before it.
-    expect(await bar([], "Ali", "done", { notice: "new session. To share it: peerlink share with ali" })).toBe("not shared · new session");
+    expect([await bar(["Ali"], "Ali", "done"), await bar(["Ali"], "Ali", "replied"), await bar(["Ali"], "Ali", "waiting_open"), await bar(["Ali"], "Ali", "refused"), await bar(["Ali"], "Sara", "done")]).toEqual(["Ali · read", "Ali · answered", "Ali · waits", "Ali · not delivered", "Ali · Sara read"]);
+    expect([await bar(["Ali", "Sara"], "Ali", "done"), await bar(["Ali", "Sara", "Omar"], "Ali", "done"), await bar(["Ali", "Sara"], "Ali", "done", { notice: "Ali accepted your invite" })]).toEqual(["Sara, Ali · read", "Sara, Ali +1 · read", "Sara, Ali · accepted"]);
+    // An open door for a chat app with no app in it is nothing to say: "peerlink status" has it.
     await fs.writeFile(path.join(home, "mcp.json"), JSON.stringify({ v: 1, doors: { e1: { url: "https://x/s/1", until: 0, apps: {} } } }));
-    expect(await bar(["Ali"], "Ali", "done")).toBe("shared with Ali · 5m ago · chat open");
+    expect(await bar(["Ali"], "Ali", "done")).toBe("Ali · read");
     await fs.rm(path.join(home, "mcp.json"));
-    for (const shares of [[], ["Ali"], ["Ali", "Sara"], ["Ali", "Sara", "Omar"]])
+    for (const people of [[], ["Ali"], ["Ali", "Sara"], ["Ali", "Sara", "Omar"]])
       for (const state of ["sent", "delivered", "queued", "started", "done", "replied", "waiting_open", "refused"])
         for (const more of [{}, { task: true }, { task: true, result: true }, { notice: "Ali accepted your invite" }, { asks: "Ali" }]) {
-          const b = await bar(shares, "Ali", state, more);
+          const b = await bar(people, "Ali", state, more);
           for (const n of Object.keys(codes)) expect(b.split(new RegExp(n, "i")).length - 1, b).toBeLessThanOrEqual(1);
+          // No time and no command, in any of them.
+          expect(b, b).not.toMatch(/\d+m\b|\bago\b|peerlink /);
         }
   }, 120_000);
 });

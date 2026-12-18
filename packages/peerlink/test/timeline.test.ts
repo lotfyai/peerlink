@@ -4,10 +4,11 @@
 // The real helpers, a real local relay, and the real plugin hooks (as Claude Code runs them).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { barLine, barModel } from "../../../plugin/hooks/colors.mjs";
 import { nextBarNotice, CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
@@ -91,8 +92,12 @@ describe("message timeline", () => {
     expect(states(tl)).toEqual(["sent", "delivered", "started", "done", "replied"]);
     expect(inOrder(tl)).toBe(true);
     // The status line shows the last message and its state, from this machine only.
+    // (No folder of this test has that session, so the script itself says "off" here; the words come from the real records.)
     const line = execFileSync(process.execPath, [CLI, "status-line"], { env: { ...process.env, PEERLINK_HOME: me.home, CLAUDE_CONFIG_DIR: path.join(me.home, "no-claude"), NO_COLOR: "1" }, encoding: "utf8", input: "" });
-    expect(line).toMatch(/^peer>[●◐] ((online|working), )?(not shared|shared with [^·]+) · (Bob )?answered (now|\d+m ago)<link\n$/);
+    expect(line).toBe("peer>– off<link\n");
+    const records = (name: string) => JSON.parse(readFileSync(path.join(me.home, name), "utf8"));
+    const sent = records("state.json").outgoing.at(-1);
+    expect(barLine(barModel({ ep: { id: sent.from, shares: [] }, contacts: records("contacts.json").contacts, state: records("state.json"), live: { state: "online" } }))).toBe("peer>● not shared · Bob answered<link");
   });
 
   it("busy receiver: delivered, then queued while its session is in another turn, then started when that turn takes it", async () => {

@@ -38,6 +38,7 @@ import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { codexState } from "./codex-state.ts";
+import type { BarLive } from "../../../plugin/hooks/colors.mjs";
 import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
@@ -796,16 +797,22 @@ export class SessionApp extends PeerApp {
     return this.board.get(ref) ?? this.board.list().find((t) => ref.length >= 6 && t.msgId.endsWith(ref));
   }
 
-  /** The newest notice for the person ("Sara accepted your invite"), shown in the bar for 10 minutes. */
-  private barNotice: { text: string; at: number } | null = null;
+  /**
+   * The newest notice for the person ("Sara accepted your invite"). The bar shows its short form for 10 minutes
+   * ("sara · accepted": at most three words, barShort); a notice with no short form is not in the bar.
+   */
+  private barNotice: { text: string; at: number; who?: string; short?: string } | null = null;
   /** Notices for agents with no bar (Codex, Antigravity): shown at the next hook, never to the model. */
   private userNotices: string[] = [];
+  /** Claude Code with its bar: the notices as whole lines for the person at the next prompt (the bar holds no long text). */
+  private lineNotices: string[] = [];
 
   private userNotice(text: string): void {
-    this.barNotice = { text, at: Date.now() };
-    this.writtenState = null;
+    this.barNotice = { text, at: Date.now(), ...barShort(text) };
     this.writeSessionState();
     const agent = this.agentNow;
+    // (A message that waits for a yes is in the bar by itself, and "peerlink inbox" shows it: no second line.)
+    if (agent === "claude-code" && !SAID_BY_THE_BAR.test(text)) this.lineNotices = [...this.lineNotices, text].slice(-10);
     if (agent === "opencode" && this.bridge?.isAttached) {
       // OpenCode: a line in the session that starts no turn (resume: false).
       void this.bridge.inject(`peerlink: ${shown(text, this.rootHere())}.`, { kind: "notice" }).catch(() => {});
@@ -911,16 +918,26 @@ export class SessionApp extends PeerApp {
     return n;
   }
 
+  /**
+   * What this helper knows about its session now, for the bar (colors.mjs barModel): its state, a message that waits
+   * for the person's yes (only the name of its sender: the text never leaves the helper), and the newest notice.
+   */
+  barLive(): BarLive {
+    const first = this.asks.first();
+    const notice = this.barNotice && Date.now() - this.barNotice.at < 10 * 60_000 ? { notice: this.barNotice } : {};
+    return { state: this.sessionState(), ...(first ? { waits: { who: oneLine(first.name).slice(0, 40), more: this.asks.size - 1 } } : {}), ...notice };
+  }
+
   /** run/state-<session>.json for the status bar (read by a small script; written only on a change). */
   private writeSessionState(): void {
-    const state = this.sessionState();
-    if (state === this.writtenState) return;
+    const live = this.barLive();
+    const key = JSON.stringify(live);
+    if (key === this.writtenState) return;
     try {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const notice = this.barNotice && Date.now() - this.barNotice.at < 10 * 60_000 ? { notice: this.barNotice } : {};
       const file = path.join(dir, `state-${this.session}.json`);
-      const text = JSON.stringify({ state, pid: process.pid, at: Date.now(), ...notice });
+      const text = JSON.stringify({ ...live, pid: process.pid, at: Date.now() });
       // In one step (a temp file, then a rename): the bar and the hooks read this file at any moment, and a file that is
       // open for writing is empty for that moment. (Windows refuses a rename over a file that a reader has open: then the plain write.)
       const tmp = path.join(dir, `.tmp-state-${process.pid}`);
@@ -931,7 +948,7 @@ export class SessionApp extends PeerApp {
         rmSync(tmp, { force: true });
         writeFileSync(file, text, { mode: 0o600 });
       }
-      this.writtenState = state;
+      this.writtenState = key;
     } catch {
       /* the bar shows no status */
     }
@@ -940,6 +957,8 @@ export class SessionApp extends PeerApp {
   /** Every 2 s: the status bar state, and a file monitor that starts later (then held messages are announced). */
   private watchFileMonitor(): void {
     let had = false;
+    // (At once too: with no state file the bar says that peerlink does not run in this conversation.)
+    this.writeSessionState();
     const t = setInterval(() => {
       this.writeSessionState();
       const now = this.fileMonitor() !== null;
@@ -994,12 +1013,20 @@ export class SessionApp extends PeerApp {
    * a peerlink command. The model never gets them this way, so no turn needs a guard.
    */
   private async takeWaitingLines(): Promise<{ notices: string[] }> {
-    if (this.agentNow !== "claude-code" || this.channelOn || this.printMode || !this.bridge) return { notices: [] };
+    if (this.agentNow !== "claude-code" || this.printMode || !this.bridge) return { notices: [] };
+    // This window has the bar: a notice is one line for the person here (the bar holds only its short form).
+    const forBar = (): string[] => {
+      const l = this.lineNotices;
+      this.lineNotices = [];
+      return l;
+    };
+    if (this.channelOn) return { notices: forBar() };
     // A monitor needs a moment to connect after the start.
     if ((this.monitorSeen && !this.monitorStopped) || this.bridge.isAttached || this.fileMonitor() !== null) {
       this.userNotices = [];
-      return { notices: [] };
+      return { notices: forBar() };
     }
+    this.lineNotices = [];
     if (Date.now() - this.startedAt < 5000) return { notices: [] };
     const list = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.linesShown.has(h.id)).slice(0, 5);
     const own = this.takeUserNotices();
@@ -2094,7 +2121,7 @@ export class SessionApp extends PeerApp {
   /** Codex: the state of this session under the answer (Claude Code has its bar). A question stays the last line. */
   private async withState(r: { handled: boolean; say?: string; watch?: string }): Promise<{ handled: boolean; say?: string; watch?: string }> {
     if (!r.handled || !r.say || !/^(?:codex|antigravity)$/.test(this.agentLabel() ?? "") || OPEN_QUESTION.test(r.say) || HAS_SESSION_HEAD.test(r.say)) return r;
-    const line = await codexState(this.session, this.connectionInfo().connected).catch(() => null);
+    const line = await codexState(this.session, this.barLive()).catch(() => null);
     return line ? { ...r, say: `${clearLines(r.say)}\n\n${line}` } : r;
   }
 
@@ -3503,7 +3530,16 @@ export function hookArgs(s: HookSignal): string {
   }
 }
 
-/** "Sara (pl-XXXX-XXXX) accepted your invite. To send ..." -> "Sara accepted your invite" (for the bar). */
+/** A notice that the bar says by itself: no second line for the person. */
+const SAID_BY_THE_BAR = / wrote, and waits for your yes\b/;
+
+/** The short form of a notice for the bar, at most three words: "sara accepted your invite" is "sara · accepted". None: not in the bar. */
+export function barShort(text: string): { who?: string; short?: string } {
+  const m = /^(.{1,40}?) accepted your invite\b/.exec(text);
+  return m ? { who: m[1]!, short: "accepted" } : {};
+}
+
+/** "Sara (pl-XXXX-XXXX) accepted your invite. To send ..." -> "Sara accepted your invite" (the notice for the person). */
 export function barNotice(content: string): string {
   const first = (content.split(/\.(\s|$)/)[0] ?? content).replace(/\s*\(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "");
   return first.replace(/: it is "([^"]{1,40})" now$/, ' (it is "$1" now)').slice(0, 80);

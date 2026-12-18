@@ -499,6 +499,9 @@ describe("broken setups print exactly one sentence with the real cause and the f
     await fs.mkdir(home, { recursive: true, mode: 0o700 });
     await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ v: 1, contacts: [{ name: "Ali", code: "pl-AAAA-AAAA", relay: "https://r", sign_pk: "x", box_pk: "y", added_at: 1 }] }));
     await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", name: "p", dir: proj, shares: ["pl-AAAA-AAAA"], created_at: 1 } } }));
+    // (The helper of that session runs: the bar names who can write to it. With no helper it says "off".)
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: process.pid, at: Date.now() }));
     const cfg = path.join(tmp, "sl-claude");
     await fs.mkdir(cfg, { recursive: true });
     await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo my-own-line" } }));
@@ -509,11 +512,13 @@ describe("broken setups print exactly one sentence with the real cause and the f
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect((await bar()).trim()).toBe("my-own-line · peer>● shared with Ali<link");
+    expect((await bar()).trim()).toBe("my-own-line · peer>● Ali<link");
     // The project's shared status line comes before the user's own (as in Claude Code), also when its name has "status-line" in it.
     await fs.mkdir(path.join(proj, ".claude"), { recursive: true });
     await fs.writeFile(path.join(proj, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo team-status-line" } }));
-    expect((await bar()).trim()).toBe("team-status-line · peer>● shared with Ali<link");
+    expect((await bar()).trim()).toBe("team-status-line · peer>● Ali<link");
+    await fs.rm(path.join(home, "run", "state-e1.json"));
+    expect((await bar()).trim()).toBe("team-status-line · peer>– off<link");
   });
 
   it("uninstall when the keys cannot be read: removes nothing and says why; --local removes this computer's part", async () => {

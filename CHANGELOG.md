@@ -11,6 +11,10 @@
 - **The line of an invite is `peer accept <link>`.** Paste it as it is: in a session of any agent (with no slash too) and in a terminal.
 - **Two names in a terminal: `peer` and `peerlink`.** `peer status`, `peer doctor` and `peer accept <link>` run the same program as `peerlink ...`. The Tab key, `doctor` and `uninstall` know both names. Setup never replaces another program named `peer`: if one is on your PATH, setup adds only `peerlink` and says so in one line, and then peerlink's texts say `peerlink`. A text for a terminal shows `peer <word>` only on a computer where the short name exists.
 - In an agent's shell, `peer ...` counts as `peerlink ...` for the guard: a message cannot run it. In a turn that works on a message, a shell command with the word `peer` as a program is refused, also when another tool has that name.
+- **A shorter bar, with no time: `peer>● sara · read<link`.** The names after the dot are the people who can write to this session; a strong row has its word (`sara always`, `laptop is you`). One thing that happens now stands behind them in at most three words (`read`, `answered`, `waits for a yes`, `not delivered`, `wrote`, `answer sent`). What needs you is amber and stays until you answer (`waits for your yes`, `ali asks`, `new: claude chat`). No time, no command and no word "working" or "online" stand in the bar: a green dot is online, `○ reconnecting`, `✗ not connected` and `– off` are the other states. The line aims at 40 signs: a name has at most 12, and many people become a number (`5 people (2 always)`).
+- The time and the session of your last message, who waits for your yes, and a new chat app with the line that stops it are in `/peer status`.
+- Codex and Antigravity show the same line under each answer of peerlink.
+- A notice ("Sara accepted your invite") is one line for you at your next prompt in Claude Code too; the bar holds only its short form (`sara · accepted`).
 - `msg` is a short word for `message`: `/peer msg sara: hi`.
 - `/share` alone is not peerlink: in Claude Code it is Claude Code's own command, and it sends your conversation as a report.
 

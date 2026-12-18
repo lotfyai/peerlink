@@ -80,14 +80,14 @@ describe("Claude Code: a session is one conversation", () => {
     await cmd(sara, `accept ${link}`);
     await shareBoth(first, "sara", sara, "lotfy");
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop/.test(s));
-    expect(await bar("shop", first.conv)).toContain("Sara always allowed");
+    expect(await bar("shop", first.conv)).toContain("peer>● Sara always");
     await first.close();
     // It waits for that conversation.
     const r = await cmd(sara, "message lotfy/shop: for the old one");
     expect(r.data.status, r.text).toBe("queued");
 
-    // Before the new helper starts, the bar of the new window shows nobody.
-    expect(await bar("shop", "a-new-conversation")).toContain("not shared");
+    // Before the new helper starts, the bar of the new window shows nobody: peerlink does not run in that conversation yet.
+    expect(await bar("shop", "a-new-conversation")).toBe("peer>– off<link\n");
     next = await open("shop");
     expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);
     expect(await bar("shop", next.conv)).toContain("not shared");

@@ -80,7 +80,7 @@ describe("notices for the person only", () => {
     expect(await run(path.join(HOOKS, "signal.mjs"), ["Stop", "--codex"], ali.home, { hook_event_name: "Stop", session_id: "thread-1", turn_id: "t-2" })).toBeNull();
   }, 60_000);
 
-  it("Claude Code: the bar shows it for 10 minutes (and no line reaches the agent)", async () => {
+  it("Claude Code: the bar shows its short form for 10 minutes, the next hook shows the whole line to the person one time, and no line reaches the agent", async () => {
     const ali = await person("nb-ali", "Ali", "claude-code");
     const sara = await person("nb-sara", "Sara", "claude-code");
     await connect(ali, sara, "Sara");
@@ -94,7 +94,10 @@ describe("notices for the person only", () => {
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ session_id: ali.p.conv, workspace: { project_dir: proj } }));
     });
-    expect(bar.trim()).toMatch(/^peer>● online, not shared · Sara accepted your invite<link$/);
+    expect(bar.trim()).toBe("peer>● not shared · Sara accepted<link");
     expect(ali.p.events.some((e) => e.content.includes("accepted your invite"))).toBe(false);
+    // The whole notice is one line for the person at the next hook (the bar holds no long text), never for the model.
+    expect(await ali.p.signal({ event: "TakeNotices" })).toEqual({ notices: ["Sara accepted your invite"] });
+    expect(await ali.p.signal({ event: "TakeNotices" })).toEqual({ notices: [] });
   }, 60_000);
 });

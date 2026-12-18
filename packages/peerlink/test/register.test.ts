@@ -214,7 +214,7 @@ describe("the moving dot", () => {
     vi.useFakeTimers();
     try {
       expect(await bar()).toBe("peer>●<link  online");
-      expect(await bar("peer>\u001b[32m●\u001b[39m shared with sara, ali +2 · ali 5m ago<link")).toBe("peer>● shared with sara, ali +2 · ali 5m ago<link");
+      expect(await bar("peer>\u001b[32m●\u001b[39m ali, sara +2 · read<link")).toBe("peer>● ali, sara +2 · read<link");
       await submit("peerlink message sara: hi");
       await vi.advanceTimersByTimeAsync(0);
       const out = await run();
@@ -227,6 +227,39 @@ describe("the moving dot", () => {
       await submit("fix the bug");
       await run();
       expect(redraws).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the mod's StatusLine, every state of the bar: the mark is found in each line, with and without colour, and the words stay as they are", async () => {
+    const { BAR_STATES } = await import("./fixtures/bar-states.ts");
+    const { MARK } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { MARK: RegExp };
+    const { STATUS_COLORS, barLine, barModel } = await import("../../../plugin/hooks/colors.mjs");
+    const draw = async (text: string) => (await hooks["ui.render StatusLine"]!($, { props: { text } }, same)).props.text as string;
+    // The same lines as the terminal bar draws them (bar.test.ts runs the real script for each state).
+    const lines = BAR_STATES.flatMap((s) => [s.text, `my-own-line · ${s.text}`]);
+    const colored = [
+      barLine(barModel({ ep: { id: "e1", shares: ["a"] }, contacts: [{ name: "sara", code: "a" }], live: { state: "online", waits: { who: "sara" } } }), { palette: STATUS_COLORS.dark }),
+      barLine(barModel({ ep: { id: "e1", shares: [] }, contacts: [], live: { state: "lost" } }), { palette: STATUS_COLORS.light }),
+      barLine(barModel({ ep: null }), { palette: STATUS_COLORS.dark }),
+    ];
+    // No dot moves: every line goes through untouched.
+    for (const text of [...lines, ...colored]) expect(await draw(text), text).toBe(text);
+    vi.useFakeTimers();
+    try {
+      for (const text of [...lines, ...colored]) {
+        expect(MARK.test(text), text).toBe(true);
+        await submit("/peer message sara: hi");
+        await vi.advanceTimersByTimeAsync(100);
+        const moved = await draw(text);
+        // Only the place of the sign changes (four spaces around it); every word and every colour is the same.
+        expect(moved, text).not.toBe(text);
+        expect(moved.replace(/(peer>) *((?:\u001b\[[0-9;:]*m)*[●○✗–](?:\u001b\[[0-9;:]*m)*) {0,4}( |<link)/, "$1$2$3"), text).toBe(text);
+        expect([...moved.replace(/\u001b\[[0-9;:]*m/g, "")].length, text).toBe([...text.replace(/\u001b\[[0-9;:]*m/g, "")].length + 4);
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(await draw(text), text).toBe(text);
+      }
     } finally {
       vi.useRealTimers();
     }

@@ -4,4 +4,46 @@ export const TASK_STATUS: Record<string, "online" | "working" | "closed" | "lost
 export const TASK_WORDS: Record<string, string>;
 export function lightBackground(env?: NodeJS.ProcessEnv): boolean;
 export function paint(hex: string, text: string): string;
-export function insideMark(state: string | null, shared: string[], o?: { names?: number; color?: boolean; strong?: string[] }): { sign: string; words: string; quiet: boolean };
+export const BAR_ROOM: number;
+export const BAR_NAME: number;
+export const BAR_GOOD_MS: number;
+export const BAR_WAIT_MS: number;
+export type BarState = "online" | "lost" | "failed" | "off";
+export type BarKind = "need" | "wrong" | "wait" | "good" | "quiet";
+export interface BarSender {
+  name: string;
+  row: "always" | "me" | null;
+}
+export interface BarThing {
+  who: string | null;
+  word: string;
+  kind: BarKind;
+  short?: string;
+  app?: string;
+}
+export interface BarModel {
+  state: BarState;
+  senders: BarSender[];
+  thing: BarThing | null;
+}
+/** The helper's own word about its session (run/state-<session>.json). */
+export interface BarLive {
+  state: string;
+  waits?: { who: string; more?: number };
+  notice?: { text?: string; at: number; who?: string; short?: string };
+  update?: true;
+}
+export interface BarParts {
+  sign: string;
+  state: BarState;
+  who: string;
+  quiet: boolean;
+  thing: { text: string; kind: BarKind } | null;
+}
+export function barName(name: unknown): string;
+export function barModel(from?: { ep?: unknown; contacts?: unknown; state?: unknown; live?: BarLive | null; door?: unknown; now?: number }): BarModel;
+export function barParts(model: BarModel, room?: number): BarParts;
+export function barText(parts: BarParts): string;
+export function barLine(model: BarModel, o?: { palette?: Record<string, string> | null; room?: number }): string;
+export const BAR_SIGN_COLOR: Record<BarState, "online" | "lost" | "failed" | "closed">;
+export const BAR_THING_COLOR: Partial<Record<BarKind, "lost" | "failed">>;

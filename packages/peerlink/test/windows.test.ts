@@ -106,10 +106,11 @@ describe("two windows of Claude Code in one folder", () => {
     await one.waitEvent((x) => x.content === "for the first window");
     expect(two.events.filter((e) => e.content === "for the first window")).toEqual([]);
     // Each bar shows its own sharing; a window that has no session yet shows nobody's.
-    expect(await bar(w1.pid)).toContain("Sara always allowed");
-    expect(await bar(w2.pid)).not.toContain("shared with");
+    expect(await bar(w1.pid)).toContain("peer>● Sara always");
+    expect(await bar(w2.pid)).not.toContain("Sara");
     const w3 = await openWindow();
-    expect(await bar(w3.pid)).toContain("not shared");
+    expect(await bar(w3.pid)).not.toContain("Sara");
+    expect(await bar(w3.pid)).toMatch(/^peer>(?:● not shared|– off)<link\n$/);
     await closeWindow(w3);
     // The Tab key: the other window's session is offered, not this one's.
     const ends = JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8"));

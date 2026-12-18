@@ -133,8 +133,11 @@ const STEPS = 2 * (GAP + 1);
 let dot = null;
 let ticking = null;
 
-/** The mark in peerlink's status line, with the dot in its color. */
-const MARK = /(peer>)((?:\x1b\[[0-9;:]*m)*[●◐○✗–](?:\x1b\[[0-9;:]*m)*)((?: [^<\n]{0,400})?<link)/;
+/**
+ * The mark in peerlink's status line, with the sign in its color: "peer>● sara · read<link" (colors.mjs barLine). The four
+ * signs of the bar: ● online, ○ reconnecting, ✗ not connected, – off.
+ */
+export const MARK = /(peer>)((?:\x1b\[[0-9;:]*m)*[●○✗–](?:\x1b\[[0-9;:]*m)*)((?: [^<\n]{0,400})?<link)/;
 
 /** Nobody wants motion here: a screen reader, Claude Code's own reduced motion, or PEERLINK_MOTION=0. */
 async function still($) {

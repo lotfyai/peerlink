@@ -10,34 +10,26 @@ import { RelayCallError } from "./relay-client.ts";
 import { DEFAULT_GITHUB_INSTRUCTION, createHook, githubRepo, listHooks, revokeHook, rotateHook } from "./hooks.ts";
 import { acceptQuestion, runCommand, webhookQuestion } from "./command.ts";
 import { endpointById } from "./endpoints.ts";
+import { mcpDoorOf } from "./mcp-store.ts";
 import { isPerson, loadContacts, loadState } from "./store.ts";
 import { clearLines, shown } from "../../../plugin/hooks/lib.mjs";
-import { AZURE, STATUS_COLORS, TASK_WORDS, insideMark } from "../../../plugin/hooks/colors.mjs";
+import { AZURE, BAR_SIGN_COLOR, STATUS_COLORS, barModel, barParts } from "../../../plugin/hooks/colors.mjs";
 
-/** Who can reach this session, and the last message: the words of peerlink's status bar. */
-export async function reachText(a: SessionApp): Promise<{ shared: string[]; linked: string[]; last: string | null }> {
+/** Who can reach this session: the names for the answer of the status_bar tool. */
+export async function reachText(a: SessionApp): Promise<{ shared: string[]; linked: string[] }> {
   const clean = (x: string) => x.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20);
   const ep = await endpointById(a.session);
   const contacts = await loadContacts();
   const st = await loadState();
   const shared = (ep?.shares ?? []).filter((code) => !contacts.find((c) => isPerson(c, code))?.blocked).map((code) => clean(contacts.find((c) => isPerson(c, code))?.name ?? code));
   const linked = (st.links ?? []).filter((l) => l.from === a.session).map((l) => clean(l.name));
-  const o = st.outgoing?.at(-1);
-  const e = o ? (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)! : null;
-  let last: string | null = null;
-  if (o && e && Date.now() - e.at < 3_600_000) {
-    const mins = Math.max(0, Math.round((Date.now() - e.at) / 60_000));
-    // The same words as Claude Code's sharing bar (status-line.mjs).
-    const words: Record<string, string> = o.task ? TASK_WORDS : { ...TASK_WORDS, started: "reading", done: "read" };
-    const word = words[e.state] ?? e.state;
-    last = `${clean(o.name)} ${word} ${mins < 1 ? "now" : `${mins}m ago`}`;
-  }
-  return { shared, linked, last };
+  return { shared, linked };
 }
 
 /**
- * Codex's footer (its status line provider, read about once a second): a small UI tree. It never fails:
- * an error would stop Codex's footer until the user picks it again.
+ * Codex's footer (its status line provider, read about once a second): a small UI tree with the text of the bar
+ * (colors.mjs: the same words as Claude Code's status line). It never fails: an error would stop Codex's footer until
+ * the user picks it again.
  */
 let barCache: { at: number; text: string } | null = null;
 async function codexStatusBar(a: SessionApp, snapshot: unknown): Promise<string> {
@@ -46,13 +38,8 @@ async function codexStatusBar(a: SessionApp, snapshot: unknown): Promise<string>
   const mark = (sign: string, color: string, words: string) => ({ type: "row", props: { gap: 0 }, children: [text(["peer>"]), text([sign], color), text([`${words && " "}${words}<link`])] });
   let nodes: unknown[] = [mark("●", AZURE, "")];
   try {
-    const r = await reachText(a);
-    // The state of this session and who can write to it stand inside the mark (as in Claude Code's bar).
-    const state = a.sessionState();
-    const m = insideMark(state, r.shared);
-    const ask = (await loadState()).requests_in?.filter((x) => x.state === "pending" && !x.quiet).at(-1);
-    const item = ask ? `${ask.name.replace(/[\u0000-\u001f\u007f<>]/g, " ").slice(0, 20)} asks for access` : r.last;
-    nodes = [mark(m.sign, STATUS_COLORS.dark[state], [m.words, ...(item && ["online", "working"].includes(state) ? [item] : [])].join(" · "))];
+    const p = barParts(barModel({ ep: await endpointById(a.session), contacts: await loadContacts(), state: await loadState(), live: a.barLive(), door: await mcpDoorOf(a.session).catch(() => null) }));
+    nodes = [mark(p.sign, STATUS_COLORS.dark[BAR_SIGN_COLOR[p.state]], [p.who, p.thing?.text].filter(Boolean).join(" · "))];
     // peerlink's footer replaces Codex's own one: keep the model name when Codex gives it.
     const model = (snapshot as { thread?: { model?: unknown } } | null)?.thread?.model;
     const name = typeof model === "string" ? model : typeof (model as { slug?: unknown })?.slug === "string" ? (model as { slug: string }).slug : null;
