@@ -136,6 +136,21 @@ describe("SEL-020: words that can mean more than one contact", () => {
   }, 60_000);
 });
 
+describe("SEL-021: commands with no name", () => {
+  it("block and remove: the contacts as rows, the first row does nothing", async () => {
+    expect((await typed(anna, "/peer block")).replace(HINT, "")).toBe("Block whom?\n\n    1  Nobody: block nobody\n    2  sara\n    3  sarah");
+    expect(await typed(anna, "/peer 1")).toBe(NONE);
+    expect((await typed(anna, "/peer remove")).replace(HINT, "")).toBe("Remove which contact?\n\n    1  Nobody: remove nobody\n    2  sara\n    3  sarah");
+    expect(await typed(anna, "/peer 1")).toBe(NONE);
+    expect((await json(annaHome, "contacts.json")).contacts).toHaveLength(2);
+  }, 60_000);
+
+  it("allow and deny when nobody asks: a true sentence", async () => {
+    expect(await typed(anna, "/peer allow")).toBe("Nobody asks for access now\n\n  Nothing was changed.");
+    expect(await typed(anna, "/peer deny")).toBe("Nobody asks for access now\n\n  Nothing was changed.");
+  }, 60_000);
+});
+
 describe("SEL-009, SEL-018: a person who asks for access", () => {
   const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: sarah may give work. Done at once, commands too.\n    3  It\'s me: this is my own account. Runs as my prompt.\n    4  No: do not share\n    5  Not now';
   const asks = async () => {
@@ -149,6 +164,9 @@ describe("SEL-009, SEL-018: a person who asks for access", () => {
     expect(await typed(anna, "/peer 5")).toBe("Nothing was changed\n\n  The request still waits for your answer.\n  To answer it later: peerlink inbox");
     // The old word: the same list, and no "New name" line between it and its rows.
     expect((await typed(anna, "/peer requests")).replace(HINT, "")).toBe(SCREEN);
+    // "allow" with no name and one person who asks: the same rows at once.
+    expect((await typed(anna, "/peer allow")).replace(HINT, "")).toBe(SCREEN);
+    expect((await typed(anna, "/peer deny")).replace(HINT, "")).toBe("Say no to whom?\n\n    1  Nobody: change nothing\n    2  sarah: do not share");
     // The row "It's me" is the person's own choice: it is done, with no second question.
     await typed(anna, "/peer inbox");
     expect(await typed(anna, "/peer 3")).toMatch(/^✓ sarah is you in this session\n/);

@@ -789,7 +789,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
   if (first === "deny" && parseAddress(rest1)) return contactRequest(app, rest1, false);
   if (first === "block" || first === "unblock" || first === "remove") {
-    if (!rest1) return { say: `Type the contact's name: peerlink ${first} <name>` };
+    // No name: the contacts as rows ("block more 19": the next ones). A contact with that name wins.
+    const page = /^more\s+(\d{1,4})$/i.exec(rest1);
+    if (!rest1 || (page && !nameMatches(await loadContacts(), rest1).exact.length)) return contactRows(first, page ? Number(page[1]) : 0);
     const who = rest1.replace(/^(?:the\s+)?contact\s+/i, "");
     const addr = parseAddress(who);
     // A code that is not a contact can be blocked too (its contact requests stop).
@@ -849,6 +851,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
   if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed, ownLine);
+  // No name: the people who ask now, as rows (never "allow is not a contact").
+  if (first === "allow" || first === "deny") return whoAsks(app, first);
 
   // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
   // "peerlink hook send" runs where an event happens (a script, a step of GitHub Actions), never in a session.
@@ -1311,6 +1315,41 @@ async function requestRows(app: SessionApp, r: { from: string; name: string }, m
     { label: "Not now", then: "not now inbox" },
   ];
   return { say: question, choose: { question, multi: false, options } };
+}
+
+/**
+ * "allow" or "deny" with no name: who asks now. "allow": one person gets the rows of the request at once (one decision,
+ * one list); several: a row for each, and the rows of that request next. "deny": a row for each person and each code
+ * that wrote; the first row denies nobody.
+ */
+async function whoAsks(app: SessionApp, act: "allow" | "deny"): Promise<Record<string, unknown>> {
+  const pending = ((await loadState()).requests_in ?? []).filter((r) => r.state === "pending");
+  const codes = act === "deny" ? await waitingCodes(app) : [];
+  if (!pending.length && !codes.length) return { say: answer("Nobody asks for access now", { notes: ["Nothing was changed."] }) };
+  if (act === "allow" && pending.length === 1) return requestRows(app, pending[0]!, "");
+  const contacts = await loadContacts();
+  const people = pending.map((r) => {
+    const c = contacts.find((x) => isPerson(x, r.from));
+    return { name: c?.name ?? r.name, who: c ? short(c) : r.name };
+  });
+  if (act === "allow") {
+    const question = "Who may use this session?";
+    return { say: question, choose: { question, multi: false, options: [...people.slice(0, 18).map((p) => ({ label: p.name, then: `allow ${p.who}` })), { label: "Not now", then: "not now inbox" }] } };
+  }
+  const question = "Say no to whom?";
+  const rows = [...people.map((p) => ({ label: `${p.name}: do not share`, then: `deny ${p.who}` })), ...codes.map((code) => ({ label: `${code}: not a contact, delete what they sent`, then: `deny ${code}` }))];
+  return { say: question, choose: { question, multi: false, options: [{ label: "Nobody: change nothing", then: "not now inbox" }, ...rows.slice(0, 19)] } };
+}
+
+/** "block", "unblock" or "remove" with no name: the contacts as rows. The first row does nothing. */
+async function contactRows(act: "block" | "unblock" | "remove", from: number): Promise<Record<string, unknown>> {
+  const all = await loadContacts();
+  const people = act === "block" ? all.filter((c) => !c.blocked) : act === "unblock" ? all.filter((c) => c.blocked) : all;
+  if (!people.length) return { say: act === "unblock" ? "Nobody is blocked" : answer("You have no contacts yet", { next: step("connect with a person", "peerlink invite") }) };
+  const question = act === "block" ? "Block whom?" : act === "unblock" ? "Unblock whom?" : "Remove which contact?";
+  const none = { label: act === "block" ? "Nobody: block nobody" : act === "unblock" ? "Nobody: unblock nobody" : "Nobody: remove nobody", then: "not now" };
+  const rows = people.map((c) => ({ label: c.name, then: `${act} ${short(c)}` }));
+  return { say: question, choose: { question, multi: false, options: [none, ...fitRows(rows, [], from, (next) => `${act} more ${next}`, ROWS - 1)] } };
 }
 
 /** The open access request of this contact gets its answer (none: nothing happens). */
