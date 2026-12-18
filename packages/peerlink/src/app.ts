@@ -4187,9 +4187,13 @@ export class PeerApp {
     // "It's me": the turn is the owner's own (only another sender's text lowers it: access.ts joinAccess), so what it sends
     // goes as from the owner's own prompt. A strong row or a yes: the answer to that one sender goes (the turn's access
     // says no other sender's text is in it; a source that names no sender, as a notice, does not change that).
+    // (A source that names a webhook, or another person for a strong row's turn, still holds it: the helper's own record
+    // did not see that text come, but the hook read it in the prompt. Only a source that names nobody, as a notice or a
+    // line that carries no code, stops counting.)
     const v = this.turnView;
-    if (v.access === "me") return null;
-    if (answerTo !== undefined && (v.access === "allowed" || v.access === "yes") && v.by === answerTo) return null;
+    const hookIn = v.sources.some((x) => x.kind === "hook");
+    if (v.access === "me" && !hookIn) return null;
+    if (answerTo !== undefined && (v.access === "allowed" || v.access === "yes") && v.by === answerTo && !hookIn && !v.sources.some((x) => x.kind === "peer" && x.code !== answerTo)) return null;
     if (answerTo === undefined) return `this turn handles a message from ${this.turnView.from || "a peer"}`;
     if (this.turnView.sources.length && this.turnView.sources.every((s) => s.kind === "peer" && s.code === answerTo)) return null;
     return "this turn also has text from somebody else";
