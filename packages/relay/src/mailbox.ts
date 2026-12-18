@@ -2036,12 +2036,13 @@ export class MailboxBase extends DurableObject<Env> {
       hash, accepter.code, row.payload, row.expires, payload, accepter.sign_pk, accepter.box_pk, relay, theirName ?? null, sealed, now,
     );
     this.setContact(accepter.code, "allowed");
-    await this.tell("invite_accepted", `${accepter.code} accepted your invite.`, MailboxBase.acceptedData(hash, { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, theirs: payload, username: theirName ?? null, name: sealed }), null);
+    await this.tell("invite_accepted", `${accepter.code} accepted your invite.`, MailboxBase.acceptedData(hash, { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, theirs: payload, username: theirName, name: sealed }), null);
     return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload, ...(row.name ? { name: row.name } : {}), ...mine };
   }
 
   private static acceptedData(hash: string, r: { code: string; sign_pk: string; box_pk: string; relay: string; theirs: string; username: string | null | undefined; name?: string | null }): Record<string, string> {
-    return { code: r.code, sign_pk: r.sign_pk, box_pk: r.box_pk, relay: r.relay, payload: r.theirs, token_hash: hash, ...(r.username ? { username: r.username } : {}), ...(r.name ? { name: r.name } : {}) };
+    // (username: null says "this person has no username" on a relay with usernames; no field: a relay without them.)
+    return { code: r.code, sign_pk: r.sign_pk, box_pk: r.box_pk, relay: r.relay, payload: r.theirs, token_hash: hash, ...(r.username !== undefined ? { username: r.username } : {}), ...(r.name ? { name: r.name } : {}) } as Record<string, string>;
   }
 
   /** The inviter's helper at its login: the links of mine that people used, which no helper of mine has taken yet. */
@@ -2050,7 +2051,7 @@ export class MailboxBase extends DurableObject<Env> {
     const rows = this.sql.exec<{ hash: string; code: string; theirs: string | null; sign_pk: string | null; box_pk: string | null; relay: string | null; username: string | null; their_name: string | null; at: number | null }>(
       "SELECT hash, code, theirs, sign_pk, box_pk, relay, username, their_name, at FROM invites_used WHERE seen = 0 AND theirs IS NOT NULL ORDER BY at LIMIT 50",
     ).toArray();
-    return { used: rows.map((r) => ({ ...MailboxBase.acceptedData(r.hash, { code: r.code, sign_pk: r.sign_pk!, box_pk: r.box_pk!, relay: r.relay!, theirs: r.theirs!, username: r.username, name: r.their_name }), at: r.at ?? 0 })) };
+    return { used: rows.map((r) => ({ ...MailboxBase.acceptedData(r.hash, { code: r.code, sign_pk: r.sign_pk!, box_pk: r.box_pk!, relay: r.relay!, theirs: r.theirs!, username: this.usernamesOn() ? r.username : undefined, name: r.their_name }), at: r.at ?? 0 })) };
   }
 
   // ---------------------------------------------------------------- send and deliver

@@ -452,8 +452,8 @@ describe("what the server holds after a day", () => {
     expect([...new Set(chat.kv)].sort()).toEqual(KV_MAY_STAY);
   });
 
-  // The goal of "nothing stored on the server". It fails today; when the list above is empty, take the ".fails" away.
-  it.fails("holds nothing with content, sealed or not", () => {
+  // (The goal of "nothing stored on the server", reached in the join: this is a normal test now.)
+  it("holds nothing with content, sealed or not", () => {
     expect(all.finds).toEqual([]);
   });
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { CLOSE, DEFAULT_LIMITS, HDR_CODE, HDR_SIG, HDR_TIME, PAID_PLAN, leadingZeroBits, powInput, registerMessage, requestMessage, toB64, toHex, ulid, utf8, type Limits } from "@peerlink/protocol";
+import { CLOSE, DEFAULT_LIMITS, HDR_CODE, HDR_SIG, HDR_TIME, PAID_PLAN, leadingZeroBits, powInput, registerMessage, randomBytes, requestMessage, toB64, toHex, ulid, utf8, type Limits } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
 import { codeShard } from "../src/shards.ts";
 import { ORIGIN, call, connect, newClient, newInstance, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, sleep, solvePow, type Client, type Conn, type Frame } from "./helpers.ts";
@@ -213,7 +213,8 @@ describe("H4: a link in the wrong hands", () => {
   it("the owner cancels a link: nobody can use it; only the owner can do that", async () => {
     const [a, b] = [await person(), await person()];
     const ac = await connect(a, "main");
-    const token = async () => ((await ac.req("create_invite", { payload: "p" })).data as { token: string }).token;
+    // (An invite carries a check value, never words: nothing-stored 84e04f1.)
+    const token = async () => ((await ac.req("create_invite", { payload: toHex(randomBytes(32)) })).data as { token: string }).token;
     const [one, two] = [await token(), await token()];
     const bc = await connect(b, "main");
     expect((await bc.req("cancel_invite", { hash: toHex(sha256(utf8(two))) })).data).toEqual({ cancelled: false });
