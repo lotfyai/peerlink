@@ -295,6 +295,11 @@ describe("the bar: the rules", () => {
     const inbox = (minutes: number) => ({ sessions: { [SESSION]: { inbox: { i1: { from: CODES.sara, received_at: now - minutes * 60_000 } } } } });
     // What went wrong (a message that was not delivered 30 minutes ago) comes before the newest good thing.
     expect(model({ outgoing: [out("m1", "ali", "failed", 30)], ...inbox(1) })).toBe("peer>● sara · ali not delivered<link");
+    // A message to a closed session that its background service took: "opening" until a run says more; "not known if read"
+    // when that service stopped with it in its memory (WAKE-006).
+    expect(model({ outgoing: [out("w1", "sara", "delivered", 1, { via_wake: true })] })).toBe("peer>● sara · opening<link");
+    expect(model({ outgoing: [{ ...out("w2", "sara", "delivered", 1, { via_wake: true }), timeline: [{ state: "delivered", at: now - 60_000, note: "It is not known if sara read it." }] }] })).toBe("peer>● sara · not known if read<link");
+    expect(model({ outgoing: [out("w3", "sara", "started", 1, { via_wake: true })] })).toBe("peer>● sara · read<link");
     // A record of an earlier version with the mark of a task is a message like every other one: no word of a task is left.
     expect(model({ outgoing: [out("t1", "sara", "started", 2, { task: true })] })).toBe("peer>● sara · read<link");
     expect(model({ outgoing: [read, out("t2", "sara", "done", 1, { task: true, result: { at: now - 60_000 } })] })).toBe("peer>● sara · read<link");

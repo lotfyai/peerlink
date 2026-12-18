@@ -56,8 +56,11 @@ export function barName(name) {
   return s.length > BAR_NAME ? `${s.slice(0, BAR_NAME - 1).join("")}…` : s.join("");
 }
 
-/** The newest state of a message that this session sent: the word and its kind. `own`: the person's own message (not an answer). */
-function sentWord(last, own) {
+/**
+ * The newest state of a message that this session sent: the word and its kind. `own`: the person's own message (not an
+ * answer). `wake`: it went to the second address of a closed session (the background service of the other computer took it).
+ */
+function sentWord(last, own, wake = false) {
   const note = typeof last.note === "string" ? last.note : "";
   switch (last.state) {
     case "refused":
@@ -74,10 +77,12 @@ function sentWord(last, own) {
     case "closed":
     case "lost":
       return ["waits", "wait"];
-    // (DESIGN-wake: the closed session of the other person opens for the message. No code sets this state yet.)
     case "opening":
       return ["opening", "wait"];
   }
+  // (DESIGN-wake: the closed session of the other person opens for the message: "delivered" there is its service's word.
+  // "It is not known if X read it." is the sender's own note when that service stopped with it: wake-helper notKnownLines.)
+  if (wake && last.state === "delivered") return /^It is not known if /.test(note) ? ["not known if read", "wait"] : ["opening", "wait"];
   if (last.state === "queued" && /^waits for .*yes$/.test(note)) return ["waits for a yes", "wait"];
   if (!own) return ["answer sent", "good"];
   if (last.state === "replied") return ["answered", "good"];
@@ -127,7 +132,7 @@ export function barModel({ ep = null, contacts = [], state = null, live = null, 
     const sent = outgoing.at(-1);
     const e = sent ? lastStep(sent) : null;
     if (e && Number.isFinite(e.at)) {
-      const [word, kind] = sentWord(e, sent.own === true);
+      const [word, kind] = sentWord(e, sent.own === true, sent.via_wake === true);
       things.push({ at: e.at, who: barName(sent.name ?? sent.to), word, kind, for: kind === "good" ? BAR_GOOD_MS : BAR_WAIT_MS });
     }
     // The newest message that came into this session: the agent works on it.
