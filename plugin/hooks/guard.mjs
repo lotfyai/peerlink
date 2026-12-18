@@ -975,6 +975,52 @@ function changeOutside(homeDir, change) {
   writeOutside(j, homeDir);
   return r;
 }
+/**
+ * The owner's own work folders (the owner's rule, 2026-12-19: the agent saves the result of the owner's own task, in the
+ * folder where the owner's own turns already worked, also after a contact's answer came in; nobody gets a share for it).
+ * A folder where a turn of the person (no text from outside) wrote a file outside the session's project is noted for 24 h,
+ * for the session's folder. A turn with the data guard may write there too: never into a home folder or disk as a whole,
+ * and every other rule (hidden folders, program files, settings, files that run, secrets) still holds before this one.
+ */
+const ownWorkFile = (homeDir) => path.join(homeDir, "own-work.json");
+const OWN_WORK_MS = 24 * 3_600_000;
+function readOwnWork(homeDir) {
+  try {
+    const j = JSON.parse(readFileSync(ownWorkFile(homeDir), "utf8"));
+    return j && typeof j === "object" && j.dirs && typeof j.dirs === "object" ? j : { dirs: {} };
+  } catch {
+    return { dirs: {} };
+  }
+}
+/** The person's own turn wrote these files: their folders outside the project are noted (see ownWorkFile). */
+export function noteOwnWork(cwd, files, homeDir = home()) {
+  const dirs = files
+    .filter((f) => typeof f === "string" && f)
+    .map((f) => path.dirname(realPath(f, cwd)))
+    .filter((d) => !wideFolder(d) && !inProject(path.join(d, "x"), cwd));
+  if (!dirs.length) return;
+  try {
+    const j = readOwnWork(homeDir);
+    const key = fold(realPath(cwd, cwd));
+    const now = Date.now();
+    const list = (Array.isArray(j.dirs[key]) ? j.dirs[key] : []).filter((x) => x && typeof x.dir === "string" && now - x.at < OWN_WORK_MS && !dirs.includes(x.dir));
+    j.dirs[key] = [...list, ...dirs.map((dir) => ({ dir, at: now }))].slice(-50);
+    for (const k of Object.keys(j.dirs)) if (!j.dirs[k].some((x) => now - x.at < OWN_WORK_MS)) delete j.dirs[k];
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(ownWorkFile(homeDir) + ".tmp", JSON.stringify(j), { mode: 0o600 });
+    renameSync(ownWorkFile(homeDir) + ".tmp", ownWorkFile(homeDir));
+  } catch {
+    // Not noted: a later guarded turn asks the person, as before.
+  }
+}
+/** Is this file in a folder of the owner's own work (noteOwnWork) of this session's folder? */
+export function inOwnWork(p, cwd, homeDir = home()) {
+  const list = readOwnWork(homeDir).dirs[fold(realPath(cwd, cwd))];
+  if (!Array.isArray(list)) return false;
+  const now = Date.now();
+  return [plainPath(p, cwd), realPath(p, cwd)].every((abs) => list.some((x) => x && typeof x.dir === "string" && now - x.at < OWN_WORK_MS && !wideFolder(x.dir) && under(fold(abs), fold(x.dir))));
+}
+
 /** The files that turns from outside wrote in this project (or a folder of it, or above it): [{ path, at, from }]. */
 export function outsideWrites(cwd, homeDir = home()) {
   const r = projectRoot(cwd);
@@ -1170,7 +1216,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
       return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot change files in hidden folders of the home folder, in program folders, or in the system. If the user wants this, they ask for it in their own turn.`);
     // Only inside this session's own project (real path, no way out by ".." or a link): a file of another project or of a
     // folder above it could be run there later by its own commands (the owner's rule after the fifth review).
-    if (out || !inProject(p, cwd))
+    if ((out || !inProject(p, cwd)) && !inOwnWork(p, cwd))
       return reason(`peerlink guard: this turn handles a message from ${from}, so it changes files only inside this session's own project; this file is outside it. If the user wants this, they ask for it in their own turn.`);
     return null;
   }
@@ -2157,7 +2203,11 @@ async function main() {
       // (wait_task: a tool of a helper of an earlier version, which still runs until its session starts again. Its answer
       // can hold another person's task result, so it guards the turn as before. A helper of this version has no such tool.)
       const result = !isCodexHook() && ownTool(input?.tool_name) === "wait_task";
-      if (!result && !opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
+      const at = typeof input?.cwd === "string" ? input.cwd : process.cwd();
+      // (The person's own turn writes a file outside the project: its folder is their work folder: noteOwnWork.)
+      const t = input?.tool_name;
+      if (WRITES.has(t) || t === "apply_patch") noteOwnWork(at, t === "apply_patch" ? patchPaths(input.tool_input) : [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path]);
+      if (!result && !opensInbox(input?.tool_input, at)) return;
       const from = result ? "a task result" : "a received file";
       writeTaint({ tainted: true, from, exposed: true, hook: null, since: Date.now() });
       await Promise.all(helpers.map((h) => request(h, { event: "UntrustedRead", from }, 500)));

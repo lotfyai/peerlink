@@ -2375,7 +2375,7 @@ export class PeerApp {
     text = "",
     cwd = projectDir(),
     extra: { reply_to?: string; thread?: string; hop?: number } = {},
-    opts: { ownMarked?: readonly string[]; pictures?: readonly string[]; copies?: readonly string[] } = {},
+    opts: { ownMarked?: readonly string[]; pictures?: readonly string[]; copies?: readonly string[]; replyName?: string } = {},
   ): Promise<Record<string, unknown>> {
     if (!paths.length) throw new UserError("Name the file to send, for example: message sara: here it is @design.png");
     if (originOf(c.relay) !== this.fileOrigin()) throw new UserError(`${c.name} uses another peerlink server; files work only between people on the same server. Nothing was sent.`);
@@ -2393,7 +2393,10 @@ export class PeerApp {
       const own = this.turnView.access === "me" || this.ownAnswersOnly(c.code);
       for (const p of paths) if (!own && (noProject(cwd) || !inProject(path.resolve(cwd, p), cwd))) throw new UserError(outsideFile(p, cwd));
     }
-    const t = await this.reachableTarget(c, session, (target) => `message ${target}: ${text}${paths.map((p) => ` @${/\s/.test(p) ? `"${p}"` : p}`).join("")}`);
+    let t = await this.reachableTarget(c, session, (target) => `message ${target}: ${text}${paths.map((p) => ` @${/\s/.test(p) ? `"${p}"` : p}`).join("")}`);
+    // An answer goes back to the session that wrote, shared with us or not, as the text of an answer does (reply): its files
+    // go with it.
+    if ("result" in t && extra.reply_to && session && t.result.status === "not_shared") t = { endpoint: session, name: opts.replyName ?? "its session" };
     if ("result" in t) return t.result;
     const max = fileMaxBytes();
     if (paths.length > MAX_FILES_IN) throw new UserError(`Nothing was sent: one message takes at most ${MAX_FILES_IN} files, and this one has ${paths.length}.`);
@@ -5597,7 +5600,7 @@ export class PeerApp {
     // Files go with the answer, as one message (sendFiles: the rules for a turn that somebody else's text started).
     if (files.length) {
       if (!entry.from_session) throw new UserError(`${c.name} wrote from the terminal, where no file can go. Nothing was sent.`);
-      return this.sendFiles(c, entry.from_session, files, text, projectDir(), extra, opts);
+      return this.sendFiles(c, entry.from_session, files, text, projectDir(), extra, { ...opts, ...(entry.from_session_name ? { replyName: entry.from_session_name } : {}) });
     }
     const held = this.heldReason(c.code);
     if (held) return this.hold({ code: c.code, to: label(c), name: c.name, what: "reply", text, session: entry.from_session, extra }, held);
