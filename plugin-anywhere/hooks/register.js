@@ -167,7 +167,10 @@ async function refresh($) {
     // A list whose rows run at once ("unshare sara", "allow sara") gets a first row that does nothing: the marked one, so
     // Enter at once changes nothing. Not a list that the person narrowed with letters ("/peer stat": Enter is meant for its
     // row), and not a list whose rows only write into the box (the home rows, "message sara:").
-    const rows = !front && found.start >= text.length && found.rows.some((x) => runsAtOnce(x, head)) ? [{ text: "Not now", about: "", none: true }, ...found.rows] : found.rows;
+    // (Block and remove are hard to undo: their list keeps "Not now" first also when the person narrowed it with letters,
+    // so one Enter never blocks or removes: register.test "Not for what is hard to undo".)
+    const hard = new RegExp(`^${R}\\s+(?:block|remove)\\b`, "i").test(text);
+    const rows = !front && (found.start >= text.length || hard) && found.rows.some((x) => runsAtOnce(x, head)) ? [{ text: "Not now", about: "", none: true }, ...found.rows] : found.rows;
     menu = { text, head, rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
     if (front) void ask4states($);
   }
