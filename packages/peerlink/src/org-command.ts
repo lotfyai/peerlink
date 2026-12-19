@@ -38,7 +38,12 @@ export async function orgCommand(app: SessionApp, words: string, typed: boolean)
   const id = app.identity;
   if (!w || /^all$/i.test(w)) {
     if (app.outsideTurn) return { say: OUTSIDE };
-    return { say: (await orgReport(id, /^all$/i.test(w), asker(app))).say };
+    const r = await orgReport(id, /^all$/i.test(w), asker(app));
+    // (The list that "org" just read goes to the window's share list too: keepColleagues. The tour: after "/peer org",
+    // "/peer share" still had no row for the colleague.)
+    const seen = cachedList(id);
+    if (seen) await keepColleagues(app, seen).catch(() => {});
+    return { say: r.say };
   }
   if (/^prove$/i.test(w)) {
     if (app.outsideTurn) return { say: OUTSIDE };
