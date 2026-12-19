@@ -1167,20 +1167,16 @@ export class MailboxBase extends DurableObject<Env> {
   // objects (one request); the objects only pass it on, so they are awake for milliseconds.
 
   /** The sender's helper sends files with a message: the files of one day are counted first (the server keeps none of them). */
-  private async fileOffer(args: Record<string, unknown>): Promise<{ sent_today: number; per_day: number } | { left: number; resets: string }> {
+  private async fileOffer(args: Record<string, unknown>): Promise<{ ok: true }> {
     await this.month(FILES, "new files");
     const n = Number(args.n);
     const bytes = Number(args.bytes ?? 0);
     if (!Number.isInteger(n) || n < 1 || n > 50 || !Number.isFinite(bytes) || bytes < 0 || bytes > n * this.limits.maxFileBytes) throw new RelayError(400, "bad_request", "n or bytes is not valid");
-    const dayKey = `files:${utcDay()}`;
-    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
-    // (Before anything is read or sent: how many are left today. Nothing is counted.)
-    if (args.dry === true) return { left: Math.max(0, this.limits.filesPerPersonDay - today), resets: MailboxBase.nextUtcMidnight() };
-    if (today + n > this.limits.filesPerPersonDay)
-      throw new RelayError(429, "files_limit", `you already sent ${today} files today, the most for one day; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
-    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = n + ?", dayKey, n, Date.now() + 2 * 24 * 3600 * 1000, n);
-    return { sent_today: today + n, per_day: this.limits.filesPerPersonDay };
+    // No count of files a day (the owner, 2026-12-19): a file goes from one helper to the other, end to end, and this server
+    // keeps none of it. The month's step above still guards the cost of the whole server.
+    return { ok: true };
   }
+
 
   /** The receiver asks for the pieces of a file, from piece `at` on. */
   private async fileWant(args: Record<string, unknown>, att: Attachment | null): Promise<{ status: string }> {
@@ -1227,8 +1223,6 @@ export class MailboxBase extends DurableObject<Env> {
     if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(n) || n < 1 || n > MAX_PIECES || !Number.isInteger(i) || i < 0 || i >= n) throw new RelayError(400, "bad_request", "id, session, i or n is not valid");
     if (data.length > PIECE_B64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new RelayError(413, "too_large", `a piece is at most ${FILE_PIECE_BYTES} bytes`);
     if (to === me.code || this.contactState(to) !== "allowed") return { passed: false };
-    // (The bytes of files that one person passes on in a day: as many as the files of a day can have.)
-    this.spend("file_bytes", Math.floor((data.length * 3) / 4), this.limits.maxFileBytes * this.limits.filesPerPersonDay);
     return again(async () => this.other(to).filePiece(me.code, session, id, i, n, data));
   }
 

@@ -24,8 +24,6 @@ export interface Limits {
   maxSessions: number;
   /** Files: plaintext bytes per file (the relay allows the encryption overhead on top). */
   maxFileBytes: number;
-  /** Files one person may send per UTC day (each upload start counts; a re-send counts again). */
-  filesPerPersonDay: number;
   /** Bytes waiting (not downloaded) for one session; new files to it are refused above this. */
   waitingBytesPerSession: number;
   /** Bytes stored in the file bucket at any time. */
@@ -192,7 +190,6 @@ export const DEFAULT_LIMITS: Limits = {
   powBits: 20,
   maxSessions: 10,
   maxFileBytes: 10_000_000,
-  filesPerPersonDay: 500,
   waitingBytesPerSession: 500_000_000,
   // (R2 is free up to 10 GB for the whole account.)
   bucketBytes: 5_000_000_000,

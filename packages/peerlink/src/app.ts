@@ -2721,7 +2721,7 @@ export class PeerApp {
     const lines: string[] = [];
     const keep: FileIn[] = [];
     const max = fileMaxBytes();
-    // (One person can send 500 files a day. More entries than that are no files.)
+    // (One message carries at most MAX_FILES_IN files. More entries than that are no files.)
     for (const m of files.slice(0, MAX_FILES_IN)) {
       // The same message again after a stop in the middle: its file is here already.
       if ((st.files_in ?? []).some((x) => x.id === m?.id && x.session === this.session)) {
