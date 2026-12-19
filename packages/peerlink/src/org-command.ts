@@ -48,9 +48,18 @@ export async function orgCommand(app: SessionApp, words: string, typed: boolean)
   if (leave) {
     // It takes something away, as unshare does: never in a turn that a text from outside started.
     if (!app.isTypedClosing(`org ${w}`)) app.assertUserTurn("leaving the org");
-    return { say: (await orgLeave(id, leave[1] ?? null)).say };
+    const r = await orgLeave(id, leave[1] ?? null);
+    // (The window's share list has no colleague of the org that I left.)
+    if (!leave[1]) await updateState((s) => void delete s.colleagues).catch(() => {});
+    return { say: r.say };
   }
   if (/^leave\b/i.test(w)) return { say: answer(failed("Type one username, or none"), { next: step("leave the org", "peerlink org leave") }) };
+  // A word with no "@" near a word of org ("leav", "prove", "all"): its line, not "This is not a mail address" (the tour).
+  if (!w.includes("@")) {
+    const word = w.split(/\s+/)[0]!.toLowerCase();
+    const near = ["leave", "prove", "all"].find((x) => word.length >= 3 && (x.startsWith(word) || word.startsWith(x.slice(0, 3))) && word !== x);
+    if (near) return { say: answer(failed(`peerlink org does not know "${word.slice(0, 20)}"`), { next: `Did you mean: peerlink org ${near}` }) };
+  }
   // Everything else is an address (also one with a wrong form): the agent never handles it.
   if (!typed) return { say: NOT_TYPED };
   app.assertUserTurn("joining an org");
@@ -117,7 +126,11 @@ async function list(app: SessionApp, notice = false): Promise<OrgInfo | null> {
   const had = cachedList(app.identity);
   if (had) return had;
   try {
-    return await orgNow(app.identity, { ...(asker(app) ? { ask: asker(app)! } : {}), ...(notice ? { notice } : {}) });
+    const info = await orgNow(app.identity, { ...(asker(app) ? { ask: asker(app)! } : {}), ...(notice ? { notice } : {}) });
+    // (The window's share list reads files only: the colleagues who are no contact go there too, the tour: "/peer share"
+    // had no row for sara of the same org.)
+    if (info) void keepColleagues(app, info).catch(() => {});
+    return info;
   } catch (e) {
     if (!notice && e instanceof RelayCallError && e.code === "org_list_limit") throw new UserError(listLimitText(Number(e.message)));
     return null;
@@ -253,3 +266,12 @@ export async function orgRow(app: SessionApp): Promise<string | null> {
   return others === null ? shownDomain(m.domain) : `${shownDomain(m.domain)}, you and ${others} ${others === 1 ? "other" : "others"}`;
 }
 
+
+/** The usernames of my org that are no contact yet, for the share list of a window (state.json colleagues). */
+async function keepColleagues(app: SessionApp, info: OrgInfo): Promise<void> {
+  const contacts = await loadContacts();
+  const names = info.state === "paused" ? [] : info.members.filter((m) => m.code !== app.identity.code && !contacts.some((c) => isPerson(c, m.code))).map((m) => m.name).slice(0, 200);
+  await updateState((s) => {
+    s.colleagues = { names, at: Date.now() };
+  });
+}

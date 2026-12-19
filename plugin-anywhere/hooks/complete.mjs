@@ -141,6 +141,8 @@ export function namesFrom({ contacts, state, endpoints, here }) {
     // This session, for the home screen: its name, who can write to it, and what waits in it.
     me: me ? { id: me.id, name: String(me.name), shared: people.filter((c) => !c.blocked && list(me.shares).includes(c.code)).map((c) => c.name) } : null,
     waits: list(state?.held).filter((h) => h?.session === here && h.meta?.kind !== "system").map((h) => String(h.meta?.from_name ?? h.name ?? "")),
+    // The colleagues of my org who are no contact yet (the helper writes them when it reads the org list).
+    colleagues: list(state?.colleagues?.names).filter((n) => typeof n === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/i.test(n) && !people.some((c) => low(c.name) === low(n))).map(low),
   };
 }
 
@@ -229,6 +231,7 @@ export function complete(before, names, { terminal = false } = {}) {
       // app stands with its name; the row "mcp" connects a new one.) ("share sara"; the older "share with sara" is read the same.)
       return rows(rest.replace(/^with +/i, ""), [
         ...plain(people.filter((c) => !c.shared)),
+        ...list(names.colleagues).map((n) => ({ text: n, about: "colleague, Ask first" })),
         ...chats(false),
         ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.word)).map(({ text, more, line, about }) => ({ text: more && list(names.chats).length ? more : text, line, about })),
       ]);
