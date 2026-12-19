@@ -50,9 +50,9 @@
     // The day on which your paid month starts (Cloudflare dashboard > Manage Account > Billing).
     "BILLING_DAY": "25",
     // Dollars above the plan that the relay may use before it slows down. 1 dollar is about 6.7 million more object requests.
-    // The public relay allows 5 (its owner's choice): then a small attack cannot stop the service for a day. Cloudflare's own
-    // spending limits stay the hard end behind it.
-    "EXTRA_USD": "5",
+    // The public relay allows 0 (its owner's choice, 2026-12-19: "this tool is free, no cost for me"): it slows down in its
+    // steps before the amounts of the $5 plan end, and never spends a dollar more.
+    "EXTRA_USD": "0",
     // "on": usernames, webhooks, invites and MCP addresses are also written in the one object of the older relay, so that
     // "wrangler rollback" loses nothing. Needed only for some weeks after the first deploy of src/shards.ts (docs/CAPACITY.md).
     "DIRECTORY_MIRROR": "on",
