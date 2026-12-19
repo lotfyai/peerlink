@@ -75,7 +75,8 @@ export const SERVICES: readonly Service[] = [
   },
   { word: "other", name: "Another service or your own script (you sign with curl)", provider: "hmac-sha256" },
 ];
-const serviceOf = (word: string): Service | undefined => SERVICES.find((s) => s.word === word.toLowerCase());
+// ("script" and "own": the words people use for "other": the tour typed "webhook start script ci".)
+const serviceOf = (word: string): Service | undefined => SERVICES.find((s) => s.word === (/^(?:script|own)$/i.test(word) ? "other" : word.toLowerCase()));
 
 /**
  * What happens to an event when the session of its webhook is closed. The peerlink server keeps nothing, and it answers each
@@ -163,9 +164,31 @@ export async function webhookCommand(app: SessionApp, rest: string, list: boolea
   // "webhook test ci [event]", and "webhook ci test [event]".
   if (/^test$/i.test(verb)) return testEvent(app, more[0], more[1]);
   if (/^test$/i.test(more[0] ?? "") && (await localHook(verb.toLowerCase()))) return testEvent(app, verb, more[1]);
-  // "webhook github": the details of a webhook that exists. A new name: a webhook for the person's own script.
+  // "webhook github": the details of a webhook that exists.
   if (more.length === 0 && (await localHook(verb.toLowerCase()))) return details(app, verb.toLowerCase(), byPerson);
-  return signed(app, rest, byPerson);
+  // Any other word makes nothing: a typo must never open a way into the session (the tour: "webhook tset ci" made a
+  // webhook "tset-ci"). A new webhook comes only from "webhook start".
+  return unknownWebhook(app, verb, more);
+}
+
+/** "webhook tset ci", "webhook xyz": the nearest word of webhook, or the webhooks that exist and the step to make one. */
+async function unknownWebhook(app: SessionApp, verb: string, more: string[]): Promise<Say> {
+  const w = verb.toLowerCase().slice(0, 30);
+  const dist = (a: string, b: string): number => {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array<number>(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0]![j] = j;
+    for (let i = 1; i <= a.length; i++)
+      for (let j = 1; j <= b.length; j++) {
+        d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
+      }
+    return d[a.length]![b.length]!;
+  };
+  const near = w.length >= 3 ? ["start", "stop", "test", "rotate", "list", "off", "resume"].find((x) => dist(w, x) <= 1) : undefined;
+  if (near) return { say: answer(failed(`peerlink webhook does not know "${w}"`), { next: `Did you mean: peerlink webhook ${[near, ...more].join(" ")}` }) };
+  const here = (await listHooks(app)).filter((h) => h.session === app.session).map((h) => String(h.name));
+  const what = [verb, ...more].join(" ").slice(0, 40);
+  return { say: answer(failed(`No webhook "${what}"`), { notes: [here.length ? `Webhooks here: ${here.join(", ")}.` : null], next: step("make one", "peerlink webhook start") }) };
 }
 
 const mine = async (app: SessionApp): Promise<{ here: string[]; elsewhere: number }> => {
