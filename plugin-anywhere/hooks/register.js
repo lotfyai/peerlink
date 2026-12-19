@@ -184,7 +184,8 @@ async function ask4states($) {
   statesAt = Date.now();
   try {
     const text = (await answer($, "sessions")) ?? "";
-    states = new Map([...text.matchAll(/^ {4}(\S+\/.+?) {3,}([●○] \S+)/gm)].map((m) => [m[1].toLowerCase(), m[2]]));
+    // (The state word only: "● online", not "● online," of a line that goes on.)
+    states = new Map([...text.matchAll(/^ {4}(\S+\/.+?) {3,}([●○] [^\s,;]+)/gm)].map((m) => [m[1].toLowerCase(), m[2]]));
     if (menu?.front) {
       menu = { ...menu, rows: homeRows(await load($), states) };
       $.ui.invalidate("ui.render");
