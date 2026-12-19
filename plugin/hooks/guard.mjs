@@ -2506,6 +2506,8 @@ export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homed
     }
   }
   const received = [...new Set([receivedHome(), real(receivedHome())])];
+  // This user's own temp folder (/var/folders/../T), where mktemp and the tools write; never a shared one.
+  const temps = [...new Set([os.tmpdir(), process.env.TMPDIR].filter((d) => typeof d === "string" && d.length > 8 && !/^\/(?:private\/)?tmp\/?$/.test(d)).flatMap((d) => [d, real(d)]))];
   // Each folder above a project or a tool folder: its own entry only (a path through it), never what is in it.
   const ancestors = new Set();
   for (const p of [...projects, ...tools, ...caches, ...received, path.join(userHome, ".gitconfig")]) for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) ancestors.add(d);
@@ -2519,7 +2521,8 @@ export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homed
     // that a later program of the person would run). The owner: "even the commands: the project only".
     "(deny file-write*)",
     // (/dev: only what a program writes to itself, never another terminal's device.)
-    `(allow file-write* ${[...projects, ...caches].map((d) => `(subpath ${q(d)})`).join(" ")} (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd"))`,
+    // (Temp: only this user's own temp folder ($TMPDIR), not /private/tmp, which every program of the Mac shares.)
+    `(allow file-write* ${[...projects, ...caches, ...temps].map((d) => `(subpath ${q(d)})`).join(" ")} (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd"))`,
     // No unix socket: not the person's tmux or screen (keys typed into their own terminal, outside these walls), not an
     // agent's socket (ssh-agent, peerlink's helper).
     "(deny network-outbound (remote unix-socket))",
