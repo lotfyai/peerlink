@@ -75,6 +75,8 @@ import { DEFAULT_LIMITS, usernameOf, type FileManifest } from "@peerlink/protoco
 
 /** Largest file (plaintext): the relay's setting; PEERLINK_MAX_FILE_BYTES for tests. */
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
+/** A file between two people (end to end, in pieces): limits.peerFileBytes. Files from outside keep fileMaxBytes. */
+const peerFileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.peerFileBytes;
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
 import { HookEvents } from "./hook-events.ts";
 import { ANSWER_WORDS, and, answer, asQuestion, done, failed, leftPeerlink, notShared, off, on, step, waits, type Row } from "./say.ts";
@@ -2408,7 +2410,7 @@ export class PeerApp {
     // go with it.
     if ("result" in t && extra.reply_to && session && t.result.status === "not_shared") t = { endpoint: session, name: opts.replyName ?? "its session" };
     if ("result" in t) return t.result;
-    const max = fileMaxBytes();
+    const max = peerFileMaxBytes();
     if (paths.length > MAX_FILES_IN) throw new UserError(answer(failed(`Not sent: at most ${MAX_FILES_IN} files in one message`), { notes: [`This one has ${paths.length}. Send the rest in another message.`] }));
     // The count of the day first, before any file is read (a message that would go over it sends nothing).
     {
@@ -2448,7 +2450,7 @@ export class PeerApp {
     text: string,
     extra: { reply_to?: string; thread?: string } = {},
   ): Promise<Record<string, unknown>> {
-    const max = fileMaxBytes();
+    const max = peerFileMaxBytes();
     if (Buffer.byteLength(text, "utf8") > max) throw new UserError(`This text is ${textSize(text)}. The most is ${sizeText(max)}. Nothing was sent.`);
     if (originOf(c.relay) !== this.fileOrigin())
       throw new UserError(`Nothing was sent: this text is ${textSize(text)}, too long for a contact on another peerlink server.`);
@@ -2725,7 +2727,7 @@ export class PeerApp {
     const st = await loadState();
     const lines: string[] = [];
     const keep: FileIn[] = [];
-    const max = fileMaxBytes();
+    const max = peerFileMaxBytes();
     // (One message carries at most MAX_FILES_IN files. More entries than that are no files.)
     for (const m of files.slice(0, MAX_FILES_IN)) {
       // The same message again after a stop in the middle: its file is here already.
@@ -2948,7 +2950,7 @@ export class PeerApp {
           this.progress?.(`Downloading ${f.name} (${sizeText(Math.min(gotBytes, f.size))} of ${sizeText(f.size)})`, gotBytes, f.manifest.csize);
         }
       };
-      const r = await downloadFile(f.manifest, { msgId: f.msg_id, maxBytes: fileMaxBytes(), cipher: () => this.pullLive(f, onBytes) });
+      const r = await downloadFile(f.manifest, { msgId: f.msg_id, maxBytes: peerFileMaxBytes(), cipher: () => this.pullLive(f, onBytes) });
       // Saved here first: if the connection drops now, the file is not lost (the relay keeps its copy for 24 hours).
       await updateState((s) => {
         const x = (s.files_in ?? []).find((y) => y.id === f.id && y.session === f.session);

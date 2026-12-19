@@ -22,8 +22,14 @@ export interface Limits {
   powBits: number;
   /** Open sessions (WebSocket logins) of one person at the same time. */
   maxSessions: number;
-  /** Files: plaintext bytes per file (the relay allows the encryption overhead on top). */
+  /** Files from outside (a chat app, a webhook): plaintext bytes per file (the relay allows the encryption overhead on top). */
   maxFileBytes: number;
+  /**
+   * A file between two people's sessions: it goes end to end in pieces, and the server keeps none of it (the owner,
+   * 2026-12-19: "remove the file limitation"). What is left is the memory of the two computers: the whole file is in
+   * memory while it is sealed and while it is opened.
+   */
+  peerFileBytes: number;
   /** Bytes waiting (not downloaded) for one session; new files to it are refused above this. */
   waitingBytesPerSession: number;
   /** Bytes stored in the file bucket at any time. */
@@ -190,6 +196,7 @@ export const DEFAULT_LIMITS: Limits = {
   powBits: 20,
   maxSessions: 10,
   maxFileBytes: 10_000_000,
+  peerFileBytes: 1_000_000_000,
   waitingBytesPerSession: 500_000_000,
   // (R2 is free up to 10 GB for the whole account.)
   bucketBytes: 5_000_000_000,

@@ -137,7 +137,8 @@ const MAX_INVITE_HOURS = 24 * 7;
 const sealedName = (v: unknown): string | null => (typeof v === "string" && v.length >= 56 && v.length <= 200 && /^[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : null);
 /** A file between two sessions, in pieces through the open connections (fileWant). */
 const PIECE_B64 = Math.ceil(FILE_PIECE_BYTES / 3) * 4;
-const MAX_PIECES = 64;
+/** The pieces of one file between people: as many as its largest size takes (limits.peerFileBytes). */
+const maxPieces = (bytes: number): number => Math.ceil(bytes / FILE_PIECE_BYTES) + 1;
 const OLD_FILES = "update peerlink: files go straight between the two sessions now, and this server keeps none. Run in a terminal: npx -y peerlink-cli setup";
 /** The small marks of one person (see mark): how many at most, how many a login works on, and how long one lives. */
 const MAX_MARKS = 200;
@@ -1171,7 +1172,7 @@ export class MailboxBase extends DurableObject<Env> {
     await this.month(FILES, "new files");
     const n = Number(args.n);
     const bytes = Number(args.bytes ?? 0);
-    if (!Number.isInteger(n) || n < 1 || n > 50 || !Number.isFinite(bytes) || bytes < 0 || bytes > n * this.limits.maxFileBytes) throw new RelayError(400, "bad_request", "n or bytes is not valid");
+    if (!Number.isInteger(n) || n < 1 || n > 50 || !Number.isFinite(bytes) || bytes < 0 || bytes > n * this.limits.peerFileBytes) throw new RelayError(400, "bad_request", "n or bytes is not valid");
     // No count of files a day (the owner, 2026-12-19): a file goes from one helper to the other, end to end, and this server
     // keeps none of it. The month's step above still guards the cost of the whole server.
     return { ok: true };
@@ -1186,7 +1187,7 @@ export class MailboxBase extends DurableObject<Env> {
     const id = str(args.id, "id", 26);
     const session = str(args.session, "session", 64);
     const at = Number(args.at ?? 0);
-    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(at) || at < 0 || at > MAX_PIECES) throw new RelayError(400, "bad_request", "id, session or at is not valid");
+    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(at) || at < 0 || at > maxPieces(this.limits.peerFileBytes)) throw new RelayError(400, "bad_request", "id, session or at is not valid");
     if (from === me.code || this.contactState(from) !== "allowed") return { status: "gone" };
     return again(async () => this.other(from).fileWanted(me.code, att.session, id, session, at));
   }
@@ -1220,7 +1221,7 @@ export class MailboxBase extends DurableObject<Env> {
     }
     const [i, n] = [Number(args.i), Number(args.n)];
     const data = typeof args.data === "string" ? args.data : "";
-    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(n) || n < 1 || n > MAX_PIECES || !Number.isInteger(i) || i < 0 || i >= n) throw new RelayError(400, "bad_request", "id, session, i or n is not valid");
+    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(n) || n < 1 || n > maxPieces(this.limits.peerFileBytes) || !Number.isInteger(i) || i < 0 || i >= n) throw new RelayError(400, "bad_request", "id, session, i or n is not valid");
     if (data.length > PIECE_B64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new RelayError(413, "too_large", `a piece is at most ${FILE_PIECE_BYTES} bytes`);
     if (to === me.code || this.contactState(to) !== "allowed") return { passed: false };
     return again(async () => this.other(to).filePiece(me.code, session, id, i, n, data));
