@@ -12,6 +12,7 @@ import { allEndpoints } from "./endpoints.ts";
 import { localHook, type LocalHook } from "./hook-local.ts";
 import { actionsYaml, createHook, hmacTestCommand, hookTrouble, listHooks, reposHere, repositoryOf, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
 import { isGitlabSigningToken } from "./hook-check.ts";
+import { SAMPLE_EVENTS, signedSample } from "./hook-sample.ts";
 import type { SessionApp } from "./session-app.ts";
 
 type Say = Record<string, unknown>;
@@ -159,6 +160,9 @@ export async function webhookCommand(app: SessionApp, rest: string, list: boolea
   if (/^stop$/i.test(verb)) return stop(app, name);
   if (/^(?:off|delete|remove)$/i.test(verb)) return name ? off(app, name) : stop(app, "");
   if (/^(?:rotate|new)$/i.test(verb)) return rotate(app, name, byPerson);
+  // "webhook test ci [event]", and "webhook ci test [event]".
+  if (/^test$/i.test(verb)) return testEvent(app, more[0], more[1]);
+  if (/^test$/i.test(more[0] ?? "") && (await localHook(verb.toLowerCase()))) return testEvent(app, verb, more[1]);
   // "webhook github": the details of a webhook that exists. A new name: a webhook for the person's own script.
   if (more.length === 0 && (await localHook(verb.toLowerCase()))) return details(app, verb.toLowerCase(), byPerson);
   return signed(app, rest, byPerson);
@@ -447,4 +451,32 @@ async function everyWebhook(app: SessionApp): Promise<Say> {
       next: step("stop one", "peerlink webhook stop"),
     }),
   };
+}
+
+/**
+ * A test event: a sample event of the webhook's own service, signed with its own secret, sent from this computer to its URL
+ * (hook-sample.ts). The person sees how their agent handles an event. Never in a turn that text from outside started: an
+ * event there could start the next one.
+ */
+async function testEvent(app: SessionApp, name: string | undefined, event: string | undefined): Promise<Say> {
+  if (app.outsideTurn) return { say: answer("No test event now", { notes: ["A message from outside started this turn."] }) };
+  const here = (await listHooks(app)).filter((h) => h.session === app.session).map((h) => String(h.name));
+  const n = (name ?? (here.length === 1 ? (here[0] ?? "") : "")).toLowerCase();
+  if (!n) return { say: answer(failed("Name the webhook to test"), { notes: [here.length ? `Here: ${here.join(", ")}.` : "No webhook wakes this session."], next: step("test one", "peerlink webhook test <name>") }) };
+  const h = await localHook(n);
+  if (!h || typeof h.url !== "string" || !/^https?:/.test(h.url)) return { say: answer(failed(`No webhook ${n} on this computer`), { next: step("see them", "peerlink webhook list") }) };
+  const events = SAMPLE_EVENTS[h.provider];
+  const ev = event ?? events[0];
+  if (!ev || !events.includes(ev)) return { say: answer(failed(`No test event ${ev ?? ""}`.trim()), { notes: [events.length ? `Test events of ${n}: ${events.join(", ")}.` : `A ${h.provider} webhook has no test event.`] }) };
+  const req = signedSample(h, ev);
+  if (typeof req === "string") return { say: answer(failed("No test event sent"), { notes: [req] }) };
+  try {
+    const r = await fetch(h.url, { method: "POST", headers: req.headers, body: req.body, signal: AbortSignal.timeout(15_000) });
+    const got = (await r.json().catch(() => null)) as { accepted?: unknown; message?: unknown } | null;
+    const why = typeof got?.message === "string" ? got.message.slice(0, 300) : `The server answered ${r.status}.`;
+    if (!r.ok || got?.accepted === false) return { say: answer(failed("The test event was not delivered"), { notes: [why] }) };
+    return { say: answer(done(`Test event sent to ${n}: ${ev}`), { notes: ["Your agent gets it as an event of this webhook. Watch what it does."] }) };
+  } catch {
+    return { say: answer(failed("The test event did not reach the server"), { notes: ["Check the internet connection, then try again."] }) };
+  }
 }
