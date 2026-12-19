@@ -389,6 +389,10 @@ What it costs now to stop the joins of one company for a day: about 4 accounts o
 
 **Removal:** `/peer org leave` and `peerlink uninstall` (in a terminal) delete the rows at once. A lost computer or `uninstall --local` leaves the account in the list until another account of the same address removes it (`/peer org leave <that username>`). Cloudflare can set an object's database back by up to 30 days; after that the rows are gone for the operator too.
 
+## The one other address that peerlink asks
+
+Once a day, peerlink asks npm's public registry (`registry.npmjs.org`) for the newest version of `peerlink-cli`, the same request as any `npm install`, with nothing about you in it. When a newer version is out, you see one line with the command to update. To turn it off: `PEERLINK_NO_UPDATE_CHECK=1`.
+
 ## What the relay operator can see
 
 The complete list, table by table, with what is stored and for how long, is in [WHAT-THE-SERVER-SEES.md](WHAT-THE-SERVER-SEES.md). A test reads every table after a simulated day and holds the server to that list.
