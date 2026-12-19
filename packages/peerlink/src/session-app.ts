@@ -50,7 +50,7 @@ import { codeNotHere } from "./org-command.ts";
 import { codexState } from "./codex-state.ts";
 import type { BarLive } from "../../../plugin/hooks/colors.mjs";
 import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
-import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint, takeRows } from "./endpoints.ts";
+import { cleanSessionName, endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint, takeRows, updateEndpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
 import { chatGrant, chatLine, chatNewsLine, chatRowOf, chatTagHere } from "./chat-share.ts";
@@ -793,6 +793,27 @@ export class SessionApp extends PeerApp {
     return !this.wasOnline ? (this.conn.lastError ? "failed" : "connecting") : "lost";
   }
   private wasOnline = false;
+  /** The conversation's title, as the agent shows it: the name that the other side sees once this session is shared. */
+  private convTitle: string | null = null;
+  /**
+   * A shared session is named after its conversation's title, so the other side sees what it is about (the owner,
+   * 2026-12-19: "when the session is shared it should be renamed to be shown for the other side"). Never a name that the
+   * person chose (rename), never in a turn from outside, and its people hear the new name.
+   */
+  async nameFromTitle(): Promise<void> {
+    if (!this.convTitle || !isEndpointId(this.session) || this.convPending) return;
+    const ep = await endpointById(this.session);
+    if (!ep || ep.renamed || ep.named || (!ep.shares.length && !ep.chats?.length)) return;
+    const clean = cleanSessionName(this.convTitle.slice(0, 40));
+    if (!clean || clean === ep.name) return;
+    const next = await updateEndpoint(this.session, (e) => {
+      e.name = clean;
+    });
+    if (!next) return;
+    this.sessionLabel = clean;
+    await this.tellShares(next);
+    this.writeSessionState();
+  }
   private writtenState: string | null = null;
 
   /**
@@ -2996,6 +3017,10 @@ export class SessionApp extends PeerApp {
     if (typeof s.turn_id === "string" && this.turn.tainted && s.event !== "UserPromptSubmit" && s.event !== "RunCommand") this.turnIds().add(s.turn_id.slice(0, 200));
     const record = (s as { transcript?: unknown }).transcript;
     if (typeof record === "string" && path.isAbsolute(record)) this.transcript = record;
+    if (typeof s.title === "string" && s.title.trim()) {
+      this.convTitle = s.title.trim();
+      void this.nameFromTitle().catch((e) => this.log(`no name from the title: ${(e as Error).message}`));
+    }
     switch (s.event) {
       case "Conversation":
         // OpenCode's plugin: the person looks at a conversation (followConversation did the work).

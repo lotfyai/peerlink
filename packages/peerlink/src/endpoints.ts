@@ -41,6 +41,8 @@ export interface Endpoint {
   named?: number;
   /** The folder itself (see folderId): a moved or renamed folder keeps its session. */
   fid?: string;
+  /** The person chose this name (rename): the conversation's title never takes its place. */
+  renamed?: number;
   /** Contacts this session was unshared from, and when: an answer to an older message does not enter either. */
   unshared?: Record<string, number>;
   /** The agent of this session, from its key in the file (never saved): no value for Claude Code. */

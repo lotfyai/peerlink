@@ -61,6 +61,8 @@ export interface HookSignal {
   wake?: boolean;
   /** The typed words of a short prompt ("" for a long one): only a clear yes answers an open question (answer.ts). */
   said?: string;
+  /** The conversation's title, as the agent shows it (Claude Code's session_title). */
+  title?: string;
   /** The hooks of this agent send "last": a question that is not in it was not shown to the person. */
   tells_last?: boolean;
   /** Stop (or the next prompt): the agent's last answer. */

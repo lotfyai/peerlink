@@ -83,7 +83,8 @@ async function main() {
   // id and its Stop are not the turn's (MF2 of the fifth review).
   const subagent = typeof input.agent_id === "string" && input.agent_id !== "" && event !== "SubagentStart" && event !== "SubagentStop";
   // (Codex names the turn of each hook: a new id is a new turn. session-app.ts endProven.)
-  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}), ...(!subagent && typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) };
+  // (session_title: the title of the conversation, as Claude Code shows it: a shared session takes it as its name.)
+  const base = { event, session_id: input.session_id, ...(typeof input.session_title === "string" && input.session_title.trim() ? { title: input.session_title.trim().slice(0, 80) } : {}), ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}), ...(!subagent && typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
     case "Scheduled": {

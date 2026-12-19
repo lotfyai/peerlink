@@ -3295,7 +3295,7 @@ export class PeerApp {
   }
 
   /** The contacts that a session is shared with learn its name. */
-  private async tellShares(ep: Endpoint): Promise<void> {
+  protected async tellShares(ep: Endpoint): Promise<void> {
     const contacts = (await loadContacts()).filter((c) => ep.shares.includes(c.code) && !c.blocked);
     await Promise.all(contacts.map((c) => this.tellContact(c, "share", { endpoint: ep.id, name: ep.name })));
   }
@@ -3717,6 +3717,7 @@ export class PeerApp {
     }
     const ep = await updateEndpoint(this.session, (e) => {
       e.name = clean;
+      e.renamed = Date.now();
     });
     if (!ep) throw this.notASession(`peerlink rename ${clean}`);
     this.sessionLabel = clean;
