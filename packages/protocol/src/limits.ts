@@ -26,8 +26,8 @@ export interface Limits {
   maxFileBytes: number;
   /**
    * A file between two people's sessions: it goes end to end in pieces, and the server keeps none of it (the owner,
-   * 2026-12-19: "remove the file limitation"). What is left is the memory of the two computers: the whole file is in
-   * memory while it is sealed and while it is opened.
+   * 2026-12-19: "remove the file limitation"). What is left is the memory of the receiving computer: today it holds the
+   * whole file a few times while it opens it (a 200 MB file took 756 MB), so 250 MB until the pieces go to the disk.
    */
   peerFileBytes: number;
   /** Bytes waiting (not downloaded) for one session; new files to it are refused above this. */
@@ -196,7 +196,7 @@ export const DEFAULT_LIMITS: Limits = {
   powBits: 20,
   maxSessions: 10,
   maxFileBytes: 10_000_000,
-  peerFileBytes: 1_000_000_000,
+  peerFileBytes: 250_000_000,
   waitingBytesPerSession: 500_000_000,
   // (R2 is free up to 10 GB for the whole account.)
   bucketBytes: 5_000_000_000,

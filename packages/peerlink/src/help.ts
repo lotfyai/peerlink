@@ -22,7 +22,7 @@ const GROUPS = (session: string | null): Group[] => [
       ["message sara: <text>", "write to a session of Sara, or to your own"],
       ["message <text>", "write again to the one you wrote to last"],
       ["reply <text>", "answer the newest message (reply sara: <text>)"],
-      ["message sara: <text> @a.png", "with files: text, code, pictures, PDF, up to 1 GB each"],
+      ["message sara: <text> @a.png", "with files: text, code, pictures, PDF, up to 250 MB each"],
     ],
   },
   {

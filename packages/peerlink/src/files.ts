@@ -165,7 +165,14 @@ export function classify(name: string, b: Uint8Array, maxBytes: number, opts: { 
   throw new FileRefused(`${name}: peerlink sends only text and code files, PNG, JPEG, WebP and GIF images, and PDFs. Put it into one of these forms first`);
 }
 
-const mb = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")} MB` : n >= 1000 ? `${Math.round(n / 1000)} KB` : `${n} bytes`);
+const mb = (n: number) =>
+  n >= 1_000_000_000
+    ? `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, "")} GB`
+    : n >= 1_000_000
+      ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")} MB`
+      : n >= 1000
+        ? `${Math.round(n / 1000)} KB`
+        : `${n} bytes`;
 export { mb as sizeText };
 
 /** Read and check one file from disk for sending. Throws FileRefused with the reason. */
