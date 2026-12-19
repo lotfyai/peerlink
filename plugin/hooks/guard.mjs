@@ -2226,6 +2226,9 @@ async function main() {
     const helpers = findHelpers(input?.session_id);
     if (!helpers.length) return;
     const r = await turnStateOf(helpers);
+    // (A write that came here only so that the person's own work folder is noted (guard.sh), with no guard file: as
+    // before that note, a helper that does not answer in time changes nothing: the call goes on, nothing is noted.)
+    if (r === "timeout" && !isCodexHook() && WRITES.has(input?.tool_name) && !opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
     // A helper that is running but does not answer in time: fail closed (it may know of a message in
     // this turn). A helper that is gone (connection refused) cannot have received anything.
     if (r === "timeout") taint = { tainted: true, from: "an unknown sender", exposed: true, hook: null };
