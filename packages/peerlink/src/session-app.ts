@@ -299,8 +299,9 @@ export class SessionApp extends PeerApp {
   private turnRuns(): boolean {
     return this.status !== "idle";
   }
-  /** When the last turn ended whose guard let the agent start programs (fence.ts). */
+  /** When the last turn ended whose guard let the agent start programs (fence.ts), and the one sender of that turn. */
   private programsEnd = 0;
+  private programsBy: string | null = null;
   /**
    * The fence (fence.ts): a turn of another person's message that can start programs (a strong row, "It's me" too, or a
    * message after the owner's yes) runs here, by the rows code's one answer (guardedTurnRuns: no proof of its end from the agent program),
@@ -317,8 +318,22 @@ export class SessionApp extends PeerApp {
    */
   private async fenceFor(line: string, closing = false): Promise<string | null> {
     if (closing || passesFence(line)) return null;
+    // A reply or a message to the one sender of the turn that holds the fence: a program of that turn could only send what
+    // the turn could send itself (its reply to that sender), so the person's line goes (BUILD-003: "reply lotfy: ..."
+    // typed a second after the turn ended was refused).
+    if (this.fenceUp() && (await this.toFenceSender(line))) return null;
     const f: Fence | null = this.fenceUp() ? { from: this.turn.from || "another person", name: null, runs: this.guardedTurnRuns() } : await fencedSomewhere();
     return f ? fenceSay(f, line) : null;
+  }
+  /** Is this line a reply or a message to the one sender of the turn that holds this session's fence? */
+  private async toFenceSender(line: string): Promise<boolean> {
+    const by = this.turn.tainted && this.turn.by ? this.turn.by : this.programsBy;
+    if (!by || by.startsWith("local:")) return false;
+    const l = line.trim().replace(/^peerlink\s+/i, "");
+    const m = /^(?:reply|message|msg|tell)\s+([^:\s/]{1,40})(?:\/[^:\s]{1,40})?\s*:/i.exec(l);
+    if (!m) return false;
+    const c = (await loadContacts()).filter((x) => !x.blocked && x.name.toLowerCase() === m[1]!.toLowerCase());
+    return c.length === 1 && isPerson(c[0]!, by);
   }
   /** True while a command runs that a hook took from the person's own prompt (runFastCommand). */
   promptRun = false;
@@ -3435,7 +3450,10 @@ export class SessionApp extends PeerApp {
     // (The fence's moment after the end (fence.ts FENCE_AFTER_MS) counts from the agent's own Stop of a turn that could start
     // programs: only a line that was typed during that turn and comes at its end falls into it.)
     // (Also an end with no Stop, by the agent program's proof (Esc, idle): S12 of the sixth pass.)
-    if (this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "me" || this.turn.access === "yes")) this.programsEnd = Date.now();
+    if (this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "me" || this.turn.access === "yes")) {
+      this.programsEnd = Date.now();
+      this.programsBy = this.turn.by;
+    }
     this.setStatus("idle");
     this.forgetPrompt();
     for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");
