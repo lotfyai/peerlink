@@ -1511,7 +1511,14 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
             ? step("share this session", `peerlink share ${active.length === 1 ? short(active[0]!) : "<name>"}`)
             : null;
   const g = all && app.session !== "terminal" ? await sessionGroups(app) : null;
-  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning(), app.hookNote(), ...hooksHere.map((h) => hookTrouble(h)), app.outsideStatus()], groups: g ? [{ title: "Shared with you", rows: g.theirs }, { title: "Your sessions", rows: g.mine }] : [] }) };
+  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning(), app.hookNote(), ...hooksHere.map((h) => hookTrouble(h)), app.outsideStatus(), await newerLine()], groups: g ? [{ title: "Shared with you", rows: g.theirs }, { title: "Your sessions", rows: g.mine }] : [] }) };
 }
 
 export { UserError };
+
+/** A newer peerlink on npm: its one line for status (update-check.ts; at most a day old, never asked twice a day). */
+async function newerLine(): Promise<string | null> {
+  const { newerVersion, updateLine } = await import("./update-check.ts");
+  const v = await newerVersion().catch(() => null);
+  return v ? updateLine(v) : null;
+}

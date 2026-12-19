@@ -1837,12 +1837,13 @@ export class SessionApp extends PeerApp {
     await this.readConversation();
     // A newer peerlink is out: one line for the person, at most once a day (update-check.ts). Never for the model.
     // (Only a window's helper: the background service has nobody to tell.)
+    // (After the agent is known: a line given before it went nowhere, and the day's line was used up: the tour.)
     if (this.bridge)
-      void updateNoticeToday()
-        .then((line) => {
-          if (!line) return;
-          if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, line].slice(-10);
-          else this.userNotice(line);
+      void this.agentKind
+        .then(async (a) => {
+          this.agentNow ??= a;
+          const line = await updateNoticeToday();
+          if (line) this.userNotice(line);
         })
         .catch(() => {});
     // (Before this helper is in the list of helpers: the old one of this window ends when it sees a new one there.)
