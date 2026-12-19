@@ -231,6 +231,72 @@ describe("monitor delivery", () => {
     mon.close();
   }, 60_000);
 
+  it("354e5b98: a held message whose turn ran (started, done) is not announced again when a helper starts, also one with a file that read_held never took; one whose turn never started is", async () => {
+    const ha = await newHome("mon-r");
+    const hb = await newHome("mon-s");
+    homes.push(ha, hb);
+    const aCode = initIdentity(ha, relay.url, "Ali");
+    const bCode = initIdentity(hb, relay.url, "Sara");
+    // (Ali's project is outside his peerlink folder: peerlink never sends a file of its own folder.)
+    const proj = path.join(`${ha}-projects`, "ali-app");
+    homes.push(`${ha}-projects`);
+    await fs.mkdir(proj, { recursive: true });
+    await fs.writeFile(path.join(proj, "build.log"), "the build log\n");
+    const ali = await startPeer(ha, "ali-app", { CLAUDE_PROJECT_DIR: proj }, { cwd: proj });
+    // (Sara's session is the one of her project folder, so that she can share it; the next helper finds the same session.)
+    const saraDir = path.join(hb, "projects", "payments");
+    await fs.mkdir(saraDir, { recursive: true });
+    const saraEnv = { PEERLINK_DELIVERY: "monitor", PEERLINK_NAME: "", CLAUDE_PROJECT_DIR: saraDir };
+    let sara = await startPeer(hb, "", saraEnv);
+    peers.push(ali);
+    // (Connected by a link: a strong row needs checked keys.)
+    void aCode;
+    void bCode;
+    expect((await sara.call("accept_invite", { link: (await ali.call("create_invite", { name: "Sara" })).data.link })).isError).toBe(false);
+    const until = async (ok: () => boolean | Promise<boolean>, n = 100) => {
+      for (let i = 0; i < n && !(await ok()); i++) await new Promise((x) => setTimeout(x, 100));
+    };
+    // (A file goes only to a session that is shared with its sender: Sara types the share.)
+    expect(String(((await sara.signal({ event: "RunCommand", args: "share with Ali always allow", prefixed: true })) as { say?: string }).say)).toMatch(/always allowed in this session/);
+    await until(async () => /sara\/payments/i.test(String((await ali.call("command", { args: "status" })).data.say)));
+    const states = async (id: string): Promise<string[]> => ((await ali.call("message_status", { message_id: id })).data.messages[0].timeline as Array<{ state: string }>).map((x) => x.state);
+    let mon = await fakeMonitor(hb);
+    // A message with a file: its line comes; its turn runs and ends, and the agent never calls read_held.
+    const withFile = await ali.call("send_message", { contact_id: await ali.contactId("Sara"), user_words: "Sara", text: "the log of the build", files: ["build.log"], session: "payments" });
+    expect(withFile.data.status, withFile.text).toBe("delivered");
+    await until(() => mon.lines.length > 0);
+    expect(mon.lines[0]).toMatch(/^peerlink: new message from Ali/);
+    const first = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[0]!)![1]!;
+    expect(withFile.data.msg_id.endsWith(first)).toBe(true);
+    await sara.signal({ event: "UserPromptSubmit", msg_ids: [first], user_typed: false, tainted: true, monitor: true, from: "Ali" });
+    await sara.signal({ event: "Stop" });
+    // (The end of that turn is proven: peerlink's module saw the session idle.)
+    await sara.signal({ event: "Notification", notification_type: "idle_prompt", checked: true, at: Date.now() });
+    await until(async () => (await states(withFile.data.msg_id)).includes("done"));
+    expect(await states(withFile.data.msg_id)).toContain("done");
+    // A second message: its turn never starts.
+    // (The one session that Sara shares with Ali: no session named.)
+    const second = await ali.call("send_message", { contact_id: await ali.contactId("Sara"), user_words: "Sara", text: "not started yet" });
+    expect(second.data.status, second.text).toMatch(/delivered|queued/);
+    await until(() => mon.lines.length > 1);
+    expect(mon.lines[1]).toContain('"not started yet"');
+    mon.close();
+    // The helper and its keeper die (the window did not close): the next helper shows only the one whose turn never ran.
+    const conv = sara.conv;
+    process.kill(helperOf(sara), "SIGKILL");
+    process.kill(sara.pid!, "SIGKILL");
+    await sara.close().catch(() => {});
+    // (The same conversation: the window's agent started peerlink again.)
+    sara = await startPeer(hb, "", { ...saraEnv, CLAUDE_CODE_SESSION_ID: conv });
+    peers.push(sara);
+    mon = await fakeMonitor(hb);
+    await until(() => mon.lines.length > 0);
+    await new Promise((x) => setTimeout(x, 1500));
+    expect(mon.lines.filter((l) => l.includes(`#${first}`))).toEqual([]);
+    expect(mon.lines.filter((l) => l.includes('"not started yet"'))).toHaveLength(1);
+    mon.close();
+  }, 90_000);
+
   it("a Claude Code window that starts no monitor (VS Code): the next hook shows the message to the person, once, and the turn is not guarded", async () => {
     const ha = await newHome("mon-h");
     const hb = await newHome("mon-i");

@@ -1044,3 +1044,26 @@ describe("hooks that the organization turned off", () => {
     }
   });
 });
+
+describe("the agent's lines from the tour (4bd09d87)", () => {
+  it("one near name: block, unblock and remove ask \"Did you mean\" with that one contact, never \"more than one contact\"; nothing changes before the choice", async () => {
+    const eveK = await contact("eve-k");
+    const a = appFor((await project("near")).id);
+    for (const word of ["block", "unblock", "remove"]) {
+      // The agent's call (not typed) and the person's typed line: the same question, with one row for eve-k.
+      for (const typed of [false, true]) {
+        const r = (await runCommand(a, `${word} eve`, typed)) as { status?: string; say?: string; choose?: { options: Array<{ label: string; then: string }> } };
+        expect(r.say, `${word} ${typed}`).toBe('No contact is named exactly "eve". Did you mean this one?');
+        expect(JSON.stringify(r), `${word} ${typed}`).not.toContain("more than one contact");
+        expect(r.choose?.options.map((o) => o.then), `${word} ${typed}`).toEqual(["not now", `${word} ${eveK.code}`]);
+      }
+    }
+    expect((await loadContacts()).map((c) => [c.name, Boolean(c.blocked)])).toEqual([["eve-k", false]]);
+  });
+
+  it("\"webhook test <name>\" and \"<name> test\" are a test of a webhook that exists: they open nothing, so they need no yes; a new name does", async () => {
+    const { webhookOpens } = await import("../src/webhook-command.ts");
+    for (const rest of ["test github", "github test", "test", "TEST ci", "list", "off github", "stop ci"]) expect(webhookOpens(rest), rest).toBe(false);
+    for (const rest of ["github", "start github", "rotate github", "testing", "github testing"]) expect(webhookOpens(rest), rest).toBe(true);
+  });
+});

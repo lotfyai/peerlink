@@ -145,6 +145,13 @@ describe("each row gives the line that its words say", () => {
       ["Accept an invite", "accept"],
       ["All commands", "(all commands)"],
     ]);
+    // (7db11c29: once the states of their sessions are known, only the online ones; before, all of them, so the list is
+    // never empty by mistake. My own sessions stay.)
+    const states = new Map([["sara/payments", "● online"], ["sara/web", "○ closed"], ["omar/api", "○ closed"]]);
+    expect((homeRows(n, states) as Row[]).filter((r) => r.go?.startsWith("message ")).map((r) => [r.text, r.about])).toEqual([
+      ["sara/payments", "● online"],
+      ["docs", expect.stringMatching(/^yours, /)],
+    ]);
   });
 
   it("every row of every list gives a real command: its first word is one that peerlink knows", () => {

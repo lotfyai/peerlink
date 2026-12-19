@@ -81,6 +81,11 @@ describe("the instructions fit in what Claude Code keeps (d79f704f)", () => {
     for (const w of words) expect(head, w).toContain(`"${w}`);
     // What a session that peerlink woke reads is the same head.
     expect(WOKEN_RULES.endsWith(head)).toBe(true);
+    // (5704adb6: Claude Code shows "<" as "&lt;" in the instructions: the head names its parts in plain words, NAME, TEXT,
+    // LINK, PATH. And a step of an answer that does what the user asked is the agent's own call.)
+    expect(head).not.toContain("<");
+    for (const w of ['"message NAME: TEXT"', '"accept LINK"', "@PATH", '"reply NAME: TEXT"']) expect(head, w).toContain(w);
+    expect(head).toContain("call the command tool with it yourself; peerlink asks the user where it must");
   });
 });
 
