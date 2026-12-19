@@ -3917,7 +3917,7 @@ export class SessionApp extends PeerApp {
           // (Messages that ask first wait for the person's yes in the inbox: the agent cannot read them.)
           notice =
             out.meta.access === "wait"
-              ? `${name} sent more messages than the limit (${BUDGET.perHour} an hour, ${BUDGET.perDay} a day). ${n} wait${n === 1 ? "s" : ""} for your yes: peerlink inbox.`
+              ? `${name} sent more messages than the limit (${BUDGET.perHour} an hour, ${BUDGET.perDay} a day). Their messages wait for your yes: peerlink inbox.`
               : `${name} sent more messages than the limit (${BUDGET.perHour} an hour, ${BUDGET.perDay} a day). ${n} message${n === 1 ? " is" : "s are"} kept; ask me to read them when you want.`;
         }
       } else times.push(now);

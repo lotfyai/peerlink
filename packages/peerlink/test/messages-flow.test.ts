@@ -67,7 +67,7 @@ it("over the receive limit of a day (a sender under Ask first: a strong row is n
   const notice = await bob.waitEvent((e) => e.meta.event === "over_budget");
   expect(notice.content).toContain("0 a day");
   // (acc0ad09: it waits for the yes, and the notice says where.)
-  expect(notice.content).toMatch(/\. 1 waits for your yes: peerlink inbox\.$/);
+  expect(notice.content).toMatch(/\. Their messages wait for your yes: peerlink inbox\.$/);
   expect(JSON.stringify(bob.events)).not.toContain("five");
   await until(() => states(s.data.msg_id), (x) => x.includes("queued"));
   // The owner reads it and says yes: the agent gets it, and its sender sees that it started, then that it is done.

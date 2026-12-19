@@ -315,7 +315,7 @@ describe("messages over the budget of one sender", () => {
       await new Promise((r) => setTimeout(r, 800));
       expect(dev.events.filter((e) => /sent more messages than the limit/.test(e.content))).toHaveLength(1);
       // (acc0ad09: the notice says that they wait for the yes, and where.)
-      expect(dev.events.find((e) => /sent more messages than the limit/.test(e.content))!.content).toMatch(/\d+ waits? for your yes: peerlink inbox\.$/);
+      expect(dev.events.find((e) => /sent more messages than the limit/.test(e.content))!.content).toMatch(/Their messages wait for your yes: peerlink inbox\.$/);
       // A message that asks first brings no text to the agent, also over the budget.
       expect(JSON.stringify(dev.events)).not.toMatch(/budget-\d\./);
       // Each one waits for the owner, one time, in the order they came: the owner says no to each.
