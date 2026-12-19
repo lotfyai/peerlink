@@ -139,8 +139,10 @@ const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", 
 async function refresh($) {
   const had = menu;
   const { text, cursor } = await $.prompt.read();
-  // A question waits: its rows come first.
-  const q = cursor === text.length && (text === "" || /^\d{1,2}$/.test(text) || DIGITS.test(text) || HOME.test(text)) ? await waiting($) : null;
+  // A question waits: its rows come first, over an empty box or a number (its row) or the digits of a mail's code. A line
+  // that the person types ("/peer yes", "/peer status") is theirs: no waiting list opens over it and takes its keys (the
+  // tour: after Esc, the next waiting message's list opened at "/peer" and "/peer yes" + Enter did nothing).
+  const q = cursor === text.length && (text === "" || /^\d{1,2}$/.test(text) || DIGITS.test(text)) ? await waiting($) : null;
   const i = q && q.at !== dismissedAt ? pointed(text, q) : null;
   if (i !== null) {
     if (!had?.ask || had.text !== text || had.ask.at !== q.at) menu = questionMenu(q, text, i);
