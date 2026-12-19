@@ -780,6 +780,9 @@ export class SessionApp extends PeerApp {
   /** This session's state for its status bar: online, working (a turn runs), lost (connection gone, coming back), failed. */
   sessionState(): "online" | "working" | "connecting" | "lost" | "failed" {
     const c = this.conn?.state;
+    // (The agent did not name its conversation yet: the session of this window is not known, so "not shared" would be a
+    // guess (the owner: a shared session showed "not shared" for some seconds). Connecting, for at most 20 s.)
+    if (this.convPending && this.bridge && Date.now() - this.startedAt < 20_000) return "connecting";
     if (c === "online") {
       this.wasOnline = true;
       return this.status === "busy" ? "working" : "online";
