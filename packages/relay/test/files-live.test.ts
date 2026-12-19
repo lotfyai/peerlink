@@ -92,7 +92,7 @@ describe("a file between two sessions, live", () => {
     // one message).
     for (const n of [6, 50, 50, 50]) expect((await shop.req("file_offer", { n, bytes: 100 })).ok, String(n)).toBe(true);
     // (The dry offer of an older client: no "left" in it, so it reads "no limit".)
-    expect((await shop.req("file_offer", { n: 1, bytes: 100, dry: true })).data?.left).toBeUndefined();
+    expect(((await shop.req("file_offer", { n: 1, bytes: 100, dry: true })).data as { left?: number } | undefined)?.left).toBeUndefined();
     // A helper before 0.3.0 that uploads a file for a person hears that it must update.
     const old = await shop.req("file_put_start", { to: sara.code, to_session: "web", size: 100 });
     expect(old).toMatchObject({ ok: false, error: "old_helper" });
