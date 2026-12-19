@@ -1196,7 +1196,9 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
     // (Short lines: each one fits a terminal of 80 columns.)
     // (The person in a row each: who they are. Then the one line that keeps the owner safe.)
     const what = `Is ${who} you? ${picked.map((c) => `${c.name}:   ${whoIs(c)}`).join("\n")}\nTheir messages then run as yours, with no peerlink block.`;
-    return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true, own));
+    // (What the agent must have shown for a plain "yes" to count: words that this question has. The session's name is not
+    // in it, so it was never shown, and the person's "yes" answered nothing: the tour, AGENT-001.)
+    return app.needsYes(what, [...picked.map((c) => c.name), "you?"], () => share(app, names, typed, true, own));
   }
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
   // its number (pick.ts), unless the person's own prompt asked for this share.
