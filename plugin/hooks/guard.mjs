@@ -2489,6 +2489,20 @@ export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homed
     const up = path.dirname(d);
     if (narrow(up)) tools.push(up);
   }
+  // (A program on PATH that is a link into a home folder, as /usr/local/bin/node -> ~/.nvm/...: the folder of its real file
+  // and the one above it, read only. The tour: node was "not found" in the sandbox.)
+  for (const name of ["node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "python3", "python", "pip3", "git", "cargo", "go", "ruby"]) {
+    for (const d of String(process.env.PATH ?? "").split(":")) {
+      const f = path.join(d, name);
+      if (!existsSync(f)) continue;
+      const realFile = real(f);
+      if (realFile !== f && narrow(path.dirname(realFile))) {
+        tools.push(path.dirname(realFile));
+        if (narrow(path.dirname(path.dirname(realFile)))) tools.push(path.dirname(path.dirname(realFile)));
+      }
+      break;
+    }
+  }
   const received = [...new Set([receivedHome(), real(receivedHome())])];
   // Each folder above a project or a tool folder: its own entry only (a path through it), never what is in it.
   const ancestors = new Set();
