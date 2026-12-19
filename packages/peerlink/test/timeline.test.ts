@@ -239,14 +239,15 @@ describe("message timeline", () => {
     expect(n.content).toMatch(/^Your message to Bob was not read: Bob closed session \S+\. Send it again when it is open\.$/);
     await quiet();
     expect(me.p.events).toHaveLength(0);
-    // Bob was in a turn (the reply), so the second message was queued first.
-    // Receipts can arrive a moment apart (a busy CI machine): wait up to 5 s for all four.
+    // Bob's reply (to the one sender of the strong row of his turn) went at once, with no turn of a yes after it (T3,
+    // 9429a8e8), so no turn ran there: the second message was not queued first.
+    // Receipts can arrive a moment apart (a busy CI machine): wait up to 5 s for all three.
     let st2 = states(await timeline(me.p, s2.data.msg_id));
-    for (let i = 0; i < 25 && st2.length < 4; i++) {
+    for (let i = 0; i < 25 && st2.length < 3; i++) {
       await new Promise((r) => setTimeout(r, 200));
       st2 = states(await timeline(me.p, s2.data.msg_id));
     }
-    expect(st2).toEqual(["sent", "delivered", "queued", "refused"]);
+    expect(st2).toEqual(["sent", "delivered", "refused"]);
     expect((await timeline(me.p, s2.data.msg_id)).at(-1)).toMatchObject({ state: "refused", note: "not read: the session was closed before it read your message" });
   });
 
