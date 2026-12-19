@@ -165,10 +165,13 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect(await typed("")).toEqual(["Code from the mail to s···@gmail.com", "Type the 8 digits and press Enter", "❯ Later", "  Send a new mail", FOOT]);
     // The digits in the box keep the list; Enter takes them as the code (never a prompt for the model).
     expect((await typed("4821 7730"))[0]).toBe("Code from the mail to s···@gmail.com");
-    helper = (line) => (line === "peerlink 4821 7730" ? (void codeUsed(), { say: "✓ Your email s···@gmail.com is checked" }) : { say: "" });
+    // (The helper's own file writes finish before the next look: under load 30 ms were not enough. The release run of v0.3.0.)
+    let used: Promise<void> | undefined;
+    helper = (line) => (line === "peerlink 4821 7730" ? ((used = codeUsed()), { say: "✓ Your email s···@gmail.com is checked" }) : { say: "" });
     expect(await enterBox("4821 7730")).toBe(false);
     expect(box.text).toBe("");
     await settle();
+    await used;
     expect(ran).toEqual(["peerlink email sara.ali@gmail.com", "peerlink 4821 7730"]);
     expect(rows).toHaveLength(2);
     expect(await row(rows[1]!)).toEqual(["peer>● ✓ Your email s···@gmail.com is checked<link"]);
