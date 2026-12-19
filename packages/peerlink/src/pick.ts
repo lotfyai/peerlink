@@ -233,7 +233,8 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   if (Date.now() - list.at > OPEN_MS) throw new UserError(answer(failed("That list is not open any more"), { next: step("see it again", `peerlink ${list.show ?? showOf(list.then[0] ?? "")}`) }));
   const row = list.then[Number(m[1]) - 1];
   // A yes or no is never a row: a message that waits is answered by its own words (ask.ts).
-  if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError(answer(failed("No list is open in this session"), { next: /#/.test(row) ? step("see the message that waits", "peerlink inbox") : step("answer the question", "peerlink yes   or   peerlink no") }));
+  // (The text says why: "No list is open" was wrong while the person saw the list: the tour.)
+  if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError(answer(failed("A number does not answer a message that waits"), { next: /#/.test(row) ? "To answer it: peerlink yes   or   peerlink no" : step("answer the question", "peerlink yes   or   peerlink no") }));
   if (!row) throw new UserError(answer(failed(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}`), { notes: [`Type a number from 1 to ${list.then.length}.`] }));
   const text = m[2]?.trim() ?? "";
   if (row.endsWith(":")) {
