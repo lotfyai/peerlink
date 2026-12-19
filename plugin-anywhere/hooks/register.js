@@ -170,7 +170,9 @@ async function refresh($) {
     // (Block and remove are hard to undo: their list keeps "Not now" first also when the person narrowed it with letters,
     // so one Enter never blocks or removes: register.test "Not for what is hard to undo".)
     const hard = new RegExp(`^${R}\\s+(?:block|remove)\\b`, "i").test(text);
-    const rows = !front && (found.start >= text.length || hard) && found.rows.some((x) => runsAtOnce(x, head)) ? [{ text: "Not now", about: "", none: true }, ...found.rows] : found.rows;
+    // (Not in "All commands": that list asks nothing, it only shows the commands, and Esc closes it: the owner asked what
+    // its "Not now" was for. A row there that acts opens its own list or question, with its own "Not now".)
+    const rows = !front && !everything && (found.start >= text.length || hard) && found.rows.some((x) => runsAtOnce(x, head)) ? [{ text: "Not now", about: "", none: true }, ...found.rows] : found.rows;
     menu = { text, head, rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
     if (front) void ask4states($);
   }
