@@ -45,6 +45,28 @@ export const OPENCODE_ALIAS = "Start opencode as usual: peerlink is in every ses
 
 export const DESCRIPTION = "Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.";
 
+/** The short help (the owner's rule: short and clear). `peerlink help all`: every command (usage). */
+function shortUsage(): void {
+  process.stdout.write(`peerlink ${VERSION}: ${TAGLINE}
+
+In your coding session, type:
+  peerlink invite              connect with a person
+  peerlink accept <link>       you got an invite link
+  peerlink share sara          Sara can write to this session
+  peerlink                     all commands, in a list
+
+In this terminal:
+  peerlink status              your contacts and last messages
+  peerlink doctor              check everything
+  peerlink org                 your colleagues (join with a work mail)
+  peerlink username <name>     choose your username, one time
+  peerlink uninstall           remove peerlink
+  ${SETUP_LINE}   set up or update
+
+Every command: peerlink help all
+`);
+}
+
 function usage(): void {
   process.stdout.write(`peerlink ${VERSION}: ${TAGLINE}
 ${DESCRIPTION}
@@ -407,7 +429,7 @@ async function main(): Promise<void> {
   // Typed by a person with no command: the help, not an MCP server that waits without a word.
   if (process.argv.length <= 2 && process.stdin.isTTY) {
     inTerminalForm();
-    return usage();
+    return shortUsage();
   }
   // "peerlink <command> --help" shows the help and runs nothing (setup changes this computer).
   if (rest.includes("--help") || rest.includes("-h")) {
@@ -568,7 +590,7 @@ async function main(): Promise<void> {
     case "help":
     case "--help":
     case "-h":
-      return usage();
+      return /^all$/i.test(rest[0] ?? "") ? usage() : shortUsage();
     default:
       if (ofSession) {
         // The same words as in a session.
