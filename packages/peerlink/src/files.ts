@@ -238,7 +238,8 @@ export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd
   if (!st.isFile()) throw new FileRefused(`${path.basename(abs)} is not a regular file`);
   if (inPeerlinkHome(abs)) throw new FileRefused(`${path.basename(abs)} is in peerlink's own folder; peerlink never sends those files`);
   if (isSecretPath(abs, cwd) && !opts.ownMark) throw new FileRefused(`${path.basename(abs)} is a secret file (a key, token or password)`);
-  if (st.size > maxBytes) throw new FileRefused(`${path.basename(abs)} is ${mb(st.size)}; a file can be at most ${mb(maxBytes)}`);
+  // (A size just over the limit reads the same when rounded: "is over 250 MB" then, never "250 MB; at most 250 MB".)
+  if (st.size > maxBytes) throw new FileRefused(mb(st.size) === mb(maxBytes) ? `${path.basename(abs)} is over ${mb(maxBytes)}, the most for a file` : `${path.basename(abs)} is ${mb(st.size)}; a file can be at most ${mb(maxBytes)}`);
   const name = safeName(path.basename(abs));
   let bytes: Uint8Array = new Uint8Array(await fs.readFile(abs));
   const { kind, type } = classify(name, bytes, maxBytes, { any: true });
