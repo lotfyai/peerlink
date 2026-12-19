@@ -591,10 +591,13 @@ describe("the folder of received files: a turn may read it, and never write it",
   it("every row reads it: the data guard, Always allow, It's me, and a turn after a yes", () => {
     for (const access of [undefined, "allowed", "me", "yes"]) {
       expect(at("Read", { file_path: file }, access), String(access)).toBeUndefined();
-      // (The path in quotes, as an agent writes it: on Windows a bare C:\Users\... loses its backslashes in Bash, so the guard
-      // cannot see the folder in it and asks first; the GitHub run of 2026-12-19.)
-      expect(at("Bash", { command: `cat "${file}"` }, access), String(access)).toBeUndefined();
-      expect(at("Bash", { command: `ls "${path.dirname(file)}"` }, access), String(access)).toBeUndefined();
+      // (The path as an agent writes it in Bash: in quotes, and on Windows with forward slashes, or with backslashes in single
+      // quotes. A bare C:\Users\... loses its backslashes in Bash, and in double quotes a backslash can escape, so the guard
+      // asks first there; the GitHub runs of 2026-12-19.)
+      const shellPath = (p: string): string => (process.platform === "win32" ? p.replaceAll("\\", "/") : p);
+      expect(at("Bash", { command: `cat "${shellPath(file)}"` }, access), String(access)).toBeUndefined();
+      expect(at("Bash", { command: `ls "${shellPath(path.dirname(file))}"` }, access), String(access)).toBeUndefined();
+      expect(at("Bash", { command: `cat '${file}'` }, access), String(access)).toBeUndefined();
       if (process.platform !== "win32") expect(at("Bash", { command: `cat ${file}` }, access), String(access)).toBeUndefined();
     }
   });

@@ -32,9 +32,7 @@ It makes your keys and asks for your username. You choose the username one time,
 /peer invite
 ```
 
-Send the line that you get to Sara. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts. No session is open yet.
-
-peerlink needs no special start and no flag.
+Send the line that you get to Sara. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts. No session is open yet. peerlink needs no special start and no flag.
 
 **3. Open this one session for her:**
 
@@ -115,8 +113,7 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **You share one session, in one direction.** If Sara shares a session with you, you can write to it. She can only answer, until you share one with her.
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one. A conversation that you shared keeps its shares and rows when you open it again (`claude --continue`), after an update and after `/reload-plugins`.
 - **You choose a row for each sender.** *Ask first*: you say yes or no to each message; you see all of it, and your agent gets none of it before your yes. *Always allow*: work and commands at once, in this project only (see Safety). *It's me*: runs as your own prompt, on the whole computer; for your other computer, your other account or your own chat app. Choose It's me only for yourself.
-- **A strong row (Always allow or It's me) holds** until you unshare, block or remove the sender, or give them Ask first (`/peer share sara ask first`); new keys of the sender end it too. While the window is closed, a Claude Code or Codex session can still open for that sender (below). `/peer status` says if a strong row holds.
-- `/peer unshare sara` closes it at once, also while a turn runs. From a terminal: `peerlink unshare sara`.
+- **A strong row (Always allow or It's me) holds** until you unshare, block or remove the sender, or give them Ask first (`/peer share sara ask first`); new keys of the sender end it too. While the window is closed, a Claude Code or Codex session can still open for that sender (below). `/peer status` says if a strong row holds. `/peer unshare sara` closes it at once, also while a turn runs. From a terminal: `peerlink unshare sara`.
 
 ## Safety
 
@@ -128,8 +125,7 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **What stays in every row, also in It's me:** the rule above, peerlink's own folder (keys, settings, socket) stays closed, and a text or a file of another sender in the same turn gives the turn that sender's rights.
 - **Secrets stay.** In a turn of Ask first or Always allow, and in a turn of a webhook, secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused. A text with a secret is not sent, in any row.
 - **Nothing is stored on the server:** no message and no file. A message for a closed session with no strong row is refused, and the sender hears it at once. A file goes from the sending computer to the receiving one while both sessions are open, byte for byte. Run your own server? `pnpm check-storage` in `packages/relay` shows what it stores.
-- Messages between sessions are end-to-end encrypted. The relay cannot read them.
-- Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; the same holds for a chat app's question and its answer. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
+- Messages between sessions are end-to-end encrypted. The relay cannot read them. Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; the same holds for a chat app's question and its answer. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
 
 Limits: a webhook of a service and a chat app are not end-to-end encrypted (above), a closed session opens by itself only in Claude Code and Codex, and peerlink had no review by an outside security company yet. The complete model, with its limits: [docs/SECURITY.md](docs/SECURITY.md). Did you find a hole? Please report it [in private](https://github.com/lotfyai/peerlink/security/advisories/new).
 
@@ -163,7 +159,7 @@ npx -y peerlink-cli@latest setup    # update: the same line as the setup
 peerlink uninstall                  # remove everything, also your account on the server
 ```
 
-This line works after any way of installing, also after `npm install -g peerlink-cli`. Once a day peerlink asks npm's registry for the newest version (nothing about you is sent). When a newer one is out, you see one line, at most once a day, and it is in `peerlink status`, `peerlink doctor` and `peerlink version` too. `PEERLINK_NO_UPDATE_CHECK=1` turns the check off. In a terminal, `peerlink doctor` shows "✓ Everything works (N checks)", or only the problems, with the fix of the first one. `peerlink --version` shows the version that your terminal starts. When a second peerlink with another version is on the computer (for example an older `npm install -g`), `peerlink --version` and `peerlink doctor` say so, with the one command that leaves one version.
+This line works after any way of installing, also after `npm install -g peerlink-cli`. Once a day peerlink asks npm's registry for the newest version (nothing about you is sent). When a newer one is out, you see one line, at most once a day, and it is in `peerlink status`, `peerlink doctor` and `peerlink --version` too. `PEERLINK_NO_UPDATE_CHECK=1` turns the check off. In a terminal, `peerlink doctor` shows "✓ Everything works (N checks)", or only the problems, with the fix of the first one. `peerlink --version` shows the version that your terminal starts. When a second peerlink with another version is on the computer (for example an older `npm install -g`), `peerlink --version` and `peerlink doctor` say so, with the one command that leaves one version.
 
 ## How it works
 
@@ -180,10 +176,8 @@ Each session has a small helper with one outgoing connection to the relay, so no
 - [Guide](docs/GUIDE.md): every feature and command
 - [Coding agents](docs/CODING-AGENTS.md): what works where, and which files peerlink writes
 - [A closed session opens by itself](docs/WAKE.md) and [what the server sees](docs/WHAT-THE-SERVER-SEES.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Security](docs/SECURITY.md) and [protocol](docs/PROTOCOL.md)
-- [Run your own relay](docs/SELF-HOSTING.md)
-- [Changes](CHANGELOG.md) and [how a release is made](docs/RELEASING.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md), [security](docs/SECURITY.md) and [protocol](docs/PROTOCOL.md)
+- [Run your own relay](docs/SELF-HOSTING.md), [changes](CHANGELOG.md) and [how a release is made](docs/RELEASING.md)
 
 ## Development
 
