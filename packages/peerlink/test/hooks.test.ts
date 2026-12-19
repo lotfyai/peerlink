@@ -113,7 +113,8 @@ describe("event URLs", () => {
   });
 
   it("/peerlink webhook deploy: a signed URL, and the test command it prints really wakes the session", async () => {
-    const r = await p.call("command", { args: "webhook deploy" });
+    // (Only "webhook start" makes one: 707dc109.)
+    const r = await p.call("command", { args: "webhook start deploy" });
     const say = String(r.data.say);
     expect(say).toContain("✓ Webhook deploy is ready");
     expect(say).toContain("Keep the URL and the secret private");

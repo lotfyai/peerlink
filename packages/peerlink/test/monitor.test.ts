@@ -319,7 +319,7 @@ describe("monitor delivery", () => {
   it("the hooks read monitor lines from a task notification like channel tags; such a prompt is not typed by the user", () => {
     const prompt = `<task-notification>\n<task-id>b1</task-id>\n<summary>${MONITOR_SUMMARY}</summary>\n<event>peerlink: new message from Sara · payments (#7JST01AB)\npeerlink: new webhook event "deploy" (#7JSV01AB)</event>\n</task-notification>`;
     expect(monitorTags(prompt)).toEqual([
-      { kind: "peer", kinds: ["peer"], from_name: "Sara · payments", msg_id: "7JST01AB", monitor: true },
+      { kind: "peer", kinds: ["peer"], from_name: "Sara", msg_id: "7JST01AB", monitor: true },
       { kind: "hook", kinds: ["hook"], hook_name: "deploy", msg_id: "7JSV01AB", monitor: true },
     ]);
     expect(userTyped(prompt)).toBe(false);

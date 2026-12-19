@@ -180,10 +180,11 @@ describe("the list over the input box", () => {
     await typed("/peer stat");
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer status");
-    // Not for what is hard to undo.
-    await typed("peerlink remove sa");
+    // Not for what is hard to undo: "Not now" is first and marked, also in a list narrowed with letters (1624c6d4).
+    const narrowed = await typed("peerlink remove sa");
+    expect(narrowed[1]).toMatch(/^❯ Not now/);
     expect(await key("return")).toBe(false);
-    expect(box.text).toBe("peerlink remove sara");
+    expect(box.text).toBe("peerlink remove sa");
   });
 
   it("every other text has no list, and its keys are Claude Code's own", async () => {

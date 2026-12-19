@@ -16,7 +16,7 @@ describe("Codex hooks (run with --codex)", () => {
     const p = "peerlink: new message from Sara · payments (#7JST01AB)";
     expect(peerlinkLinesOnly(p)).toBe(true);
     expect(userTyped(p)).toBe(false);
-    expect(monitorTags(p)).toEqual([{ kind: "peer", kinds: ["peer"], from_name: "Sara · payments", msg_id: "7JST01AB", monitor: true }]);
+    expect(monitorTags(p)).toEqual([{ kind: "peer", kinds: ["peer"], from_name: "Sara", msg_id: "7JST01AB", monitor: true }]);
     expect(monitorTags('peerlink: new webhook event "deploy" (#7JSV01AB)')).toEqual([{ kind: "hook", kinds: ["hook"], hook_name: "deploy", msg_id: "7JSV01AB", monitor: true }]);
     // The user's own words, even with a peerlink line in them, count as typed.
     expect(userTyped("please read peerlink: new message from Sara (#7JST01AB)")).toBe(true);

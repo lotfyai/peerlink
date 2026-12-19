@@ -218,8 +218,8 @@ describe("a question with rows waits: its list is over the input box at once", (
     // A number that is no row: no list, the box is the person's.
     await enter("share lotfy");
     expect(await typed("7")).toEqual([]);
-    // "/peer " shows the question; "/peer 2" is a line of its own (no list over it).
-    expect((await typed("/peer "))[0]).toBe('How can lotfy use "nogli"?');
+    // "/peer " is the person's own line: the question's list does not open over it (c958c7de); "/peer 2" is a line of its own.
+    expect((await typed("/peer ")).join("\n")).not.toContain('How can lotfy use "nogli"?');
     expect(await typed("/peer 2")).toEqual([]);
   });
 

@@ -203,7 +203,7 @@ describe("two windows of Claude Code in one folder", () => {
 
   it("a webhook of a further window belongs to its conversation, like in the first one", async () => {
     await two.userSays();
-    expect((await cmd(two, "webhook deploy")).text).toContain("Webhook deploy is ready");
+    expect((await cmd(two, "webhook start deploy")).text).toContain("Webhook deploy is ready");
     expect(String((await cmd(one, "webhook stop deploy")).text)).toContain('belongs to your session "shop-2"');
   }, 30_000);
 });

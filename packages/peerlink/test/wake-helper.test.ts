@@ -119,7 +119,8 @@ describe("wake: the background service is there only when a session needs it", (
 
   it("with no strong row `peerlink service` says that nothing is installed, and `service start` installs nothing", async () => {
     await session("shop", "c1", ["pl-sara"]);
-    expect(await serviceReport(host)).toContain("Background work: not installed");
+    // (Nothing is installed yet; the report says it starts by itself: 5f30393a.)
+    expect(await serviceReport(host)).toContain("Background work: on, not started yet");
     expect(await serviceStart(host)).toContain('It starts by itself when a session has "Always allow" or "It\'s me".');
     expect(existsSync(plist())).toBe(false);
   });
