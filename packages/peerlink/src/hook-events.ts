@@ -45,6 +45,8 @@ export const SEEN_MAX = 5000;
 const SUMMARY_BYTES = 8 * 1024;
 /** Requests that are still coming in, at one time; and how long one may take. */
 const OPEN_MAX = 8;
+/** Whole requests that wait for their check, one after the other (a burst of a service: BUILD-004 sent 20 at once). */
+const WAIT_MAX = 64;
 const OPEN_MS = 60_000;
 /** A sealed event's time may differ from this computer's clock by 5 minutes. */
 const TOLERANCE_S = 300;
@@ -85,6 +87,8 @@ export class HookEvents {
   private seen = new Map<string, number>();
   private dropped = new Map<string, { day: string; n: number }>();
   private chain: Promise<void> = Promise.resolve();
+  /** What goes into the session after the server has the answer (take: "taken" is said first). */
+  private after: Array<() => Promise<void>> = [];
   private waiting = 0;
   private oldServer = false;
 
@@ -102,7 +106,7 @@ export class HookEvents {
       // Bigger than this computer takes (its own limit can be smaller than the server's): said at once, and its pieces are dropped.
       if (h.bytes > max) return send({ t: "hook_ok", n: h.n, r: "refused", message: `a file can be at most ${Math.round(this.host.maxFileBytes() / 1_000_000)} MB. Nothing was delivered` });
       // Whole requests that wait for their check: never many (a server that floods gets no answers).
-      if (this.waiting >= OPEN_MAX) return;
+      if (this.waiting >= WAIT_MAX) return;
       // (A helper never holds many unfinished requests: the oldest goes, and its service hears "no answer".)
       if (this.open.size >= OPEN_MAX) this.forget([...this.open.keys()][0]!);
       const timer = setTimeout(() => this.forget(h.n), OPEN_MS);
@@ -147,7 +151,11 @@ export class HookEvents {
     this.waiting++;
     this.chain = this.chain
       .then(() => this.take(o.f, body))
-      .then((a) => send({ t: "hook_ok", n, ...a }))
+      .then(async (a) => {
+        send({ t: "hook_ok", n, ...a });
+        // The checked event goes into the session after its answer: the next request of a burst does not wait for it.
+        for (const run of this.after.splice(0)) await run();
+      })
       .catch((e) => this.host.log(`a webhook event failed: ${(e as Error).message}`))
       .finally(() => void this.waiting--);
   }
@@ -211,10 +219,15 @@ export class HookEvents {
     // Remembered first: a copy that comes while this one goes in is a repeat. If the agent cannot take it, it is forgotten
     // again, so that the service's next try (or a newer helper) brings it.
     this.remember(keys);
-    if (!(await this.host.give(id, f.hook, content, { kind: "hook", from_name: f.hook, hook_name: f.hook, event, session: this.host.session(), msg_id: id, ...(fileName ? { file_name: fileName } : {}) }))) {
-      for (const k of keys) this.seen.delete(k);
-      return { r: "closed", message: "the agent of this session is gone" };
-    }
+    // (Answered "taken" at once, and given to the session right after the answer: BUILD-004, a burst of 20 events, lost 11
+    // that waited for each push. The agent was there a moment ago (hasAgent); if it is gone now, the event is lost and logged.)
+    const meta = { kind: "hook", from_name: f.hook, hook_name: f.hook, event, session: this.host.session(), msg_id: id, ...(fileName ? { file_name: fileName } : {}) };
+    this.after.push(async () => {
+      if (!(await this.host.give(id, f.hook, content, meta))) {
+        for (const k of keys) this.seen.delete(k);
+        this.host.log(`an event of the webhook "${f.hook}" was lost: the agent of this session went away`);
+      }
+    });
     return { r: "taken" };
   }
 

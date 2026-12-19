@@ -862,6 +862,13 @@ export const register = (on) => {
     if (e.shift || e.ctrl || e.meta) return next(e);
     const { text } = await $.prompt.read();
     if (theirs(text.trim())) return next(e);
+    // The person typed the answer itself ("/peer yes", "/peer no #ID", "/peer not now"): it runs as typed, whatever list is
+    // open (the tour: after Esc on a waiting message's list, "/peer yes" + Enter did nothing).
+    if (new RegExp(`^${R}\\s+(?:yes|no|not\\s+now)(?:\\s+#?[0-9A-Za-z]{4,30})?$`, "i").test(text.trim())) {
+      menu = null;
+      $.ui.invalidate("ui.render");
+      return next(e);
+    }
     // A question's list with no row marked: Enter does what it does with no list (nothing, in an empty box).
     // The 8 digits of a mail's code while one waits: never a prompt for the model (the hook's rule, lib.mjs codeWaits).
     if (isCode(text.trim()) && (await codeWait($).catch(() => null))) return runHidden($, e, next, text.trim());
