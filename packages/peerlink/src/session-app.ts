@@ -791,14 +791,15 @@ export class SessionApp extends PeerApp {
     this.writeSessionState();
     const agent = this.agentNow;
     // (A message that waits for a yes is in the bar by itself, and "peerlink inbox" shows it: no second line.)
-    if (agent === "claude-code" && !SAID_BY_THE_BAR.test(text)) this.lineNotices = [...this.lineNotices, text].slice(-10);
+    // (One line once: the same news again, as a row that changed three times, is not shown three times: the tour.)
+    if (agent === "claude-code" && !SAID_BY_THE_BAR.test(text)) this.lineNotices = [...this.lineNotices.filter((x) => x !== text), text].slice(-10);
     if (agent === "opencode" && this.bridge?.isAttached) {
       // OpenCode: a line in the session that starts no turn (resume: false).
       void this.bridge.inject(`peerlink: ${shown(text, this.rootHere())}.`, { kind: "notice" }).catch(() => {});
       return;
     }
     // (Claude Code shows them in its bar; a window with no monitor has no bar either: takeWaitingLines.)
-    if (agent) this.userNotices = [...this.userNotices, text].slice(-10);
+    if (agent) this.userNotices = [...this.userNotices.filter((x) => x !== text), text].slice(-10);
   }
 
   /** Who can reach this session: the people it is shared with, and my linked sessions. */
@@ -838,7 +839,7 @@ export class SessionApp extends PeerApp {
     }
     if (this.bridge) return this.userNotice(text);
     await updateState((s) => {
-      s.notices = [...(s.notices ?? []), { text, at: Date.now() }].slice(-20);
+      s.notices = [...(s.notices ?? []).filter((n) => n.text !== text), { text, at: Date.now() }].slice(-20);
     });
   }
 

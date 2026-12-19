@@ -706,6 +706,13 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (typed && m?.[1]?.trim() && m[2]!.trim() && !(await app.replyTarget(m[1], true)) && (await app.namesNobody(m[1].trim())) && (await app.replyTarget("", true))) {
       const newest = (await loadState()).sessions[app.session]?.inbox[(await app.replyTarget("", true))!]?.from;
       const near = nameMatches((await loadContacts()).filter((c) => !c.blocked), m[1].trim()).close.filter((c) => !newest || !isPerson(c, newest));
+      // One word before the colon ("zed: hi") can be a name that is no contact: never sent on a guess to the newest
+      // sender (the tour, 2026-12-19): the row that answers them, with the whole line. More words ("sure thing: ..."):
+      // the whole line answers the newest message, as before (CMD-092).
+      if (!near.length && /^\S+$/.test(m[1].trim())) {
+        const sender = await senderOf(app, (await app.replyTarget("", true))!);
+        if (sender) return { say: "Who gets it?", choose: { question: "Who gets it?", options: [{ label: `${sender.label}: "${clip(rawRest)}"`, then: `reply ${sender.name}: ${rawRest}` }] } };
+      }
       if (!near.length) return app.replyByName("", rawRest, typed);
       const [first, ...more] = near.map((c) => ({ name: short(c), contactId: c.code }));
       return replyReadings(app, first!, rawRest, m[2]!.trim(), more);
