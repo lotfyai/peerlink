@@ -69,7 +69,7 @@ let ali: Person, sara: Person, omar: Person;
 let aliApp: Peer, payments: Peer, private_: Peer, omarApp: Peer;
 
 beforeAll(async () => {
-  relay = await startRelay({ limits: { filesPerPersonDay: 9 } });
+  relay = await startRelay();
   ali = await person("fali", "Ali");
   sara = await person("fsara", "Sara");
   omar = await person("fomar", "Omar");
@@ -210,11 +210,17 @@ describe("files between contacts", () => {
     expect(await fs.readFile(String(saved.at(-1)!.path), "utf8")).toBe(text);
   }, 120_000);
 
-  it("the daily limit per person: the next file is refused with the limit and the reset time", async () => {
-    // The test relay allows 9 files a day: send until one is refused.
-    let r = await yes(aliApp, "message sara/payments: @notes.md");
-    for (let i = 0; i < 9 && !r.isError; i++) r = await yes(aliApp, "message sara/payments: @notes.md");
-    expect(r.text).toMatch(/You sent the most files for today\. The count starts again at 00:00 UTC\./);
+  it("no count of files in a day (d0d8708b): 60 files in two messages in one day all arrive", async () => {
+    const dir = projectOf(ali, "ali-app");
+    const names = Array.from({ length: 60 }, (_, i) => `day-${String(i + 1).padStart(2, "0")}.md`);
+    for (const n of names) await fs.writeFile(path.join(dir, n), `# ${n}\n`);
+    const before = (await filesIn(sara)).filter((f) => /^day-\d\d\.md$/.test(f.name)).length;
+    for (const part of [names.slice(0, 30), names.slice(30)]) {
+      const r = await yes(aliApp, `message sara/payments: the day files ${part[0]} @${part.join(" @")}`);
+      expect(r.isError, r.text).toBeFalsy();
+    }
+    const got = await until(async () => (await filesIn(sara)).filter((f) => /^day-\d\d\.md$/.test(f.name) && f.state === "downloaded"), (l) => l.length >= before + 60, 60_000);
+    expect(new Set(got.map((f) => f.name))).toEqual(new Set(names));
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
-  }, 90_000);
+  }, 120_000);
 });

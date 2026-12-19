@@ -1,5 +1,5 @@
-// 50 files of 10 MB in one day (a relay set to 50 a day; the default is 500), with progress; the 51st is refused with the
-// reset time. Runs only with PEERLINK_BIG_TEST=1 (it moves 500 MB through the local relay).
+// 60 files of 10 MB in one day, in two messages (50 and 10): all arrive, with the same bytes (no count of files in a day:
+// d0d8708b). Runs only with PEERLINK_BIG_TEST=1 (it moves 600 MB through the local relay).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -25,17 +25,16 @@ async function setup(label: string, display: string, project: string): Promise<{
 describe.skipIf(!big)("the daily maximum", () => {
   let ali: Awaited<ReturnType<typeof setup>>, sara: Awaited<ReturnType<typeof setup>>;
   beforeAll(async () => {
-    // (A relay of its own with 50 files a day: the default is 500 now, 38377738; the refusal of the 51st is what this proves.)
-    relay = await startRelay({ limits: { filesPerPersonDay: 50 } }); // 10 MB a file, 50 files a day, 500 MB waiting per session
+    relay = await startRelay(); // 10 MB a file, 50 files a message, no count of files in a day
     ali = await setup("bali", "Ali", "ali-app");
     sara = await setup("bsara", "Sara", "payments");
-    const inv = await ali.peer.call("command", { args: "add sara" });
+    const inv = await ali.peer.call("command", { args: "invite" });
     await sara.peer.call("command", { args: `accept ${String(inv.data.link)}` });
     await shareBoth(ali.peer, "sara", sara.peer, "ali");
     for (let i = 0; i < 60 && !String((await ali.peer.call("command", { args: "status" })).data.say).includes("sara/payments"); i++) await new Promise((r) => setTimeout(r, 250));
     const line = "All payment tests are green on main. ".repeat(4).slice(0, 99) + "\n";
     const body = line.repeat(Math.floor(10_000_000 / line.length)).padEnd(10_000_000, "x");
-    for (let i = 1; i <= 51; i++) await fs.writeFile(path.join(ali.dir, `part-${String(i).padStart(2, "0")}.txt`), body);
+    for (let i = 1; i <= 60; i++) await fs.writeFile(path.join(ali.dir, `part-${String(i).padStart(2, "0")}.txt`), body);
   }, 300_000);
   afterAll(async () => {
     for (const p of peers) await p.close().catch(() => {});
@@ -46,25 +45,20 @@ describe.skipIf(!big)("the daily maximum", () => {
     }
   });
 
-  it("50 files of 10 MB pass, with progress at least every second; the 51st is refused with the reset time", async () => {
-    const names = Array.from({ length: 50 }, (_, i) => `part-${String(i + 1).padStart(2, "0")}.txt`);
+  it("60 files of 10 MB in two messages in one day: all arrive whole", async () => {
+    const { createHash } = await import("node:crypto");
+    const names = Array.from({ length: 60 }, (_, i) => `part-${String(i + 1).padStart(2, "0")}.txt`);
     const t0 = Date.now();
-    const sent = await ali.peer.call("command", { args: `file sara: ${names.join(", ")}` });
-    const secs = (Date.now() - t0) / 1000;
-    expect(sent.data.say, sent.text).toContain("Uploaded 50 files for Sara (500 MB)");
-    const progress = ali.peer.stderr.split("\n").filter((l) => l.startsWith("progress: Uploading"));
-    for (let i = 1; i <= 50; i++) expect(progress.some((l) => l.includes(`Uploading ${i} of 50:`))).toBe(true);
-    // At least one progress line per second of upload.
-    expect(progress.length).toBeGreaterThanOrEqual(Math.floor(secs) - 1);
-    console.log(`50 x 10 MB uploaded in ${secs.toFixed(1)} s, ${progress.length} progress lines`);
-    const r = await ali.peer.call("command", { args: "file sara: part-51.txt" });
-    expect(r.text).toMatch(/part-51\.txt was not sent: you already sent 50 files today, the most for one day; the limit resets at \d{4}-\d\d-\d\dT00:00:00\.000Z/);
-    // Sara got one line per file and can download one; the relay deletes it.
-    for (let i = 0; i < 40 && !sara.peer.events.some((e) => e.content.includes("Ali sent part-50.txt")); i++) await new Promise((res) => setTimeout(res, 250));
-    const lines = sara.peer.events.flatMap((e) => e.content.split("\n")).filter((l) => l.startsWith("Ali sent part-"));
-    expect(lines).toHaveLength(50);
-    const got = await sara.peer.call("command", { args: "get part-07.txt" });
-    expect(got.data.say, got.text).toContain("Saved part-07.txt (10 MB)");
-    expect(sara.peer.stderr).toMatch(/progress: Downloading part-07\.txt/);
+    for (const part of [names.slice(0, 50), names.slice(50)]) {
+      const sent = await ali.peer.call("command", { args: `message sara: the parts @${part.join(" @")}` });
+      expect(sent.isError, sent.text).toBeFalsy();
+    }
+    const want = createHash("sha256").update(await fs.readFile(path.join(ali.dir, "part-01.txt"))).digest("hex");
+    const ins = async () => ((JSON.parse(await fs.readFile(path.join(sara.home, "state.json"), "utf8")) as { files_in?: Array<{ name: string; state: string; path?: string }> }).files_in ?? []).filter((f) => /^part-\d\d\.txt$/.test(f.name) && f.state === "downloaded");
+    for (let i = 0; i < 1200 && (await ins()).length < 60; i++) await new Promise((r) => setTimeout(r, 500));
+    const got = await ins();
+    expect(new Set(got.map((f) => f.name))).toEqual(new Set(names));
+    for (const f of got) expect(createHash("sha256").update(await fs.readFile(f.path!)).digest("hex"), f.name).toBe(want);
+    console.log(`60 x 10 MB went in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   }, 900_000);
 });

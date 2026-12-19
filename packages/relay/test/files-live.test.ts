@@ -74,7 +74,7 @@ describe("a file between two sessions, live", () => {
     for (const c of [shop, web]) c.close();
   });
 
-  it("only between contacts; a piece over the size is refused; the files of a day are counted when they are offered", async () => {
+  it("only between contacts; a piece over the size is refused; files are not counted in a day", async () => {
     const { ali, sara } = await pair();
     const omar = newClient();
     await register(omar);
@@ -88,11 +88,11 @@ describe("a file between two sessions, live", () => {
     expect(web.frames.filter((f) => f.t === "file_piece")).toEqual([]);
     const big = await shop.req("file_piece", { to: sara.code, session: "web", id: ulid(), i: 0, n: 1, data: "A".repeat(Math.ceil(FILE_PIECE_BYTES / 3) * 4 + 4) });
     expect(big).toMatchObject({ ok: false, error: "too_large" });
-    // The test relay allows 6 files a day.
-    expect((await shop.req("file_offer", { n: 6, bytes: 100 })).data).toMatchObject({ sent_today: 6, per_day: 6 });
-    const over = await shop.req("file_offer", { n: 1, bytes: 100 });
-    expect(over).toMatchObject({ ok: false, error: "files_limit" });
-    expect(String(over.message)).toMatch(/you already sent 6 files today, the most for one day; the limit resets at \d{4}-\d\d-\d\dT00:00:00\.000Z/);
+    // No count of files in a day (d0d8708b): offers are always taken, also far over the old 50 a day (50 is the most in
+    // one message).
+    for (const n of [6, 50, 50, 50]) expect((await shop.req("file_offer", { n, bytes: 100 })).ok, String(n)).toBe(true);
+    // (The dry offer of an older client: no "left" in it, so it reads "no limit".)
+    expect((await shop.req("file_offer", { n: 1, bytes: 100, dry: true })).data?.left).toBeUndefined();
     // A helper before 0.3.0 that uploads a file for a person hears that it must update.
     const old = await shop.req("file_put_start", { to: sara.code, to_session: "web", size: 100 });
     expect(old).toMatchObject({ ok: false, error: "old_helper" });
