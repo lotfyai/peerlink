@@ -1,5 +1,6 @@
 // Types for guard.mjs (the OpenCode plugin and the Antigravity hook bundle the same rules).
-export type GuardDecision = { permissionDecision: "ask" | "deny"; permissionDecisionReason: string };
+/** A refusal, or (Always allow, Claude Code) the same call with its command inside the system's sandbox (no decision). */
+export type GuardDecision = { permissionDecision: "ask" | "deny"; permissionDecisionReason: string; updatedInput?: Record<string, unknown> };
 export function realPath(p: string, cwd?: string): string;
 export function isSecretPath(p: unknown, cwd?: string): boolean;
 export function mentionsSecret(text: unknown): boolean;
@@ -48,12 +49,12 @@ export function decide(
   input: Record<string, unknown> | null | undefined,
   from: string,
   cwd: string,
-  turn?: { exposed?: boolean; allowed?: string[]; access?: string },
+  turn?: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean },
 ): GuardDecision | null;
 /** The files a Codex apply_patch names. */
 export function patchPaths(input: unknown): string[];
 /** A Codex patch in a guarded turn: the strictest answer for any of its files. */
-export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; access?: string }): { permissionDecision: string; permissionDecisionReason: string } | null;
+export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean }): GuardDecision | { permissionDecision: string; permissionDecisionReason: string } | null;
 export function folderHoldsSecret(dir: string, cwd?: string): boolean;
 export function folderProblem(dir: string, cwd?: string): "secret" | "big" | null;
 /** The agent opens a file in peerlink's inbox of received files (a read tool, or a shell command that names it). */
@@ -76,3 +77,5 @@ export function startsAgent(command: unknown, cwd?: string, ps?: boolean): boole
 export function meTurnRefuses(tool: string, input: unknown, cwd?: string): string | null;
 /** Does this shell command start a program that goes on after the turn (tmux, screen, nohup, setsid, at, launchctl)? */
 export function startsDetached(command: unknown): boolean;
+
+export function sandboxedCommand(command: string, cwd: string, tool?: string, homeDir?: string): string | null;

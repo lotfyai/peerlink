@@ -6,7 +6,7 @@ export const BAR_ROOM: number;
 export const BAR_NAME: number;
 export const BAR_GOOD_MS: number;
 export const BAR_WAIT_MS: number;
-export type BarState = "online" | "lost" | "failed" | "off";
+export type BarState = "online" | "connecting" | "lost" | "failed" | "off";
 export type BarKind = "need" | "wrong" | "wait" | "good" | "quiet";
 export interface BarSender {
   name: string;
