@@ -2,6 +2,8 @@
 
 The relay is the peerlink server. The public one is `https://relay.peerlink-cli.com`; you can run your own.
 
+**The public relay is for peerlink.** A copy of peerlink under another name, or another program that speaks its protocol, must run its own relay (this page shows how). We can block a program that uses the public relay against this rule. The code stays MIT: you can copy and change it, but not use our server for your copy.
+
 ## Set it up
 
 The relay is one Worker with two Durable Object classes (SQLite storage, required on the Free plan).

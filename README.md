@@ -177,7 +177,7 @@ Each session has a small helper with one outgoing connection to the relay, so no
 - [Coding agents](docs/CODING-AGENTS.md): what works where, and which files peerlink writes
 - [A closed session opens by itself](docs/WAKE.md) and [what the server sees](docs/WHAT-THE-SERVER-SEES.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md), [security](docs/SECURITY.md) and [protocol](docs/PROTOCOL.md)
-- [Run your own relay](docs/SELF-HOSTING.md), [changes](CHANGELOG.md) and [how a release is made](docs/RELEASING.md)
+- [Run your own relay](docs/SELF-HOSTING.md) (the public relay is for peerlink: a copy under another name runs its own), [changes](CHANGELOG.md) and [how a release is made](docs/RELEASING.md)
 
 ## Development
 
