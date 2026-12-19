@@ -111,14 +111,23 @@ describe("item 2: \"It's me\" chosen by the person: no second question", () => {
     expect(await typed(nogli, "/peer share lotfy it's me")).toMatch(/^✓ lotfy is you in this session\n\n {2}Your agent runs lotfy's messages as yours, with no peerlink block\./);
   }, 60_000);
 
-  it("the agent's own call on the person's words still asks the person first (INV-M2)", async () => {
+  it("the agent's own call on the person's words still asks the person first (INV-M2); the plain yes to the shown question counts (d73f1cf4)", async () => {
     await typed(nogli, "/peer unshare lotfy");
     await nogli.userSays("lotfy is me, share this session with him as me");
-    const r = await cmd(nogli, "share lotfy it's me");
-    expect(r.text).toMatch(/^✗ Nothing changed\n\n {2}The user has not said yes to this\. Ask the user in the chat: Is lotfy you\?/);
+    nogli.userTurns = false;
+    try {
+      const r = await cmd(nogli, "share lotfy it's me");
+      expect(r.data?.status, r.text).toBe("needs_confirmation");
+      expect(String(r.data?.say)).toMatch(/^Is lotfy you\?/);
+      // The agent shows the question; the person types a plain yes: it counts.
+      await nogli.signal({ event: "Stop", last: String(r.data.say) });
+      await nogli.signal({ event: "UserPromptSubmit", user_typed: true, said: "yes", tells_last: true, exact: true, msg_ids: [] });
+      const ok = await nogli.call("confirm_send", { confirm_id: r.data.confirm_id });
+      expect(String(ok.data?.say ?? ok.text)).toMatch(/^✓ lotfy is you in this session/);
+    } finally {
+      nogli.userTurns = true;
+    }
     await nogli.signal({ event: "Stop" });
-    await typed(nogli, "/peer no");
-    await typed(nogli, "/peer share lotfy it's me");
   }, 60_000);
 });
 

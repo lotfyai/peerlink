@@ -638,9 +638,11 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
     expect(await mturn(mshop)).toMatchObject({ tainted: true, access: "allowed" });
     const helper = { agent_id: "alwaysHelper24", agent_type: "general-purpose" };
     await mhook("SubagentStart", helper);
-    expect(mguard("Bash", { command: "npm test" }, helper)).toBe("allow");
+    // (A command: in macOS's sandbox, the hook's changed command; with no sandbox (Linux, Windows) it waits: a47108a4.)
+    const command = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec") ? "allow" : expect.stringMatching(/^deny .*runs here only in a sandbox/);
+    expect(mguard("Bash", { command: "npm test" }, helper)).toEqual(command);
     expect(mguard("Write", { file_path: path.join(mdir(), "about.html"), content: "<h1>About</h1>" }, helper)).toBe("allow");
-    expect(mguard("Bash", { command: 'git add -A && git commit -m "feat: about"' }, helper)).toBe("allow");
+    expect(mguard("Bash", { command: 'git add -A && git commit -m "feat: about"' }, helper)).toEqual(command);
     // The webhook's event comes while the turn runs, and joins it.
     const body = JSON.stringify({ status: "failed" });
     const ts = String(Math.floor(Date.now() / 1000));

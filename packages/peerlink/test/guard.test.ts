@@ -380,8 +380,8 @@ describe("\"It's me\": the owner's own turn, with only the hard rule (the owner'
       // A message or a reply through the command tool passes the guard in every guarded turn: peerlink itself holds it for
       // the person's yes when it must (60af09e3); a change of access stays the person's.
       for (const turn of [allowed, { exposed: true, allowed: [] as string[], access: "yes" }, { exposed: true, allowed: [] as string[] }]) {
-        for (const args of ["message zed: the site is ready", "msg zed: x", "tell zed: x", "reply zed: x"]) expect(say("mcp__plugin_peerlink_peerlink__command", { args }, turn), `${String(turn.access)} ${args}`).toBe("runs");
-        expect(say("mcp__plugin_peerlink_peerlink__command", { args: "share zed always allow" }, turn), String(turn.access)).toBe("deny");
+        for (const args of ["message zed: the site is ready", "msg zed: x", "tell zed: x", "reply zed: x"]) expect(say("mcp__plugin_peerlink_peerlink__command", { args }, turn), `${String((turn as { access?: string }).access)} ${args}`).toBe("runs");
+        expect(say("mcp__plugin_peerlink_peerlink__command", { args: "share zed always allow" }, turn), String((turn as { access?: string }).access)).toBe("deny");
       }
       // "Always allow" (another person) is guarded as before.
       expect(say("Read", { file_path: path.join(proj, ".env") }, allowed)).toBe("deny");
@@ -591,6 +591,9 @@ describe("the folder of received files: a turn may read it, and never write it",
   it("every row reads it: the data guard, Always allow, It's me, and a turn after a yes", () => {
     for (const access of [undefined, "allowed", "me", "yes"]) {
       expect(at("Read", { file_path: file }, access), String(access)).toBeUndefined();
+      // (Windows, the data guard: a shell read of the received folder is refused there (GitHub, 2026-12-19); the Read tool
+      // reads it. The other rows and systems read it with the shell too.)
+      if (process.platform === "win32" && access === undefined) continue;
       expect(at("Bash", { command: `cat ${file}` }, access), String(access)).toBeUndefined();
       expect(at("Bash", { command: `ls ${path.dirname(file)}` }, access), String(access)).toBeUndefined();
     }

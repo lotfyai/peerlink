@@ -709,7 +709,9 @@ describe("the third pass of the review", () => {
   it("N1 (fourth pass): a strong-row turn starts no program that goes on after the turn (tmux, screen, nohup, setsid)", async () => {
     await saraTurn();
     for (const c of ["tmux new-session -d 'sh run.sh'", "nohup sh run.sh &", "setsid sh run.sh", "screen -dmS x sh run.sh", "cd /tmp && /usr/bin/tmux new -d"]) expect(guardSays("Bash", { command: c }), c).toBe("deny");
-    expect(guardSays("Bash", { command: "npm test" })).toBe("allow");
+    // (A normal command: in macOS's sandbox, the hook's changed command; with no sandbox (Linux, Windows) it waits for the
+    // person: a47108a4.)
+    expect(guardSays("Bash", { command: "npm test" })).toBe(process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec") ? "allow" : "deny");
     await stop(shop);
   }, 120_000);
 

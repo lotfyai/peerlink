@@ -69,11 +69,13 @@ describe("peerlink webhook test", () => {
     }
   });
 
-  it("the agent's own call waits for the person's yes", async () => {
-    // The person's own turn, with other words: the agent asks to send a test event.
+  it("the agent's own call sends the test event at once: a test opens nothing, so it needs no yes (4bd09d87)", async () => {
+    // The person's own turn, with other words: the agent sends a test event of a webhook that exists.
     await shop.signal({ event: "UserPromptSubmit", user_typed: true, said: "how does my agent handle a webhook event?", exact: true, msg_ids: [] });
     const r = await shop.call("command", { args: "webhook test ci" });
-    expect(r.data?.status, r.text).toBe("needs_confirmation");
+    expect(r.data?.status, r.text).not.toBe("needs_confirmation");
+    expect(String(r.data?.say ?? r.text)).toMatch(/^✓ Test event sent to ci/);
+    await shop.signal({ event: "Stop" });
   });
 
   it("a known word with more words than it takes, through the command tool: the one answer (00eebe9d)", async () => {

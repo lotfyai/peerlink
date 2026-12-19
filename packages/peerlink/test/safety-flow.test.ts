@@ -71,7 +71,8 @@ describe("safety through the helpers", () => {
     await new Promise((res) => setTimeout(res, 800));
     const notices = carl.events.filter((e) => e.meta.event === "over_budget");
     expect(notices).toHaveLength(1);
-    expect(notices[0]!.content).toContain("Alice sent more messages than the limit (3 an hour, 100 a day).");
+    // (acc0ad09: such messages wait for the yes, so the notice says where they are, not "ask me to read them".)
+    expect(notices[0]!.content).toMatch(/^Alice sent more messages than the limit \(3 an hour, 100 a day\)\. \d+ waits? for your yes: peerlink inbox\.$/);
     // A message that asks first brings no text to the agent, also over the budget.
     expect(JSON.stringify(carl.events)).not.toMatch(/burst \d/);
     expect(carl.events.filter((e) => e.meta.kind === "peer").map((e) => e.meta.access)).toEqual(["wait"]);
