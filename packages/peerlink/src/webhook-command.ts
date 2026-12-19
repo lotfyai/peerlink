@@ -116,7 +116,10 @@ const NEW_URL_AT: Record<Provider, readonly [string, string]> = {
 };
 
 /** Does this command only look or close? Everything else opens a way into the session, so it needs the person. */
-export const webhookOpens = (rest: string): boolean => rest !== "" && !/^(?:list|start|off|delete|remove|stop|rotate|new)$/i.test(rest) && !/^(?:off|delete|remove|stop)\s/i.test(rest);
+// ("test <name>" and "<name> test" open nothing: a sample event of a webhook that exists. The tour: the agent's "webhook
+// test github" was asked as a new webhook named "test github".)
+export const webhookOpens = (rest: string): boolean =>
+  rest !== "" && !/^(?:list|start|off|delete|remove|stop|rotate|new|test)$/i.test(rest) && !/^(?:off|delete|remove|stop|test)\s/i.test(rest) && !/^\S+\s+test(?:\s|$)/i.test(rest);
 /** The lines about requests with a wrong signature or refused ones (hooks.ts hookTrouble), for these webhooks. */
 const troubles = (hooks: Array<Record<string, unknown>>): string[] => hooks.map((h) => hookTrouble(h)).filter((l): l is string => l !== null);
 /** The name that `rest` makes or changes, for the question before it. */

@@ -298,6 +298,8 @@ async function anyContact(words: string): Promise<Contact> {
   if (m.exact.length === 1) return m.exact[0]!;
   const all = [...m.exact, ...m.close];
   const found = all.map((c) => `${c.name} (${c.code})`);
+  // (One near name: "Did you mean eve-k?", never "more than one": the tour, "block eve" with the one contact eve-k.)
+  if (all.length === 1) throw new NameChoice(answer(failed(`No contact is named exactly "${cut(words)}"`), { notes: [fitLine(`Did you mean ${all[0]!.name}? Type the full name.`)] }), words, all, `No contact is named exactly "${cut(words)}". Did you mean this one?`);
   if (all.length) throw new NameChoice(answer(failed(`"${cut(words)}" could mean more than one contact`), { notes: [fitLine(`Type the full name or the code: ${found.join(", ")}`)] }), words, all, `"${cut(words)}" could mean more than one contact. Which one?`);
   throw new UserError(answer(failed(`No contact is named "${cut(words, 36)}"`), { next: step("see your contacts", "peerlink status") }));
 }
