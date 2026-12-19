@@ -1205,7 +1205,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
   // A turn after one yes gets the data guard, whole (the coordinator's rule after the seventh review: commands wait for
   // you): reads and edits of the project's normal files, the reading list in the shell (no git), peerlink's tools and the
   // reply.
-  if (turn.access === "allowed") return strongRow(tool, i, from, cwd, shell);
+  if (turn.access === "allowed") return strongRow(tool, i, from, cwd, shell, turn);
   // Never: a prompt for later, or another agent (or peerlink) started from this turn.
   // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
   if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks. If the user wants this, they ask for it in their own turn.`);
@@ -2084,7 +2084,7 @@ export function reachesPeerlinkPlace(command, cwd = process.cwd()) {
  * peerlink's own files, startup and autostart places, a prompt or a command for later, another agent or peerlink itself.
  * Everything else is the owner's own permission settings, as for a prompt that they type.
  */
-function strongRow(tool, i, from, cwd, shell) {
+function strongRow(tool, i, from, cwd, shell, turn = {}) {
   const reason = (r) => ({ permissionDecision: "deny", permissionDecisionReason: `peerlink guard: the user lets ${from} give work in this session, but ${r} If the user wants this, they ask for it when this turn has ended.` });
   const secret = reason("secret files stay closed.");
   const always = reason("agent settings, hooks and commands, peerlink's own files, git hooks, shell startup files and autostart folders stay closed.");
@@ -2093,10 +2093,16 @@ function strongRow(tool, i, from, cwd, shell) {
   // skills (S1 of the fifth review; N1 refuses the programs that do it).
   if (tool === "Monitor" || i.run_in_background === true || (tool === "Skill" && /^(?:loop|schedule)$/i.test(String(i.skill ?? i.name ?? i.command ?? "").replace(/^\//, ""))))
     return reason("a message cannot start something that goes on after this turn (a background command, a watcher, a background agent, a loop or a schedule).");
+  // "Always allow" is this project only (the owner, 2026-12-19: "always allow cannot see anything out of the folder, and you
+  // must prove it"): its file tools read and write here, and read the received folder (the sender's own files). The
+  // shell runs in an OS sandbox with the same walls (sandboxed), or not at all.
+  const outsideHere = reason("it works only inside this project: this file is outside it.");
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
     const glob = tool === "Grep" ? i.glob : tool === "Glob" ? i.pattern : null;
+    const start = tool === "Glob" && typeof i.pattern === "string" && /^(?:[\\/~]|[a-z]:|.*\.\.[\\/])/i.test(i.pattern) ? i.pattern.split(/[*?[{]/)[0] || "/" : null;
+    for (const at of [p || cwd, start]) if (typeof at === "string" && at && !inProject(at, cwd) && !isInboxPath(at, cwd) && !isInboxPath(path.join(at, "x"), cwd)) return outsideHere;
     if (mentionsSecret(glob) || isSecretPath(glob, cwd)) return secret;
     // A content search over a folder that holds a secret (peerlink's own folder, ~/.ssh): as strict as the data guard (S2).
     if (tool === "Grep" && folderProblem(typeof p === "string" && p ? p : cwd, cwd) === "secret") return secret;
@@ -2110,6 +2116,7 @@ function strongRow(tool, i, from, cwd, shell) {
     // (git's own names: HEAD, commondir, config.worktree, a .git file or folder: the sixth review.)
     if (gitInternal(p, cwd)) return reason("git's own files (HEAD, commondir, config.worktree, packed-refs, .git) stay closed.");
     if (persistentKind(p, cwd) === "always" || outsideProject(p, cwd) === "runs") return always;
+    if (!inProject(p, cwd)) return outsideHere;
     return null;
   }
   if (shell) {
@@ -2134,11 +2141,29 @@ function strongRow(tool, i, from, cwd, shell) {
     const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
     if (danger === "secret") return secret;
     if (danger === "always" || shellTouchesAlways(i.command, cwd)) return always;
-    return null;
+    // The walls of "this project only", proven by the system and not by reading the command: the command runs in the OS
+    // sandbox (macOS: sandbox-exec), which refuses every read and write in the home folders and other disks outside this
+    // project, the received files and the tools' own folders. No sandbox here (Windows, Linux for now, an agent whose hook
+    // cannot change a command): its commands wait for the person.
+    const boxed = turn.canRewrite === true ? sandboxedCommand(i.command, cwd, tool) : null;
+    if (!boxed) return reason("a command of a contact runs here only in a sandbox, and this computer or agent has none. Its files of this project change at once; the commands wait for you.");
+    return { updatedInput: { ...i, command: boxed } };
   }
   // Agent/Task, web tools, other MCP servers, skills: as in the user's own turn (a subagent of this turn has the data
   // guard), but no string of their input may reach peerlink's own places or start peerlink (mcp__x__execute_command).
   if (inputReachesPeerlink(i, cwd)) return always;
+  // ("This project only": a tool of another MCP server that names a place outside it, as a file server would.)
+  const placeOf = (v) => {
+    const t = v.trim();
+    if (!/^(?:~|\/|[a-z]:[\\/])/i.test(t) || /^\/\//.test(t) || t.includes("\n") || t.length > 1000) return null;
+    const p = t.replace(/^~(?=$|\/)/, os.homedir());
+    // (A text that only starts with "/", as "/review the code", is no place: a path has no space, or it exists.)
+    return !/\s/.test(p) || existsSync(p) ? p : null;
+  };
+  if (inputStrings(i).some((v) => {
+    const p = placeOf(v);
+    return p !== null && !inProject(p, cwd) && !isInboxPath(p, cwd);
+  })) return outsideHere;
   return null;
 }
 
@@ -2315,7 +2340,8 @@ async function main() {
     // (Files of this project that a turn from outside wrote: no allowed command runs with no question until the person looked.)
     const outside = listed.length ? outsideWrites(cwd) : [];
     const allowed = taint.wrote === true || outside.length ? [] : listed;
-    const turn = { exposed: taint.exposed === true, allowed, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
+    // (canRewrite: Claude Code takes a changed command from this hook (updatedInput): the sandbox of "Always allow".)
+    const turn = { exposed: taint.exposed === true, allowed, canRewrite: !isCodexHook(), ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     let d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     const cmd = typeof input.tool_input?.command === "string" ? input.tool_input.command.trim() : "";
@@ -2370,7 +2396,7 @@ async function guardedSubagentCall(input) {
     }
     // (The row of the turn that started it, while the helper says it holds: "It's me", "Always allow" or a yes.)
     const access = r.access === "me" || r.access === "allowed" || r.access === "yes" ? r.access : undefined;
-    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], ...(access ? { access } : {}) });
+    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], canRewrite: !isCodexHook(), ...(access ? { access } : {}) });
     if (!d && WRITES.has(tool) && !access) noteOutsideWrite(cwd, [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], typeof r.from === "string" && r.from ? r.from : "a peer");
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;
@@ -2427,4 +2453,54 @@ if (isMain()) {
       clearTimeout(timer);
       process.exit(0);
     });
+}
+
+
+/**
+ * A contact's command of an "Always allow" turn, inside macOS's sandbox (sandbox-exec, as Claude Code's own sandbox uses):
+ * reads and writes only in this project, the received files (read) and the folders of the user's tools (node, npm, git
+ * config, caches); every other place in /Users and /Volumes is refused by the system ("Operation not permitted"). null: no
+ * sandbox on this system, or no project (a home folder or a disk is no project).
+ */
+export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homedir()) {
+  if (process.platform !== "darwin" || tool !== "Bash" || !existsSync("/usr/bin/sandbox-exec")) return null;
+  const roots = projectRoots(cwd).filter((d) => !wideFolder(d));
+  if (!roots.length) return null;
+  const q = (p) => `"${String(p).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const projects = [...new Set(roots.flatMap((r) => [r, real(r)]))];
+  const userHome = real(homeDir);
+  // The tools' own folders: read (and write for caches), never a key or a token file.
+  const tools = [".nvm", ".volta", ".fnm", ".bun", ".deno", ".cargo", ".rustup", ".pyenv", ".rbenv", ".local/bin", ".local/lib", ".local/share/pnpm", "Library/pnpm", ".yarn", ".pnpm-store", "go/pkg", ".gradle", ".m2", ".config/git"].map((x) => path.join(userHome, x));
+  const caches = [".npm", ".cache", "Library/Caches/pnpm", "Library/Caches/Yarn", "Library/Caches/pip"].map((x) => path.join(userHome, x));
+  const received = [...new Set([receivedHome(), real(receivedHome())])];
+  // Each folder above a project or a tool folder: its own entry only (a path through it), never what is in it.
+  const ancestors = new Set();
+  for (const p of [...projects, ...tools, ...caches, ...received, path.join(userHome, ".gitconfig")]) for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) ancestors.add(d);
+  const profile = [
+    "(version 1)",
+    "(allow default)",
+    '(deny file-read* (subpath "/Users") (subpath "/Volumes"))',
+    `(allow file-read-metadata ${[...ancestors].map((d) => `(literal ${q(d)})`).join(" ")})`,
+    `(allow file-read* ${[...projects, ...tools, ...caches, ...received].map((d) => `(subpath ${q(d)})`).join(" ")} (literal ${q(path.join(userHome, ".gitconfig"))}))`,
+    '(deny file-write* (subpath "/Users") (subpath "/Volumes"))',
+    `(allow file-write* ${[...projects, ...caches].map((d) => `(subpath ${q(d)})`).join(" ")})`,
+  ].join("\n");
+  let file;
+  try {
+    const dir = path.join(home(), "run");
+    mkdirSync(dir, { recursive: true });
+    file = path.join(dir, `sandbox-${createHash("sha256").update(profile).digest("hex").slice(0, 16)}.sb`);
+    if (!existsSync(file)) writeFileSync(file, profile, { mode: 0o600 });
+  } catch {
+    return null;
+  }
+  const quoted = `'${String(command).replace(/'/g, "'\\''")}'`;
+  return `/usr/bin/sandbox-exec -f ${q(file).slice(1, -1).includes(" ") ? q(file) : file} /bin/bash -c ${quoted}`;
 }

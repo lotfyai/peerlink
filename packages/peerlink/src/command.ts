@@ -944,7 +944,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     }
     // ("It's me" for a person: share() asks itself, with who that person is, in every case.)
     if (asked.row === "me") return null;
-    const what = `Always allow ${who} in ${here}? Its commands run at once.`;
+    const what = `Always allow ${who} in ${here}? It works at once, in this project only.`;
     return { what, shows: [app.sessionLabel, ...names], wish: shareWish(names, asked.row) };
   }
   if (first === "allow") {
@@ -1071,7 +1071,7 @@ export function sharedSay(names: string[], row: StrongRow | "ask", one: string, 
   const stop = step("stop it", `peerlink unshare ${one}`);
   // (Its answers go to that person from this conversation: the person knows it before they choose it. Design section 20.)
   if (row === "always")
-    return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: ["Its commands run at once. Your agent's answers can show it this work."], next: stop });
+    return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: ["Its work runs at once, in this project only."], next: stop });
   if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent runs ${who}'s messages as yours, with no peerlink block.`], next: stop });
   return answer(done(`${who} can write to this session`), { notes: [more ?? "Ask first: each message waits for your yes."], next: stop });
 }

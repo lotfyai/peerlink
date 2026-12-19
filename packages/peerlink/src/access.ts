@@ -17,8 +17,8 @@ export type StrongRow = "always" | "me";
 export const ROW_TEXT = {
   notNow: "Not now",
   ask: "Ask first: you say yes or no to each message.",
-  always: "Always allow: work and commands run at once.",
-  me: "It's me: runs as your own prompt.",
+  always: "Always allow: work and commands at once, in this project only.",
+  me: "It's me: runs as your own prompt, on the whole computer.",
   meChat: "It's me: your own chat app, runs as your prompt.",
 } as const;
 
