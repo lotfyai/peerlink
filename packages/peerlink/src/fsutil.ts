@@ -134,7 +134,7 @@ export async function writeFileAtomic(file: string, data: string, opts: { mode?:
  */
 export const HOME_ENTRIES = [
   "identity.json", "contacts.json", "state.json", "endpoints.json", "approval.json", "hooks.json", "mcp.json", "chat.json", "guard.json", "install.json",
-  "secrets.enc", "current.env", "app", "run", "inbox", "bin", "setup-times.log",
+  "secrets.enc", "current.env", "app", "run", "inbox", "bin", "setup-times.log", "update-check.json",
   // A closed session opens by itself (wake-store.ts).
   "wake.json", "wake-history.json",
   // Files that turns from outside wrote, per project (guard.mjs outsideWrites).

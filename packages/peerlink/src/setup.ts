@@ -72,6 +72,7 @@ import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 
 import { SETUP_LINE, VERSION, compareVersions, olderRelease, setupLine } from "./version.ts";
+import { newerVersion, updateLine } from "./update-check.ts";
 import { peerlinkPrograms, programAt, programsProblem } from "./one-peerlink.ts";
 export { VERSION, compareVersions, olderRelease };
 const PKG_NAME = "peerlink-cli";
@@ -596,6 +597,9 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
   const used = await setupNode();
   if (used && !existsSync(used)) checks.push({ name: "The Node.js that peerlink uses", ok: false, fix: `${used} is gone (an update or a version switch). Run: ${AGAIN}` });
   checks.push({ name: `Node.js ${process.versions.node}`, ok: node >= 20, fix: `Node.js ${process.versions.node} is too old. Install Node.js 20 or newer from https://nodejs.org.` });
+  // (A newer peerlink: the update-check.ts line, as a check that is not ok.)
+  const newer = await newerVersion().catch(() => null);
+  checks.push({ name: `peerlink ${VERSION}`, ok: newer === null, fix: newer ? updateLine(newer) : undefined });
   const rec = await readRecord();
   // No setup record (setup never ran, or install.json is gone): the agents that setup would connect.
   const found = opts.agents || rec ? [] : (await autoAgents()).agents;

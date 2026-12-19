@@ -58,6 +58,7 @@ import { chatApp, chatApps, chatCode } from "./chat-store.ts";
 
 import type { AgentWindow } from "./window.ts";
 import { WakeSession } from "./wake-session.ts";
+import { updateNoticeToday } from "./update-check.ts";
 
 /** A typed line that answers a question: a yes or a no (also for one message, "yes #AB12CD34"), or a confirm. */
 const ANSWER_LINE = /^(?:(?:yes|no|y|n|ok|cancel|send it|yes please|don'?t)(?:\s+#[0-9A-Za-z]{6,26})?[.!]*|confirm\s+\S+)$/i;
@@ -1833,6 +1834,16 @@ export class SessionApp extends PeerApp {
     if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
     await super.start();
     await this.readConversation();
+    // A newer peerlink is out: one line for the person, at most once a day (update-check.ts). Never for the model.
+    // (Only a window's helper: the background service has nobody to tell.)
+    if (this.bridge)
+      void updateNoticeToday()
+        .then((line) => {
+          if (!line) return;
+          if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, line].slice(-10);
+          else this.userNotice(line);
+        })
+        .catch(() => {});
     // (Before this helper is in the list of helpers: the old one of this window ends when it sees a new one there.)
     const older = await this.olderNote?.(this.session).catch(() => null);
     if (older) {

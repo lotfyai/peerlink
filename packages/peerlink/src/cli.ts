@@ -559,6 +559,10 @@ async function main(): Promise<void> {
       // Another peerlink with another version on PATH, before or after this one: one line with the one command.
       const note = await (await import("./one-peerlink.ts")).versionNote().catch(() => null);
       if (note) process.stderr.write(`${note}\n`);
+      // (A newer peerlink is out: its one line, on stderr, so a script that reads the version gets only the number.)
+      const { newerVersion, updateLine } = await import("./update-check.ts");
+      const newer = await newerVersion().catch(() => null);
+      if (newer) process.stderr.write(`${updateLine(newer)}\n`);
       return;
     }
     case "help":
