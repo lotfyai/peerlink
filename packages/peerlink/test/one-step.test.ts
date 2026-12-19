@@ -76,7 +76,8 @@ describe("the instructions fit in what Claude Code keeps (d79f704f)", () => {
     const head = INSTRUCTIONS.split("\n\nDetails. ")[0]!;
     expect(head.length).toBeLessThan(4000);
     expect(INSTRUCTIONS.includes("\n\nDetails. "), "the split mark").toBe(true);
-    const words = ["invite", "accept <link>", "invite off", "message <name>: <text>", "reply <name>: <text>", "share <name>", "unshare <name>", "mcp start", "mcp", "webhook start", "webhook test <name>", "webhook off <name>", "inbox", "sessions", "status", "doctor", "help", "rename <name>", "block", "unblock", "remove <name>", "ask <name>", "allow", "deny <name>", "org", "service", "username"];
+    // (Each command word starts a quoted form: "accept LINK", "message NAME: TEXT", ...)
+    const words = ["invite", "accept ", "invite off", "message ", "reply ", "share ", "unshare ", "mcp start", "mcp", "webhook start", "webhook test ", "webhook off ", "inbox", "sessions", "status", "doctor", "help", "rename ", "block", "unblock", "remove ", "ask ", "allow", "deny ", "org", "service", "username"];
     for (const w of words) expect(head, w).toContain(`"${w}`);
     // What a session that peerlink woke reads is the same head.
     expect(WOKEN_RULES.endsWith(head)).toBe(true);

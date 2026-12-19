@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { barModel, barParts, barText } from "../../../plugin/hooks/colors.mjs";
+import { BAR_SIGN_COLOR, barModel, barParts, barText } from "../../../plugin/hooks/colors.mjs";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -154,6 +154,9 @@ describe("inside the mark", () => {
     expect([m("online", ["sara"]), m("online", []), m(null, ["sara"]), m("working", ["sara"])]).toEqual(["● sara", "● not shared", "– off", "● sara"]);
     expect([m("lost", ["sara"]), m("failed", ["sara"]), m("closed", [])]).toEqual(["○ reconnecting", "✗ not connected", "– off"]);
     expect(new Set(["online", "lost", "failed", null].map((s) => m(s, [])[0])).size).toBe(4);
+    // A new window before its first connection: "connecting", green; "reconnecting" (amber) only after it was online (d268af40).
+    expect(m("connecting", ["sara"])).toBe("○ connecting");
+    expect([BAR_SIGN_COLOR.connecting, BAR_SIGN_COLOR.lost]).toEqual(["online", "lost"]);
     // Many people: two names, then how many more; in a narrow window, a number.
     expect(m("online", ["a", "b", "c", "d", "e"])).toBe("● a, b +3");
     expect(barText(barParts(barModel({ ep: { id: "e1", shares: ["a", "b", "c"] }, contacts: ["a", "b", "c"].map((name) => ({ name, code: name })), live: { state: "online" } }), 10))).toBe("peer>● 3 people<link");

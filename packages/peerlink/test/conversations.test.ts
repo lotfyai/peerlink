@@ -173,11 +173,34 @@ describe("Claude Code: a session is one conversation", () => {
     peers.push(p);
     // Nothing is live before the first hook (next has the folder still open, so this is a further window).
     const all = await until(() => inHome(async () => JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8")).byDir as Record<string, Endpoint>), (x) => Object.values(x).some((e) => e.pending));
-    expect(Object.values(all).find((e) => e.pending)!.shares).toEqual([]);
+    const pend = Object.values(all).find((e) => e.pending)!;
+    expect(pend.shares).toEqual([]);
+    // The bar of that window: "connecting" until the conversation is known, never a guess of "not shared" (ab2c5f0c).
+    const barState = async (id: string) => JSON.parse(await fs.readFile(path.join(me, "run", `state-${id}.json`), "utf8").catch(() => "{}")) as { state?: string };
+    expect((await until(() => barState(pend.id), (x) => Boolean(x.state))).state).toBe("connecting");
     expect(await p.signal({ event: "SessionStart", source: "resume", session_id: first.conv })).toMatchObject({ shared_with: ["Sara"] });
+    // As soon as the conversation is known, the bar has the session's own state (65dfec72): no wait for the next change.
+    const mine = Object.values(JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8")).byDir as Record<string, Endpoint>).find((e) => e.convs?.includes(first.conv))!;
+    expect((await until(() => barState(mine.id), (x) => x.state !== "connecting", 2000)).state).not.toBe("connecting");
     expect(await statusOf(p)).toContain("Sara always allowed");
     await p.close();
     await next.close();
+  }, 60_000);
+
+  it("a window whose agent never names its conversation: \"connecting\" ends after 20 s, the bar shows the normal state (ab2c5f0c)", async () => {
+    await fs.mkdir(folder("quiet"), { recursive: true });
+    // (A further window of a folder whose first window is open: its conversation is not known until a hook names it.)
+    const q1 = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("quiet") });
+    peers.push(q1);
+    const p = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("quiet"), CLAUDE_CODE_SESSION_ID: "" }, { waitOnline: false });
+    peers.push(p);
+    const pend = await until(async () => Object.values(JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8")).byDir as Record<string, Endpoint>).find((e) => e.pending && path.basename(e.dir) === "quiet") ?? null, (x) => x !== null);
+    const barState = async () => JSON.parse(await fs.readFile(path.join(me, "run", `state-${pend!.id}.json`), "utf8").catch(() => "{}")) as { state?: string };
+    expect((await until(barState, (x) => Boolean(x.state))).state).toBe("connecting");
+    // (No hook comes: after 20 s the bar file says the helper's own state, without any other change.)
+    expect((await until(barState, (x) => Boolean(x.state) && x.state !== "connecting", 30_000)).state).toMatch(/^(?:online|lost|failed)$/);
+    await p.close();
+    await q1.close();
   }, 60_000);
 
   it("a helper that the keeper started again stays in the session of its conversation, also when the agent names it only later", async () => {
