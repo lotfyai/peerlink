@@ -872,6 +872,34 @@ const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?
  * launchctl, schtasks): such a program could later type peerlink's commands as the person (N1 of the fourth review).
  */
 /** Does this shell command run git (also as git.exe, by a path, or through env, xargs, exec)? */
+/**
+ * git for local work in a turn of "Always allow" (the owner, 2026-12-19: a contact with that row builds a real feature):
+ * add, commit, branch, switch, stash, merge, restore and the reads, in this project's own repository. Never what reaches
+ * another computer or changes git's own setup (push, pull, fetch, clone, remote, config, submodule, credential), and no
+ * global option (-c, -C, --git-dir, --exec-path) or program option (--exec, -x, --upload-pack). Every git in the line is
+ * checked: a git that the guard cannot place (inside sh -c, xargs, a variable) refuses the line.
+ */
+const GIT_LOCAL = new Set(["add", "commit", "checkout", "switch", "restore", "stash", "branch", "merge", "rm", "mv", "tag", "reset", "status", "diff", "log", "show", "init", "rev-parse", "ls-files", "blame", "grep"]);
+export function localGitOnly(command) {
+  if (typeof command !== "string") return false;
+  let seen = 0;
+  for (const c of roughCommands(command)) {
+    const words = c.words.map((w) => expand(w.t));
+    const at = roughProgram(c.words);
+    if (programName(words[at] ?? "") !== "git") continue;
+    seen++;
+    const sub = words[at + 1];
+    if (!sub || sub.startsWith("-") || !GIT_LOCAL.has(sub)) return false;
+    if (words.slice(at + 2).some((w) => /^(?:--exec|-x$|--upload-pack|--receive-pack|--config|--git-dir|--work-tree|--template|--separate-git-dir|--exec-path)|^ext::/.test(w))) return false;
+  }
+  return seen > 0 && seen >= (command.match(new RegExp(GIT_PROGRAM.source, "gi")) ?? []).length;
+}
+/** Only `git init` (a new repository: nothing of an old one is read). */
+const onlyGitInit = (command) => roughCommands(command).every((c) => {
+  const words = c.words.map((w) => expand(w.t));
+  const at = roughProgram(c.words);
+  return programName(words[at] ?? "") !== "git" || (words[at + 1] === "init" && words.length === at + 2);
+});
 export function runsGit(command) {
   return typeof command === "string" && shellForms(command).some((t) => GIT_PROGRAM.test(t));
 }
@@ -2097,7 +2125,9 @@ function strongRow(tool, i, from, cwd, shell) {
     // git: only a plain read (status, diff --stat, branch --show-current) in a normal repository, proven (the sixth review).
     if (runsGit(i.command)) {
       const at = typeof i.workdir === "string" && i.workdir ? path.resolve(cwd, i.workdir) : cwd;
-      if (!isSafeCommand(i.command, at, { git: "strict" })) return reason("git runs here only as a plain read (git status, git diff --stat, git branch --show-current) in a normal repository.");
+      const local = localGitOnly(i.command) && (onlyGitInit(i.command) || (gitRepoStrict(at) && gitRepoProven(at) && inProject(repoOf(at) ?? at, at)));
+      if (!local && !isSafeCommand(i.command, at, { git: "strict" }))
+        return reason("git runs here only for local work in this project's repository (add, commit, branch, switch, stash, merge, restore); push, pull, fetch, remote and config are for the user.");
     }
     const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
     if (danger === "secret") return secret;
