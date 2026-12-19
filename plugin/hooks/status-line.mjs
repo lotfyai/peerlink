@@ -4,7 +4,7 @@
 // the user's own status line first, then adds peerlink's mark: who can write to this session, and one thing that
 // happens now ("peer>● sara · read<link"). The words and their rules are in colors.mjs (barModel, barLine): the
 // same text stands under an answer in Codex and Antigravity.
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
@@ -87,7 +87,12 @@ export async function main() {
       return l?.type === "command" && typeof l.command === "string" && !/(peerlink|cli\.js)\S*\s+status-line|hooks\/status-line\.mjs/.test(l.command) ? l.command : "";
     };
     const c = commandIn(path.join(dir, ".claude", "settings.json")) || commandIn(path.join(cfg, "settings.json"));
-    if (c) own = execSync(c, { input, encoding: "utf8", timeout: 2000, stdio: ["pipe", "pipe", "ignore"] }).split("\n")[0].trimEnd();
+    if (c) {
+      // (A command that does not read what Claude Code sends, such as echo, can end before it is all written: EPIPE.
+      // Its line still counts when it ended well; a command that took more than 2 seconds does not.)
+      const r = spawnSync(c, { shell: true, input, encoding: "utf8", timeout: 2000, stdio: ["pipe", "pipe", "ignore"] });
+      if (r.status === 0 && typeof r.stdout === "string") own = r.stdout.split("\n")[0].trimEnd();
+    }
   } catch {
     /* their command failed: peerlink's part only */
   }
