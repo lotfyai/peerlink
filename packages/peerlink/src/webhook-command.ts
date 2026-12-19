@@ -467,7 +467,8 @@ async function testEvent(app: SessionApp, name: string | undefined, event: strin
   if (!h || typeof h.url !== "string" || !/^https?:/.test(h.url)) return { say: answer(failed(`No webhook ${n} on this computer`), { next: step("see them", "peerlink webhook list") }) };
   const events = SAMPLE_EVENTS[h.provider];
   const ev = event ?? events[0];
-  if (!ev || !events.includes(ev)) return { say: answer(failed(`No test event ${ev ?? ""}`.trim()), { notes: [events.length ? `Test events of ${n}: ${events.join(", ")}.` : `A ${h.provider} webhook has no test event.`] }) };
+  // (The events are a row: a service's names can be long.)
+  if (!ev || !events.includes(ev)) return { say: answer(failed(`No test event ${ev ?? ""}`.trim()), events.length ? { facts: [[`Test events of ${n}`, events.join(", ")]] } : { notes: [`A ${h.provider} webhook has no test event.`] }) };
   const req = signedSample(h, ev);
   if (typeof req === "string") return { say: answer(failed("No test event sent"), { notes: [req] }) };
   try {
