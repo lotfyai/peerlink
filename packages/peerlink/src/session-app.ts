@@ -804,7 +804,9 @@ export class SessionApp extends PeerApp {
    * person chose (rename), never in a turn from outside, and its people hear the new name.
    */
   async nameFromTitle(): Promise<void> {
-    if (!this.convTitle || !isEndpointId(this.session) || this.convPending) return;
+    // (Never from a turn that another person's text started: the title can come from their words. The title waits for the
+    // person's own next prompt, which calls this again. The test agent's find.)
+    if (!this.convTitle || !isEndpointId(this.session) || this.convPending || this.turn.tainted) return;
     const ep = await endpointById(this.session);
     if (!ep || ep.renamed || ep.named || (!ep.shares.length && !ep.chats?.length)) return;
     const clean = cleanSessionName(this.convTitle.slice(0, 40));
