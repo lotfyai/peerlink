@@ -915,6 +915,10 @@ export const register = (on) => {
     const words = `${row.trim()} ${e.args.trim()}`.trim().replace(/^(?:peer|peerlink)\s+(?=(?:message|msg|tell|reply|send|file|share|unshare|status|help|invite|accept|inbox|sessions|email|org|block|unblock|remove|rename|mcp|webhooks?|yes|no|\d)\b)/i, (all) => (row.trim() ? all : ""));
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
+      // Nobody to choose yet (no contact, no other session of the person): the one step there is, not an empty box.
+      const known = /^(?:message|send|share(?: with)?|unshare|ask)$/i.test(words) ? await load($).catch(() => null) : null;
+      if (known && !(known.contacts?.length) && !(known.own?.length) && !(known.chats?.length))
+        return { text: shown("✗ No contact yet\n\n  To connect with a person: peerlink invite", box().trim()), context: [DONE], isTextDisplayOnly: true };
       void ask($, !words ? "" : `${words} `);
       // (What the box asks for: a row only where the list has rows for it.)
       const rows = !words || complete(`${box()}${words} `, await load($).catch(() => names) ?? { contacts: [], own: [], agents: {}, chats: [] });
