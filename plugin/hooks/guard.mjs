@@ -2479,6 +2479,16 @@ export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homed
   // The tools' own folders: read (and write for caches), never a key or a token file.
   const tools = [".nvm", ".volta", ".fnm", ".bun", ".deno", ".cargo", ".rustup", ".pyenv", ".rbenv", ".local/bin", ".local/lib", ".local/share/pnpm", "Library/pnpm", ".yarn", ".pnpm-store", "go/pkg", ".gradle", ".m2", ".config/git"].map((x) => path.join(userHome, x));
   const caches = [".npm", ".cache", "Library/Caches/pnpm", "Library/Caches/Yarn", "Library/Caches/pip"].map((x) => path.join(userHome, x));
+  // The programs on PATH that live in a home folder (node of nvm, ~/.local/bin): their folder and the one above it (node's
+  // lib is next to its bin). Read only.
+  // (Never a home folder or a disk as a whole: "/Users/me/bin" gives that folder, not "/Users/me".)
+  const narrow = (d) => path.isAbsolute(d) && /^\/(?:Users|Volumes)\/[^/]+\/./.test(d) && !wideFolder(d) && d !== userHome && path.relative(userHome, d) !== "";
+  for (const d of String(process.env.PATH ?? "").split(":")) {
+    if (!narrow(d)) continue;
+    tools.push(d);
+    const up = path.dirname(d);
+    if (narrow(up)) tools.push(up);
+  }
   const received = [...new Set([receivedHome(), real(receivedHome())])];
   // Each folder above a project or a tool folder: its own entry only (a path through it), never what is in it.
   const ancestors = new Set();
