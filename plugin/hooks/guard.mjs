@@ -2499,8 +2499,15 @@ export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homed
     '(deny file-read* (subpath "/Users") (subpath "/Volumes"))',
     `(allow file-read-metadata ${[...ancestors].map((d) => `(literal ${q(d)})`).join(" ")})`,
     `(allow file-read* ${[...projects, ...tools, ...caches, ...received].map((d) => `(subpath ${q(d)})`).join(" ")} (literal ${q(path.join(userHome, ".gitconfig"))}))`,
-    '(deny file-write* (subpath "/Users") (subpath "/Volumes"))',
-    `(allow file-write* ${[...projects, ...caches].map((d) => `(subpath ${q(d)})`).join(" ")})`,
+    // Writes: nowhere but the project, the temp folders and the tools' caches (not /opt/homebrew, not /usr/local, nothing
+    // that a later program of the person would run). The owner: "even the commands: the project only".
+    "(deny file-write*)",
+    `(allow file-write* ${[...projects, ...caches].map((d) => `(subpath ${q(d)})`).join(" ")} (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))`,
+    // No way out of the walls through another program that the system starts outside them: no Apple Events (osascript,
+    // Terminal), no LaunchServices (open), no launchd jobs, no cron or at.
+    "(deny appleevent-send)",
+    '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.lsd.modifydb"))',
+    '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript") (literal "/usr/bin/automator") (literal "/bin/launchctl") (literal "/usr/bin/at") (literal "/usr/bin/crontab") (literal "/usr/bin/shortcuts"))',
   ].join("\n");
   let file;
   try {
