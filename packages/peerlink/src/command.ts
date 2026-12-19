@@ -936,7 +936,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     }
     // ("It's me" for a person: share() asks itself, with who that person is, in every case.)
     if (asked.row === "me") return null;
-    const what = `Always allow ${who} in ${here}? Its commands then run at once. Its answers can hold this conversation.`;
+    const what = `Always allow ${who} in ${here}? Its commands then run at once, and your agent's answers can show it this session's work.`;
     return { what, shows: [app.sessionLabel, ...names], wish: shareWish(names, asked.row) };
   }
   if (first === "allow") {
@@ -1063,7 +1063,7 @@ export function sharedSay(names: string[], row: StrongRow | "ask", one: string, 
   const stop = step("stop it", `peerlink unshare ${one}`);
   // (Its answers go to that person from this conversation: the person knows it before they choose it. Design section 20.)
   if (row === "always")
-    return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: ["Its commands run at once. Its answers can hold this conversation."], next: stop });
+    return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: ["Its commands run at once, and your agent's answers can show it this session's work."], next: stop });
   if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent runs ${who}'s messages as yours, with no peerlink block.`], next: stop });
   return answer(done(`${who} can write to this session`), { notes: [more ?? "Ask first: each message waits for your yes."], next: stop });
 }
@@ -1135,6 +1135,12 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   const named = words && !/^pl-/i.test(words) ? nameMatches(contacts, words).exact : [];
   if (named.length === 1) {
     await twoThings(app, words, named[0]!, tail);
+  }
+  // "share nogli maybe": a contact, then words that are no row. The rows, not "is not one contact" (the tour).
+  if (!said.row && !named.length) {
+    const [one = "", ...more] = words.split(/\s+/);
+    if (more.length && nameMatches(contacts, one).exact.length === 1 && !(await ownLink(app, words)))
+      return { status: "not_done", say: answer(failed(`"${cut(more.join(" "), 30)}" is no way to share`), { notes: ["The ways: ask first, always allow, it's me."], next: step("choose one", `peerlink share ${one}`) }) };
   }
   // "share more 17": the next people of the list (its row "More people"). A contact with that name wins.
   const page = /^more\s+(\d{1,4})$/i.exec(names);
