@@ -55,7 +55,8 @@ describe("a list of the helper", () => {
     await withNumbers(app, {}, "✓ Done", true);
     expect(await fromNumber(app, "2")).toBe("files on c1");
     await withNumbers(app, {}, "Is Eve you?\n\n  To answer: peerlink yes   or   peerlink no");
-    await expect(fromNumber(app, "1")).rejects.toThrow(/^✗ No list is open in this session/);
+    // (A number never answers a yes/no question: 42f3cb4c.)
+    await expect(fromNumber(app, "1")).rejects.toThrow("✗ A number does not answer a message that waits\n\n  To answer the question: peerlink yes   or   peerlink no");
     // (The list of this session is now the yes/no question: its rows are words, never a number. yesno.ts)
     expect((await picks())["ep-unit"]).toMatchObject({ words: true, then: ["no", "yes"], labels: ["No: Eve is not me. Nothing changes", "Yes: Eve is me (It's me)"] });
   });

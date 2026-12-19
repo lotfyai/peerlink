@@ -233,9 +233,13 @@ describe("the list, and a colleague as a contact", () => {
     expect((await typed(omar, "org")).say).toBe(`${D}   you and 2 others\n\n  In your org:\n    ali-k\n    sara\n\n  To share this session with one: peerlink share with ali-k`);
     expect((await typed(omar, "org all")).say).toContain("    ali-k\n    sara");
     expect((await typed(omar, "peerlink status all")).say).toMatch(new RegExp(`\\n  Org: +${D.replace(".", "\\.")}, you and 2 others\\n`));
-    // ORG-058, the list is never written: no file of omar has a colleague's name or code.
-    const all = await onDisk("omar");
+    // ORG-058, the list is kept in one place only: state.json's "colleagues", the usernames for the window's share list
+    // (da686561). No other file of omar has a colleague's name, and no file has a colleague's code.
+    const st = await json<{ colleagues: { names: string[] } }>("omar", "state.json");
+    expect(st.colleagues.names).toEqual(["ali-k", "sara"]);
+    const all = (await onDisk("omar")).split(`"colleagues":${JSON.stringify(st.colleagues)}`).join("");
     expect(all).not.toMatch(/ali-k|"sara"/);
+    for (const who of ["ali", "sara"]) expect(all).not.toContain((await json<{ code: string }>(who, "identity.json")).code);
   });
 
   it("ORG-057, a stranger's name: an individual gets the answer that it always got, also for a name that is in some org", async () => {

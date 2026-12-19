@@ -76,8 +76,8 @@ const enter = async (args: string, kind = "composer") => {
 const THREE: Array<[string, string]> = [
   ["Not now", "not now share"],
   ["Ask first: you say yes or no to each message.", "share lotfy ask first"],
-  ["Always allow: work and commands run at once.", "share lotfy always allow"],
-  ["It's me: runs as your own prompt.", "share lotfy it's me"],
+  ["Always allow: work and commands at once, in this project only.", "share lotfy always allow"],
+  ["It's me: runs as your own prompt, on the whole computer.", "share lotfy it's me"],
 ];
 const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type its number: /peer 2`;
 
@@ -109,12 +109,12 @@ describe("a question with rows waits: its list is over the input box at once", (
     // No text twice: the rows and the key hint are in the list only.
     expect(said).toBe('How can lotfy use "nogli"?');
     // The default row is marked at once: the first one, which changes nothing.
-    expect(await shown()).toEqual(['How can lotfy use "nogli"?', "❯ 1  Not now", "  2  Ask first: you say yes or no to each message.", "  3  Always allow: work and commands run at once.", "  4  It's me: runs as your own prompt.", FOOT]);
+    expect(await shown()).toEqual(['How can lotfy use "nogli"?', "❯ 1  Not now", "  2  Ask first: you say yes or no to each message.", "  3  Always allow: work and commands at once, in this project only.", "  4  It's me: runs as your own prompt, on the whole computer.", FOOT]);
     // The arrow keys belong to the list now (not to the history of the box): the mark moves.
     expect(await key("down")).toBe(false);
     expect((await shown()).slice(1, 3)).toEqual(["  1  Not now", "❯ 2  Ask first: you say yes or no to each message."]);
     expect(await key("down")).toBe(false);
-    expect((await shown())[3]).toBe("❯ 3  Always allow: work and commands run at once.");
+    expect((await shown())[3]).toBe("❯ 3  Always allow: work and commands at once, in this project only.");
     // Enter: the box gets the line of row 3 ("Always allow"), and Claude Code runs it, as the person's own Enter.
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer share lotfy always allow");
@@ -155,8 +155,8 @@ describe("a question with rows waits: its list is over the input box at once", (
     expect(await painted()).toEqual([
       ["❯ 1  Not now", { color: AZURE, bold: true }],
       ["  2  Ask first: you say yes or no to each message.", null],
-      ["  3  Always allow: work and commands run at once.", null],
-      ["  4  It's me: runs as your own prompt.", null],
+      ["  3  Always allow: work and commands at once, in this project only.", null],
+      ["  4  It's me: runs as your own prompt, on the whole computer.", null],
     ]);
     await key("down");
     expect((await painted()).slice(0, 2)).toEqual([

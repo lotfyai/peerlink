@@ -464,7 +464,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     // Enter again on the same text (Claude Code puts it back in the input box): not sent twice.
     const twice = await run("message sara/payments: fast path hello");
     // (It says first that nothing new went out: never the old "✓" as if it was sent again.)
-    expect(twice.say).toMatch(/^✗ Not sent again\n\n  The same text went to [^\n]+ just now\. To send it once more, wait 30 seconds\.$/);
+    expect(twice.say).toMatch(/^✗ Not sent again\n\n  Sent to [^\n]+ just now\. To send it again, wait 30 seconds\.$/);
     await new Promise((r) => setTimeout(r, 800));
     expect(saraApp.events.filter((e) => e.content.includes("fast path hello"))).toHaveLength(1);
     // A question from the fast path, then the user moves on (a prompt to the model): a later "yes" is not peerlink's.

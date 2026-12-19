@@ -170,7 +170,7 @@ describe("SEL-021: commands with no name", () => {
 });
 
 describe("SEL-009, SEL-018: a person who asks for access", () => {
-  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: runs as your own prompt.\n    5  No: do not share';
+  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands at once, in this project only.\n    4  It\'s me: runs as your own prompt, on the whole computer.\n    5  No: do not share';
   const asks = async () => {
     expect(await typed(desk, "/peer ask anna for access")).toMatch(/anna is asked for access/);
     await until(() => json(annaHome, "state.json"), (s) => (s.requests_in ?? []).some((r: { state: string }) => r.state === "pending"));

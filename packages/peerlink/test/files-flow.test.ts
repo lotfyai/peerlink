@@ -190,7 +190,7 @@ describe("files between contacts", () => {
     expect(await typed(aliApp, "peerlink message sara/payments: @same.md")).toContain("With same.md (12 bytes).");
     const again = await typed(aliApp, "peerlink message sara/payments: @same.md");
     expect(again).toMatch(/^✗ Not sent again/);
-    expect(again).toContain("To send it once more, wait 30 seconds.");
+    expect(again).toContain("To send it again, wait 30 seconds.");
     await fs.writeFile(f, "version two\n");
     expect(await typed(aliApp, "peerlink message sara/payments: @same.md")).toContain("With same.md (12 bytes).");
     await until(async () => peerText(payments), (t) => (t.match(/Ali sent same\.md/g) ?? []).length === 2);

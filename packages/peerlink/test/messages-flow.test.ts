@@ -58,18 +58,29 @@ it("messages arrive in the order they were sent; a closed session gets none, and
   expect(await until(peerTexts, (t) => t.length === 2)).toEqual(["three", "four"]);
 }, 60_000);
 
-it("over the receive limit of a day: kept with one notice; the sender sees queued, then started when the user reads it", async () => {
-  const s = await alice.send("Bob", "five");
+it("over the receive limit of a day (a sender under Ask first: a strong row is never counted, 16773bbe): kept with one notice; the sender sees queued, then started when the user says yes", async () => {
+  // (Bob's row for Alice was "Always allow": none of her messages counted. Now his session asks first, and a day takes none.)
+  await bob.close();
+  bob = await startPeer(bobHome, "worker", { PEERLINK_BUDGET_DAY: "0", PEERLINK_TEST_OPEN_ACCESS: "ask" });
+  const s = await alice.send("Bob", "five", { session: "worker" });
   expect(s.data.status).toBe("delivered");
   const notice = await bob.waitEvent((e) => e.meta.event === "over_budget");
-  expect(notice.content).toContain("4 a day");
-  expect(peerTexts()).not.toContain("five");
+  expect(notice.content).toContain("0 a day");
+  expect(JSON.stringify(bob.events)).not.toContain("five");
   await until(() => states(s.data.msg_id), (x) => x.includes("queued"));
-  expect((await bob.call("read_held", { from: "Alice" })).data.map((h: { text: string }) => h.text)).toEqual(["five"]);
+  // The owner reads it and says yes: the agent gets it, and its sender sees that it started, then that it is done.
+  const typed = async (args: string) => String(((await bob.signal({ event: "RunCommand", args, prefixed: true })) as { say?: string }).say);
+  expect(await typed("inbox")).toContain("│ five");
+  expect(await typed("yes")).toMatch(/^✓ You said yes to Alice/);
+  const e = await bob.waitEvent((x) => x.meta.access === "yes");
+  expect(e.content).toBe("five");
+  await bob.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Alice", monitor: true, exact: true, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
   await until(() => states(s.data.msg_id), (x) => x.includes("started"));
   await bob.signal({ event: "Stop" });
-  expect(await until(() => states(s.data.msg_id), (x) => x.includes("done"))).toEqual(["sent", "delivered", "queued", "started", "done"]);
-}, 30_000);
+  const all = await until(() => states(s.data.msg_id), (x) => x.includes("done"));
+  expect(all.slice(0, 3)).toEqual(["sent", "delivered", "queued"]);
+  expect(all.slice(-2)).toEqual(["started", "done"]);
+}, 60_000);
 
 it("the relay's daily limit for one person: a plain sentence, and status says why", async () => {
   expect((await alice.send("Bob", "six")).data.status).toBe("delivered");

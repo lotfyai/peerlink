@@ -55,19 +55,28 @@ describe("safety through the helpers", () => {
     expect(e.content).toContain("[/channel>");
   });
 
-  it("over the per-contact budget: messages are kept, one summary notice, read_held returns them", async () => {
-    bob.events.length = 0;
-    for (let i = 1; i <= 5; i++) await alice.send("Bob", `burst ${i}`);
+  it("over the per-contact budget (a sender under Ask first; a strong row is never counted, 16773bbe): one summary notice, no text reaches the agent, and no message is lost", async () => {
+    // (Bob's row for Alice is "Always allow" here: her messages are never counted. Carl asks first.)
+    const home = await newHome("carl");
+    homes.push(home);
+    initIdentity(home, relay.url, "Carl");
+    const carl = await startPeer(home, "desk", { PEERLINK_BUDGET_HOUR: "3", PEERLINK_BUDGET_DAY: "100", PEERLINK_TEST_OPEN_ACCESS: "ask" });
+    peers.push(carl);
+    await carl.call("accept_invite", { link: (await alice.call("create_invite", { name: "Carl" })).data.link });
+    await nextBarNotice(alice.home);
+    await carl.signal({ event: "Stop" });
+    carl.events.length = 0;
+    for (let i = 1; i <= 5; i++) expect((await alice.send("Carl", `burst ${i}`)).data.status).toBe("delivered");
+    for (let i = 0; i < 50 && !carl.events.some((e) => e.meta.event === "over_budget"); i++) await new Promise((res) => setTimeout(res, 100));
     await new Promise((res) => setTimeout(res, 800));
-    const peerEvents = bob.events.filter((e) => e.meta.kind === "peer");
-    const notices = bob.events.filter((e) => e.meta.event === "over_budget");
-    // 1 from the previous test + 2 here = 3 per hour.
-    expect(peerEvents.map((e) => e.content)).toEqual(["burst 1", "burst 2"]);
+    const notices = carl.events.filter((e) => e.meta.event === "over_budget");
     expect(notices).toHaveLength(1);
-    expect(notices[0]!.content).toContain("Alice sent more messages than the limit");
-    const held = await bob.call("read_held", { from: "Alice" });
-    expect(held.data.map((h: { text: string }) => h.text)).toEqual(["burst 3", "burst 4", "burst 5"]);
-    expect((await bob.call("read_held", {})).data).toEqual({ say: "No messages wait in this session.", messages: [] });
+    expect(notices[0]!.content).toContain("Alice sent more messages than the limit (3 an hour, 100 a day).");
+    // A message that asks first brings no text to the agent, also over the budget.
+    expect(JSON.stringify(carl.events)).not.toMatch(/burst \d/);
+    expect(carl.events.filter((e) => e.meta.kind === "peer").map((e) => e.meta.access)).toEqual(["wait"]);
+    // None is lost: all five wait for the owner's yes, the first one on the screen.
+    expect(String(((await carl.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toMatch(/│ burst 1\n\n {2}4 more messages wait\./);
   });
 
   it("hooks have their own budget", async () => {

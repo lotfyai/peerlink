@@ -157,7 +157,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect(logs).toEqual([]);
     expect(rows).toHaveLength(1);
     expect(await row(rows[0]!)).toEqual([
-      "peer>●<link   ✓ A mail with a code is on its way to s···@gmail.com",
+      "peer>● ✓ A mail with a code is on its way to s···@gmail.com<link",
       " ",
       "  Type the 8 digits here. The code works for 15 minutes.",
     ]);
@@ -171,7 +171,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     await settle();
     expect(ran).toEqual(["peerlink email sara.ali@gmail.com", "peerlink 4821 7730"]);
     expect(rows).toHaveLength(2);
-    expect(await row(rows[1]!)).toEqual(["peer>●<link   ✓ Your email s···@gmail.com is checked"]);
+    expect(await row(rows[1]!)).toEqual(["peer>● ✓ Your email s···@gmail.com is checked<link"]);
     expect(await typed("")).toEqual([]);
     expect(logs).toEqual([]);
   });
@@ -181,7 +181,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     helper = () => ({ say: "✗ Not the code from the newest mail\n\n  4 tries are left. Type the 8 digits again." });
     expect(await enterBox("1111 2222")).toBe(false);
     await settle();
-    expect(await row(rows[0]!)).toEqual(["peer>●<link   ✗ Not the code from the newest mail", " ", "  4 tries are left. Type the 8 digits again."]);
+    expect(await row(rows[0]!)).toEqual(["peer>● ✗ Not the code from the newest mail<link", " ", "  4 tries are left. Type the 8 digits again."]);
     expect((await typed(""))[0]).toBe("Code from the mail to s···@gmail.com");
   });
 
@@ -224,7 +224,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     try {
       expect(await enterBox("/peer email sara@x.example")).toBe(false);
       await settle();
-      expect(await row(rows[0]!)).toEqual(["peer>●<link   ○ One moment: peerlink is busy", " ", "  Type it again in a moment."]);
+      expect(await row(rows[0]!)).toEqual(["peer>● ○ One moment: peerlink is busy<link", " ", "  Type it again in a moment."]);
     } finally {
       $.process.run = run0;
     }
@@ -236,7 +236,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect(box.text).toBe("");
     await settle();
     expect(ran).toEqual(["peerlink webhook start stripe whsec_" + "TOPSECRET123"]);
-    expect(await row(rows[0]!)).toEqual(['peer>●<link   ✓ The webhook "stripe" is ready']);
+    expect(await row(rows[0]!)).toEqual(['peer>● ✓ The webhook "stripe" is ready<link']);
     const { secret } = (await import("../../../plugin-anywhere/hooks/complete.mjs" as string)) as { secret: (w: string) => boolean };
     for (const w of ["webhook start slack abc", "webhooks start linear abc", "webhook start gitlab abc", "webhook start gitlab-server abc", "email a@b.example", "4821 7730", "org s@example.com", "org gmail"]) expect(secret(w), w).toBe(true);
     for (const w of ["webhook start github-actions sara/app", "webhook start github", "webhook start stripe", "webhook start", "webhook stop stripe", "webhook list", "org list", "org members", "org", "org all"]) expect(secret(w), w).toBe(false);

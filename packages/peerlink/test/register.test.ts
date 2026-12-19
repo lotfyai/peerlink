@@ -138,13 +138,16 @@ describe("the list over the input box", () => {
     await typed("peerlink ");
     await vi.waitFor(async () => expect((await list()).join("\n")).toContain("● online"));
     const l = (await list()).filter((x) => x);
-    expect(l.slice(0, 6)).toEqual(["peer>●<link | not shared", "Write a message to", "❯ sara/payments | ● online", "sara/web | ○ closed", "omar/api | ● online", "Actions"]);
-    expect(l.slice(6)).toEqual(["Reply", "Share this session", "Invite a person", "Accept an invite", "All commands", "↑ ↓ choose | Enter open | Esc close"]);
+    // (The top line stands inside the mark, as the bar shows it: 0e3859b5. Once the states are known, only the sessions that
+    // are online: 7db11c29, so sara/web, closed, is not there.)
+    expect(l.slice(0, 5)).toEqual(["peer>● not shared<link", "Write a message to", "❯ sara/payments | ● online", "omar/api | ● online", "Actions"]);
+    expect(l.join("\n")).not.toContain("sara/web");
+    expect(l.slice(5)).toEqual(["Reply", "Share this session", "Invite a person", "Accept an invite", "All commands", "↑ ↓ choose | Enter open | Esc close"]);
     // A person: the line, ready for the text. "Invite" needs nothing more, so it runs.
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("/peer message sara/payments: ");
     await typed("/peer ");
-    for (let i = 0; i < 5; i++) await key("down");
+    for (let i = 0; i < 4; i++) await key("down");
     expect((await list()).find((x) => x.startsWith("❯"))).toBe("❯ Invite a person");
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer invite");
@@ -163,6 +166,8 @@ describe("the list over the input box", () => {
     expect(await key("return")).toBe(false);
     expect((await list())[0]).toBe("All commands");
     expect((await list()).join("\n")).toContain("message | send a message");
+    // (It only shows the commands and asks nothing: no "Not now" row, Esc closes it. ec8fa4eb.)
+    expect((await list()).join("\n")).not.toMatch(/Not now/);
     expect((await typed("peerlink st"))[1]).toMatch(/^❯ status/);
     answers = { filter: "", hook: "" };
   });

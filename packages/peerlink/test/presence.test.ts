@@ -224,7 +224,8 @@ describe("liveness", () => {
       // Passed to the socket; no confirmation comes, so the relay asks that helper, gets no answer and calls it lost. (No
       // session named: the answer does not say if it is open.)
       expect(s.data.status).toBe("queued");
-      expect(s.data.say).toMatch(/^○ Sent to Bob.*, not delivered yet\n[\s\S]*not shared with you now[\s\S]*your message is lost/);
+      // (It goes again for an hour, until that session confirms it: fcad01a6.)
+      expect(s.data.say).toBe("○ Sent to Bob, not delivered yet\n\n  If that session is closed, peerlink sends it again for an hour.");
       const n = await alice.p.waitEvent((x) => x.meta.event === "peer_lost", 25_000);
       expect(Date.now() - t0).toBeLessThan(20_000);
       // The notice names the earlier messages of this file, which Bob's session got and never finished (no Stop). The one

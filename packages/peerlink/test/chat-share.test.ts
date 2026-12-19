@@ -200,7 +200,7 @@ describe("share a session with the chat app", () => {
   it("share: the three rows", async () => {
     const say = await typed(shop, "share with claude chat");
     expect(say).toBe(
-      'How can claude chat use "shop"?\n\n  Always allow and It\'s me also run what the chat\'s model sends by itself.\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: your own chat app, runs as your prompt.\n\n  Type its number: peerlink 2',
+      'How can claude chat use "shop"?\n\n  Always allow and It\'s me also run what the chat\'s model sends by itself.\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands at once, in this project only.\n    4  It\'s me: your own chat app, runs as your prompt.\n\n  Type its number: peerlink 2',
     );
     // Nothing is shared before the number.
     expect((await endpoint("shop")).chats).toBeUndefined();

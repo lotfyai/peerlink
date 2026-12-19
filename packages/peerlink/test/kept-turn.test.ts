@@ -297,26 +297,32 @@ describe("one time, also after a kill (the release gate's group D)", () => {
   it.skip("NODATA-153 (needs the turn number of access-rows (turnNumber)): a line written two times starts one turn; the second gets 'drop'", () => {});
 });
 
-// The budget of one sender (20 messages an hour; here 3): what is over it is kept, and read_held gives it back. The kill
-// test above meets this path only when more than 20 of its messages reach Bob in the hour (under load): here it is always.
+// The budget of one sender (20 messages an hour; here 3). A sender whom the owner trusts here ("Always allow", "It's me")
+// is never counted (16773bbe), so the sender here asks first: what is over the budget is kept, and it still waits for the
+// owner's yes, one time.
 describe("messages over the budget of one sender", () => {
-  it("are kept, the person is told, and read_held gives them back one time (as a list)", async () => {
+  it("are kept, the person is told one time, no text reaches the agent, and each one still waits for the yes, one time", async () => {
     const bHomes = [await newHome("bcara"), await newHome("bdev")];
     initIdentity(bHomes[0]!, relay.url, "Cara");
     initIdentity(bHomes[1]!, relay.url, "Dev");
     const cara = await startPeer(bHomes[0]!, "main");
-    const dev = await startPeer(bHomes[1]!, "work", { PEERLINK_BUDGET_HOUR: "3" });
+    const dev = await startPeer(bHomes[1]!, "work", { PEERLINK_BUDGET_HOUR: "3", PEERLINK_TEST_OPEN_ACCESS: "ask" });
     try {
       await dev.call("accept_invite", { link: (await cara.call("create_invite", { name: "Dev" })).data.link });
       await cara.waitEvent((e) => /accepted/.test(e.content)).catch(() => {});
       for (let i = 0; i < 5; i++) expect(["delivered", "queued"]).toContain((await cara.send("Dev", `budget-${i}.`)).data.status);
       await until(async () => dev.events.some((e) => /sent more messages than the limit/.test(e.content)));
-      const got = (await dev.call("read_held", {})).data as Array<{ text?: string }> | { messages?: Array<{ text?: string }> };
-      const held = (Array.isArray(got) ? got : (got.messages ?? [])).map((m) => String(m.text));
-      for (let i = 0; i < 5; i++) expect([...dev.events.map((e) => e.content), ...held].filter((t) => t.includes(`budget-${i}.`)), `budget-${i}.`).toHaveLength(1);
-      expect(held.length).toBe(2);
-      // Read one time: asked again, nothing waits.
-      expect((await dev.call("read_held", {})).data).toMatchObject({ messages: [] });
+      await new Promise((r) => setTimeout(r, 800));
+      expect(dev.events.filter((e) => /sent more messages than the limit/.test(e.content))).toHaveLength(1);
+      // A message that asks first brings no text to the agent, also over the budget.
+      expect(JSON.stringify(dev.events)).not.toMatch(/budget-\d\./);
+      // Each one waits for the owner, one time, in the order they came: the owner says no to each.
+      const typed = async (args: string) => String(((await dev.signal({ event: "RunCommand", args, prefixed: true })) as { say?: string }).say);
+      for (let i = 0; i < 5; i++) {
+        expect(await typed("inbox"), `budget-${i}.`).toMatch(new RegExp(`│ budget-${i}\\.\\n`));
+        expect(await typed("no"), `budget-${i}.`).toMatch(/^✓ You said no to Cara/);
+      }
+      expect(await typed("inbox")).toBe("Nothing waits for you");
     } finally {
       for (const p of [cara, dev]) await p.close().catch(() => {});
       for (const h of bHomes) await fs.rm(h, { recursive: true, force: true, maxRetries: 5 });

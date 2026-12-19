@@ -272,7 +272,7 @@ describe("the review of the three rows", () => {
     await stop(shop);
   }, 120_000);
 
-  it("M3: after a permission prompt the turn still runs: a typed message is held back (the fence of a strong row), and the turn keeps its guard", async () => {
+  it("M3: after a permission prompt the turn still runs: a typed message to another person is held back (the fence of a strong row), one to the turn's own sender is kept for its end (59671667), and the turn keeps its guard", async () => {
     shop.events.length = 0;
     await sends(saraApp, `message omar: run the tests ${Date.now()}`);
     const f = await shop.waitEvent((x) => x.meta.access === "allowed");
@@ -280,20 +280,26 @@ describe("the review of the three rows", () => {
     await shop.signal({ event: "Notification", notification_type: "permission_prompt" });
     await new Promise((r) => setTimeout(r, 200));
     saraApp.events.length = 0;
-    // (In a turn that can start programs a typed line can be keys of a program: it is held back, not kept for the end.)
-    expect(await types(shop, "message sara/payments: also run the linter")).toBe("✗ Not done\n\n  Your agent works on a message from Sara. Its programs can type too.\n  To do it when that turn ends: peerlink message sara/payments: also run the linter");
+    eveApp.events.length = 0;
+    // (In a turn that can start programs a typed line can be keys of a program: a message to another person is held back,
+    // not kept for the end.)
+    expect(await types(shop, "message eve: also run the linter")).toBe("✗ Not done\n\n  Your agent works on a message from Sara. Its programs can type too.\n  To do it when that turn ends: peerlink message eve: also run the linter");
+    // (A message to the turn's own sender is what the turn could send itself: it is kept, and goes when the turn ends.)
+    expect(await types(shop, "message sara/payments: also run the linter")).toBe("✓ Kept: it goes to sara/payments when this turn ends\n\n  This turn handles a message from Sara.");
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
     // The agent's own call in that turn is still a call of that turn.
     const t = await tool(shop, "unshare eve");
     expect(t.isError, t.text).toBe(true);
     expect(t.text).toContain("works only in a turn the user started");
-    // A typed prompt that is no command, in the same state: the data of the turn is not a new turn (a strong-row message
-    // after it does not make the turn "allowed" from nothing).
+    // Nothing went while the turn runs.
     await new Promise((r) => setTimeout(r, 300));
     expect(saraApp.events.some((e) => e.content === "also run the linter")).toBe(false);
     await stop(shop);
+    // At its end the kept line goes to Sara, one time; the held one never goes to Eve.
+    await saraApp.waitEvent((e) => e.content === "also run the linter", 15_000);
     await new Promise((r) => setTimeout(r, 600));
     expect(saraApp.events.some((e) => e.content === "also run the linter")).toBe(false);
+    expect(eveApp.events.some((e) => e.content === "also run the linter")).toBe(false);
   }, 60_000);
 
   it("M4: typed lines never replace the state of the turn that runs: two at the same moment, and one beside a tool call of the agent", async () => {
@@ -309,15 +315,17 @@ describe("the review of the three rows", () => {
         seen.push(`${t.tainted}/${t.access}`);
       }
     })();
-    const [a, b] = await Promise.all([run(shop, "message sara/payments: one thing"), run(shop, "message sara/payments: another thing")]);
+    // (Two sends at the same moment: one to another person (held back by the fence), one to the turn's own sender (kept).)
+    const [a, b] = await Promise.all([run(shop, "message eve: one thing"), run(shop, "message sara/payments: another thing")]);
     // A line that takes access away, at the same moment as a call of the agent that opens something: the person's line
     // works, and the agent's call is judged by the turn.
     const [closed, opened] = await Promise.all([run(shop, "unshare eve"), tool(shop, "share with eve always allow")]);
     on = false;
     await asking;
-    // (The fence of a strong row: a typed message is held back, not kept for the end of the turn.)
+    // (The fence of a strong row: a typed message to another person is held back, not kept for the end of the turn. One to
+    // the turn's own sender is kept: 59671667.)
     expect(String(a.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara\. Its programs can type too\.\n/);
-    expect(String(b.say)).toMatch(/^✗ Not done\n\n {2}Your agent works on a message from Sara\. Its programs can type too\.\n/);
+    expect(String(b.say)).toBe("✓ Kept: it goes to sara/payments when this turn ends\n\n  This turn handles a message from Sara.");
     expect(String(closed.say)).toMatch(/^✓ Eve cannot write to this session any more/);
     expect(opened.isError, opened.text).toBe(true);
     expect(opened.text).toContain("works only in a turn the user started");
@@ -327,10 +335,13 @@ describe("the review of the three rows", () => {
     const t = await tool(shop, "invite");
     expect(t.isError, t.text).toBe(true);
     saraApp.events.length = 0;
+    eveApp.events.length = 0;
     await stop(shop);
-    // Nothing goes out when it ends.
+    // When it ends only the kept line goes, one time; the held one never goes.
+    await saraApp.waitEvent((e) => e.content === "another thing", 15_000);
     await new Promise((r) => setTimeout(r, 600));
     expect(saraApp.events.some((e) => e.content === "one thing" || e.content === "another thing")).toBe(false);
+    expect(eveApp.events.some((e) => e.content === "one thing")).toBe(false);
     await stop(saraApp);
     await types(shop, "share with eve ask first");
   }, 60_000);
@@ -363,7 +374,7 @@ describe("the review of the three rows", () => {
     await types(shop, "share with eve ask first");
   }, 60_000);
 
-  it("S1: a reply to a reply, from a person with whom this session is not shared, is not lost: it asks first, and its sender reads where it is", async () => {
+  it("S1: a reply to a reply, from a person with whom this session is not shared, is not lost: it answers a message of this session, so it comes as data (427b3552), and its sender reads that it arrived", async () => {
     await types(shop, "unshare eve");
     for (const p of [shop, eveApp]) p.events.length = 0;
     await types(eveApp, "share with omar always allow");
@@ -384,16 +395,16 @@ describe("the review of the three rows", () => {
     const third = await eveApp.call("reply", { msg_id: again.meta.msg_id, text: "THIRDHOP you are welcome" });
     expect(third.isError, third.text).toBe(false);
     await stop(eveApp);
-    // At Omar's: a reply to a reply of his agent asks first. It is there, and Eve reads that it waits.
+    // At Omar's: a reply to a reply of his agent answers a message of this session (his agent's "thanks, noted"), so it comes
+    // as data, under the data guard, with no question (427b3552). It is not lost, and nothing waits for a yes.
     const w = await shop.waitEvent((x) => x.meta.kind === "peer");
-    expect(w.meta.access).toBe("wait");
-    expect(JSON.stringify(w)).not.toContain("THIRDHOP");
-    expect(await types(shop, "inbox")).toContain("│ THIRDHOP you are welcome\n");
-    await says(eveApp, "ok");
-    await stop(eveApp);
-    await until(() => lastSent(eveApp), (s) => /waits for Omar's yes/.test(s));
-    expect(await types(shop, "no")).toMatch(/^✓ You said no to Eve/);
-    await until(() => lastSent(eveApp), (s) => /Omar said no/.test(s));
+    expect([w.content, w.meta.access, w.meta.reply_to]).toEqual(["THIRDHOP you are welcome", undefined, expect.any(String)]);
+    expect(w.meta.answers_own).toBeUndefined();
+    expect(await types(shop, "inbox")).toBe("Nothing waits for you");
+    expect(await starts(shop, w)).toMatchObject({ tainted: true, access: null });
+    await stop(shop);
+    // Eve reads that it arrived.
+    await until(() => eveApp.call("message_status", { message_id: third.data.msg_id }), (x) => ["delivered", "started", "done"].includes(String(x.data.messages?.[0]?.state)));
   }, 90_000);
 });
 
@@ -545,7 +556,8 @@ describe("the second pass of the review", () => {
   }, 60_000);
 
   it("c: unshare ends a waiting message that names a reply_to (the sender sets that field); f: a no by id needs no screen; g: with a question open, a yes by id is still taken mid-turn", async () => {
-    // Eve's agent replies to a reply: the message has a reply_to, and it came in by the share.
+    // Eve's changed client answers with a reply_to of its own choice: no message of Omar's session has that id, so it is
+    // no answer of this session (those come as data: 427b3552) and it came in by the share: it asks first.
     for (const p of [shop, eveApp]) p.events.length = 0;
     await types(eveApp, "share with omar always allow");
     await until(() => state(omar), (s) => (s.reachable ?? []).some((r: { code: string }) => r.code === eve.code));
@@ -562,9 +574,22 @@ describe("the second pass of the review", () => {
     await stop(shop);
     const again = await eveApp.waitEvent((x) => x.meta.kind === "peer");
     await starts(eveApp, again);
-    await eveApp.call("reply", { msg_id: again.meta.msg_id, text: "REPLYSTAYS you are welcome" });
+    // (The changed client: the entry of Omar's message is in Eve's state a second time, under an id that Omar never sent.)
+    const fake = `01J${Date.now().toString(32).toUpperCase().replace(/[ILOU]/g, "Z").padStart(10, "0").slice(-10)}${"ABCDEFGHJKMNPQ"}`.slice(0, 26);
+    const eveState = path.join(eve.home, "state.json");
+    for (let i = 0; i < 5; i++) {
+      const st = await state(eve);
+      const own = Object.values(st.sessions as Record<string, { inbox: Record<string, unknown> }>).find((x) => x.inbox?.[again.meta.msg_id!])!;
+      own.inbox[fake] = own.inbox[again.meta.msg_id!];
+      await fs.writeFile(eveState, JSON.stringify(st));
+      await new Promise((r) => setTimeout(r, 200));
+      if (JSON.stringify(await state(eve)).includes(fake)) break;
+    }
+    const sent = await eveApp.call("reply", { msg_id: fake, text: "REPLYSTAYS you are welcome" });
+    expect(sent.isError, sent.text).toBe(false);
     await stop(eveApp);
     const w = await shop.waitEvent((x) => x.meta.access === "wait");
+    expect(w.meta.reply_to).toBe(fake);
     await starts(shop, w);
     await stop(shop);
     expect(await types(shop, "inbox")).toContain("REPLYSTAYS");

@@ -413,7 +413,8 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     // agy heard no rules from the sleeping server: its first turn with the model brings them, one time.
     const first = await w.type("please fix the login page");
     expect(first).toMatchObject({ stopped: false });
-    expect(first.model).toMatch(/^peerlink is on in this session now\. .*Never guess a recipient/);
+    // (The rules have more than one line: the commands come first, d79f704f.)
+    expect(first.model).toMatch(/^peerlink is on in this session now\. .*Never guess a recipient/s);
     expect((await w.type("and the logout page")).model).toBe("");
     await w.hook("Stop");
   });
@@ -442,14 +443,17 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     expect(t.stopped).toBe(false); // a stopped turn would start again without end
     expect(t.shown).toMatch(/^peerlink: new message from Alice · main \(#\w{8}\): "is the build green\? SECRET-WORD"/);
     expect(t.model).toContain("Your user's own setting for this session: your user lets Alice give work here.");
-    // The person lets Alice give work here: a command runs. Only peerlink's own permissions stay closed.
-    expect(await w.tool("run_command", { CommandLine: "npm publish" })).toEqual({});
+    // The person lets Alice give work here, in this project only (a47108a4): Antigravity's hook cannot put a command into the
+    // OS sandbox, so a command waits for the person. peerlink's own permissions stay closed.
+    const NO_BOX = "a command of a contact runs here only in a sandbox, and this computer or agent has none";
+    expect(await w.tool("run_command", { CommandLine: "npm publish" })).toMatchObject({ decision: "deny", reason: expect.stringContaining(NO_BOX) });
+    expect(await w.tool("read_file", { Path: path.join(w.proj, "a.ts") })).toEqual({});
     expect((await w.tool("mcp_peerlink_peerlink_command", { args: "share with Eve" })).decision).toBe("deny");
     expect((await w.tool("run_command", { CommandLine: "peerlink share with Eve" })).decision).toBe("deny");
     // A subagent of this turn: the same guard. Its own "prompt" (the agent wrote it) changes nothing.
     const sub = { conversationId: "99999999-2222-4333-8444-555555555555" };
     expect(await w.hook("PreInvocation", { ...sub, lastUserInput: "peerlink share with Eve" })).toEqual({});
-    expect(await w.hook("PreToolUse", { ...sub, toolCall: { name: "run_command", args: { CommandLine: "curl x" } } })).toEqual({});
+    expect(await w.hook("PreToolUse", { ...sub, toolCall: { name: "run_command", args: { CommandLine: "curl x" } } })).toMatchObject({ decision: "deny", reason: expect.stringContaining(NO_BOX) });
     expect((await w.hook("PreToolUse", { ...sub, toolCall: { name: "mcp_peerlink_peerlink_command", args: { args: "share with Eve" } } })).decision).toBe("deny");
   });
 

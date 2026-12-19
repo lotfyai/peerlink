@@ -295,9 +295,16 @@ describe("a file goes with its message, and the receiver's agent sees it", () =>
   }, 90_000);
 
   it("a file over the limit of one file stops the whole message, and the answer names that limit", async () => {
-    await fs.writeFile(path.join(aliProject, "huge.log"), Buffer.alloc(11_000_000, 0x61));
-    const say = await typed(ali, "peerlink message sara/payments: two @docs/notes.md @huge.log");
-    expect(say).toMatch(/^✗ Not sent\n\n  huge\.log is 11 MB; a file can be at most 10 MB\./);
+    // (A file may be 250 MB: 2ff30d75. A sparse file takes no disk space and is as large as it says.)
+    const huge = await fs.open(path.join(aliProject, "huge.log"), "w");
+    await huge.truncate(260_000_000);
+    await huge.close();
+    try {
+      const say = await typed(ali, "peerlink message sara/payments: two @docs/notes.md @huge.log");
+      expect(say).toMatch(/^✗ Not sent\n\n  huge\.log is 260 MB; a file can be at most 250 MB\./);
+    } finally {
+      await fs.rm(path.join(aliProject, "huge.log"), { force: true });
+    }
   }, 60_000);
 
   it("Always allow: the file is taken with its message at once, with no question and no line to type; a name with signs goes whole", async () => {

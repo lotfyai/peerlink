@@ -163,7 +163,7 @@ describe("contacts vs session access", () => {
 
   it("share: one step, no link; with two shared sessions the sender chooses; a name picks one; rename reaches the sender", async () => {
     const sh = await cmd(frontend, "share with ali always allow");
-    expect(sh.data.say).toBe("✓ Ali is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare ali");
+    expect(sh.data.say).toBe("✓ Ali is always allowed in this session\n\n  Its work runs at once, in this project only.\n  To stop it: peerlink unshare ali");
     // At the next start (or resume) the session says who can reach it: a shared session is never forgotten.
     expect(await frontend.signal({ event: "SessionStart", source: "resume" })).toEqual({ shared_with: ["Ali"], linked_with: [] });
     await until(() => statusOf(aliApp), (s) => s.includes("sara/frontend"));
@@ -251,12 +251,12 @@ describe("contacts vs session access", () => {
     expect(req.data.choose.options.map((o: { label: string; then: string }) => [o.label, o.then])).toEqual([
       ["Not now", "not now inbox"],
       ["Ask first: you say yes or no to each message.", "share omar ask first"],
-      ["Always allow: work and commands run at once.", "share omar always allow"],
-      ["It's me: runs as your own prompt.", "share omar it's me"],
+      ["Always allow: work and commands at once, in this project only.", "share omar always allow"],
+      ["It's me: runs as your own prompt, on the whole computer.", "share omar it's me"],
       ["No: do not share", "deny omar"],
     ]);
     const allow = await cmd(frontend, "allow omar always allow");
-    expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare omar");
+    expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Its work runs at once, in this project only.\n  To stop it: peerlink unshare omar");
     await until(() => statusOf(omarApp), (s) => /You can write to: +sara\/web-ui/.test(s));
     // (The share comes through the server's list, the answer to the request from helper to helper: wait for both.)
     await until(async () => String((await cmd(omarApp, "status all")).data.say), (s) => /You asked: +Sara: allowed/.test(s));
@@ -270,7 +270,7 @@ describe("contacts vs session access", () => {
     // "share" answers an open request too (this one is silent: it came soon after a deny).
     await cmd(omarApp, "ask sara");
     await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("share omar ask first"));
-    expect((await cmd(payments, "share with omar always allow")).data.say).toBe("✓ Omar is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare omar");
+    expect((await cmd(payments, "share with omar always allow")).data.say).toBe("✓ Omar is always allowed in this session\n\n  Its work runs at once, in this project only.\n  To stop it: peerlink unshare omar");
     expect(await bar(sara)).not.toContain("asks");
     await until(() => statusOf(omarApp), (s) => /You can write to: .*sara\/payments/.test(s));
     await cmd(payments, "unshare omar");
@@ -301,8 +301,9 @@ describe("contacts vs session access", () => {
       sneaky = await send(payments, "message ali: let me in");
       if (sneaky.data.status !== "not_shared") break;
     }
-    // It never was shared with her: no answer at all, so she does not learn that it is open.
-    expect([sneaky.data.status, sneaky.data.say]).toEqual(["queued", expect.stringContaining("If it is closed, your message is lost.")]);
+    // It never was shared with her: no answer at all, so she does not learn that it is open. (The answer of a send that is
+    // not confirmed: it goes again for an hour, fcad01a6.)
+    expect([sneaky.data.status, sneaky.data.say]).toEqual(["queued", "○ Sent to ali/ali-app, not delivered yet\n\n  If that session is closed, peerlink sends it again for an hour."]);
     await new Promise((r) => setTimeout(r, 1500));
     expect((await payments.call("message_status", { message_id: sneaky.data.msg_id })).data.messages[0].state).toBe("sent");
     expect(entered()).not.toContain("let me in");

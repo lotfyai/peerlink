@@ -413,6 +413,9 @@ describe("terminal commands", () => {
     const no = path.join(dir, "notes.txt");
     await fs.writeFile(no, "hello");
     expect((await cli(["restore", no], pass)).err).toBe("peerlink: This is not a peerlink backup file, or it is damaged.\n");
-    expect((await cli(["restore", path.join(dir, "missing")], pass)).err).toContain("does not exist.");
+    // (The file is checked before the passphrase: eb20bd8b.)
+    const missing = (await cli(["restore", path.join(dir, "missing")], pass)).err;
+    expect(missing).toContain(`There is no file ${path.join(dir, "missing")}\n\n  Name the file of your backup: `);
+    expect(missing).toMatch(/ restore <file>\n$/);
   }, 90_000);
 });
