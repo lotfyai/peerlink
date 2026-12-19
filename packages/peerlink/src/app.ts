@@ -4308,7 +4308,10 @@ export class PeerApp {
     let ok = false;
     await updateState((s) => {
       const o = (s.outgoing ?? []).find((x) => x.id === plain.reply_to && x.to === c.code && x.from === this.session);
-      if (!o || o.own !== true || Date.now() - o.sent_at > 24 * 3_600_000 || (o.answers ?? 0) >= (counted ? 21 : 20)) return;
+      // (Any message that this session sent, also one of a turn with other text: its answers come as data, never as a
+      // question for each one: the owner, 2026-12-19, with the session not shared, got "waits for your yes" after each
+      // answer. The data guard holds for them; "answers_own" (no yes for the next send) still needs the owner's own message.)
+      if (!o || Date.now() - o.sent_at > 24 * 3_600_000 || (o.answers ?? 0) >= (counted ? 21 : 20)) return;
       if (!counted) o.answers = (o.answers ?? 0) + 1;
       ok = true;
     });
