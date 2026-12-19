@@ -1423,8 +1423,9 @@ const NAME_END = "(?:\\.(?:cmd|ps1|exe|js|mjs|cjs|bat|com))?(?=$|[\\s;|&(){}<>])
 // (Also right after a short option at the start of a word: -Opeerlink, -iOpeerlink, -S'peer share'.)
 const NAME_START = "(?<=^|[\\s;|&(){}<>=!/:,]|(?:^|[\\s;|&(){}<>])(?:-{1,2}|/)[a-z]{1,3})";
 const PEERLINK = {
-  // (Also a release's own file, as a web address or a path: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz.)
-  token: new RegExp(`${NAME_START}(?:peerlink-cli(?:@[^\\s;|&(){}<>]*)?|peerlink-cli-\\d[^\\s;|&(){}<>/\\\\]*\\.tgz|peerlink-hook|peerlink|peer)${NAME_END}`, "g"),
+  // (Also a release from the website, as a web address or a path: npx -y https://peerlink-cli.com/latest,
+  // https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz.)
+  token: new RegExp(`${NAME_START}(?:peerlink-cli(?:@[^\\s;|&(){}<>]*)?|peerlink-cli-\\d[^\\s;|&(){}<>/\\\\]*\\.tgz|(?<=peerlink-cli\\.com\\/)latest|peerlink-hook|peerlink|peer)${NAME_END}`, "g"),
   file: PEERLINK_FILE,
   names: ["peer", "peerlink", "peerlink-cli", "peerlink-hook"],
   // The long name in a copy with every sign that is not a letter or a digit taken out (rule B: pee"r"l\ink, a`b`peerlink).
@@ -1543,10 +1544,15 @@ function folderWord(word, cwd) {
     return false;
   }
 }
-/** A web address as one word whose name is only its host: https://peerlink-cli.com (step 2, on a plain line). */
+/**
+ * A web address as one word whose name is only its host: https://peerlink-cli.com (step 2, on a plain line). The newest
+ * release on peerlink's website (https://peerlink-cli.com/latest) is peerlink's program, not its host.
+ */
 function webHost(word, kind) {
   const m = /^https?:\/\/[^/?#\s]+/i.exec(word);
-  return m !== null && !namesIn(word.slice(m[0].length), kind);
+  if (m === null) return false;
+  if (kind === PEERLINK && /^https?:\/\/(?:www\.)?peerlink-cli\.com\/latest(?=$|[/?#])/i.test(word)) return false;
+  return !namesIn(word.slice(m[0].length), kind);
 }
 /**
  * Step 1 (the coordinator's design after the seventh review: a guard cannot read every shell): does the text name the

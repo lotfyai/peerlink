@@ -13,12 +13,13 @@ export const npmTag = (version: string = VERSION): string => (version.includes("
 export const setupLine = (version: string = VERSION): string => `npx -y peerlink-cli@${npmTag(version)} setup`;
 
 /**
- * This version's own file on peerlink's website. npm does not have this version yet (its account waits for a hold to
- * end), and npm's newest is an older one that cannot accept a 0.3 invite: so every line that sets up or repairs THIS
- * version takes it from there. A newer version that npm names (the update notice) keeps npm's line.
+ * The newest release on peerlink's website. npm's account waits for a hold to end, so npm has no 0.3 yet, and its newest
+ * (0.2.6) cannot accept a 0.3 invite: every line that sets up or repairs peerlink takes it from there. The address has no
+ * version: npx keeps a copy for each address, so this line installs and repairs, and an update comes from npm again (the
+ * update notice names npm's line). A newer version that npm names keeps npm's line.
  */
-export const downloadUrl = (version: string = VERSION): string => `https://peerlink-cli.com/dl/peerlink-cli-${version}.tgz`;
-export const SETUP_LINE = `npx -y ${downloadUrl()} setup`;
+export const LATEST_URL = "https://peerlink-cli.com/latest";
+export const SETUP_LINE = `npx -y ${LATEST_URL} setup`;
 
 export function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map((x) => Number.parseInt(x, 10) || 0);

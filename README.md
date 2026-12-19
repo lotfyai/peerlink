@@ -21,7 +21,7 @@ You need Node.js 20 or newer, on macOS, Linux or Windows, and one of the [coding
 **1. Set up, one time on each computer:**
 
 ```bash
-npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup
+npx -y https://peerlink-cli.com/latest setup
 ```
 
 It makes your keys and asks for your username. You choose the username one time, and it never changes.
@@ -155,7 +155,7 @@ The first peerlink command that you type turns peerlink on: in Claude Code in th
 ## Update and remove
 
 ```bash
-npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup    # update: the same line as the setup
+npx -y https://peerlink-cli.com/latest setup    # update: the same line as the setup
 peerlink uninstall                  # remove everything, also your account on the server
 ```
 

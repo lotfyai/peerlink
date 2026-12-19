@@ -18,7 +18,7 @@ openssl rand -base64 33 | npx wrangler secret put IP_HASH_KEY   # required: key 
 # optional, for "peerlink email" and "peerlink org": EMAIL_KEY, MAIL_FROM and a mail company (RELEASING.md, "Turn on mail")
 ```
 
-`wrangler.jsonc` turns off the `*.workers.dev` address (`"workers_dev": false`), because the public relay uses only its custom domain. For your own relay, attach a custom domain (see below), or set `"workers_dev": true` to get `https://peerlink-relay.<you>.workers.dev`. Then each person runs `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup --relay https://<your relay>`.
+`wrangler.jsonc` turns off the `*.workers.dev` address (`"workers_dev": false`), because the public relay uses only its custom domain. For your own relay, attach a custom domain (see below), or set `"workers_dev": true` to get `https://peerlink-relay.<you>.workers.dev`. Then each person runs `npx -y https://peerlink-cli.com/latest setup --relay https://<your relay>`.
 
 Every request is signed for the address of the relay. So give everyone the same address, and put no proxy in front that changes the host name: the relay then answers "bad signature" and names the address it was reached at. Files between sessions never use the bucket: they go straight between two open sessions. To run a relay without webhook files, remove `r2_buckets` from `wrangler.jsonc`.
 
