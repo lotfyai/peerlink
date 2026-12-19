@@ -28,9 +28,10 @@ for f in "$run"/task-"$CLAUDE_PID"-*.json "$run"/sub-"$CLAUDE_PID"-*.json; do
   if [ -e "$f" ]; then full "$@"; fi
 done
 # All of the input: `head -c` on a pipe can read past its count and drop the rest.
+# A write of the person's own turn goes to the guard too: it notes their own work folders (guard.mjs noteOwnWork).
 input=$(cat)
 case "$input" in
   # (__wait_task: the tool of a helper of an earlier version that still runs; its answer can hold another person's text.)
-  *inbox* | *__wait_task\"*) printf '%s' "$input" | exec "$(node_bin)" "$here/guard.mjs" "$@" ;;
+  *inbox* | *__wait_task\"* | *'"tool_name":"Write"'* | *'"tool_name": "Write"'* | *'"tool_name":"Edit"'* | *'"tool_name": "Edit"'* | *'"tool_name":"MultiEdit"'* | *'"tool_name": "MultiEdit"'* | *'"tool_name":"NotebookEdit"'* | *'"tool_name": "NotebookEdit"'*) printf '%s' "$input" | exec "$(node_bin)" "$here/guard.mjs" "$@" ;;
 esac
 exit 0

@@ -14,7 +14,7 @@
 // Outside a guarded turn an error ends in silence. No network.
 import net from "node:net";
 import { PRIVATE_LINE, bareCode, clearLines, clearTaint, codeWaits, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, shown as typedHere, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
-import { decide, exposes, hookCommands, inboxPathOf, noteOutsideWrite, opensInbox, outsideReason, outsideWrites, ownTool } from "../../../plugin/hooks/guard.mjs";
+import { decide, exposes, hookCommands, inboxPathOf, noteOutsideWrite, noteOwnWork, opensInbox, outsideReason, outsideWrites, ownTool } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
 import { homeFile } from "./fsutil.ts";
@@ -274,7 +274,9 @@ async function toolRuns(input: Rec): Promise<void> {
   try {
     if (!t) {
       // The person's own turn, and the agent opens a received file: from now on this turn is guarded.
-      const [, i] = asKnown(tool, args);
+      const [k0, i] = asKnown(tool, args);
+      // (A write of the person's own turn outside the project: their own work folder, guard.mjs noteOwnWork.)
+      if (helper && (k0 === "Write" || k0 === "Edit") && typeof i.file_path === "string") noteOwnWork(cwd, [i.file_path]);
       if (helper && opensInbox(i, cwd)) {
         writeTaint({ tainted: true, since: Date.now(), from: "a received file", exposed: false, hook: null });
         await request(helper, { event: "UntrustedRead", from: "a received file" }, 500);

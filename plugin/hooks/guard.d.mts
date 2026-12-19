@@ -20,6 +20,9 @@ export function gitInternal(p: unknown, cwd?: string): boolean;
 export function outsideWrites(cwd: string, homeDir?: string): Array<{ path: string; shown?: string; at: number; from: string }>;
 /** A turn with the data guard wrote these files. */
 export function noteOutsideWrite(cwd: string, files: unknown[], from: string, homeDir?: string): void;
+export function noteOwnWork(cwd: string, files: unknown[], homeDir?: string): void;
+export function inOwnWork(p: string, cwd: string, homeDir?: string): boolean;
+export function localGitOnly(command: string): boolean;
 /** The person looked: the list of this project ends. Returns how many files were on it. */
 export function clearOutsideWrites(cwd: string, homeDir?: string): number;
 /** The refusal of an allowed command while the project has such files. */
