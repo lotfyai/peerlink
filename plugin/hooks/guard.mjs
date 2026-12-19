@@ -1177,8 +1177,10 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (own === "command") {
       const words = String(i.args ?? i.command ?? "").trim().replace(/^peerlink\s+/i, "").toLowerCase();
       if (/^(status|help|doctor|requests)$/.test(words)) return null;
-      // "reply sara: ...": the same as the reply tool (peerlink looks who gets it).
-      if (/^reply(?:\s[^:\n]*)?:/.test(words)) return null;
+      // "reply sara: ...": the same as the reply tool (peerlink looks who gets it). "message zed: ...": the same as
+      // send_message: peerlink itself holds a text that may not go now for the user's yes (app.ts heldReason), so the
+      // person is asked there, with the text (a refusal here would ask nobody).
+      if (/^(?:reply|message|msg|tell)(?:\s[^:\n]*)?:/.test(words)) return null;
     }
     if (OWN_USER_ONLY.has(own)) {
       return reason(`peerlink guard: this turn handles a message from ${from}. ${own} needs the user's own answer: ask the user, then call it in the turn of their answer.`);
