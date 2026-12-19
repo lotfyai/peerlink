@@ -2802,7 +2802,7 @@ export class SessionApp extends PeerApp {
       // (One line that says what happened, then one that says what to do: "Sent to lotfy" stays in the first answer.)
       const then = (clearLines(this.lastHookRun.say).split("\n")[0] ?? "").replace(/^[✓✗○]\s*/, "").replace(/\.$/, "");
       const to = /^Sent to (.{1,40})$/.exec(then)?.[1];
-      return { handled: true, say: answer(failed("Not sent again"), { notes: [`${to ? `The same text went to ${to} just now.` : "You sent the same just now."} To send it once more, wait 30 seconds.`] }) };
+      return { handled: true, say: answer(failed("Not sent again"), { notes: [`${to ? `Sent to ${to} just now.` : "You sent the same just now."} To send it again, wait 30 seconds.`] }) };
     }
     // The user typed it, and no turn runs: a new user turn, as UserPromptSubmit would make (no model turn follows). The
     // guard of the last turn is over. (Looked at again here, in one step with the change: a turn that started while the

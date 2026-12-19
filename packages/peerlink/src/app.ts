@@ -2450,7 +2450,8 @@ export class PeerApp {
     text: string,
     extra: { reply_to?: string; thread?: string } = {},
   ): Promise<Record<string, unknown>> {
-    const max = peerFileMaxBytes();
+    // (A long text is a message for a model to read: 10 MB at most, as before. Files may be bigger: peerFileMaxBytes.)
+    const max = fileMaxBytes();
     if (Buffer.byteLength(text, "utf8") > max) throw new UserError(`This text is ${textSize(text)}. The most is ${sizeText(max)}. Nothing was sent.`);
     if (originOf(c.relay) !== this.fileOrigin())
       throw new UserError(`Nothing was sent: this text is ${textSize(text)}, too long for a contact on another peerlink server.`);
