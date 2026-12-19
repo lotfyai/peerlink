@@ -33,7 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, makesProgramName, mentionsSecret, opensInbox, persistentKind, programByPattern, reachesPeerlinkPlace, runsPeerlink, yesTurnRuns, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
+import { chatToolRefusal, inProject, isChatTool, isInboxPath, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, makesProgramName, mentionsSecret, opensInbox, persistentKind, programByPattern, reachesPeerlinkPlace, runsPeerlink, yesTurnRuns, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { PRIVATE_LINE, bareCode, receivedHome } from "../../../plugin/hooks/lib.mjs";
 import { notHere } from "./private-here.ts";
@@ -155,11 +155,18 @@ export function guardDecision(
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
       // (git: the guard does not know the folder of OpenCode's commands, so it cannot prove what git opens: the sixth review.)
       if (res.some((r) => runsGit(r))) return deny(`peerlink guard: the user lets ${from} give work here, but git needs the user's OK in such a turn here (the guard cannot see the folder that it runs in). If the user wants this, they ask for it when this turn has ended.`);
+      // "Always allow" is this project only (the owner, 2026-12-19): OpenCode's plugin cannot put a command into the system's
+      // sandbox, so a contact's command waits for the person here (as for Codex and Antigravity). Files still change at once.
+      if (access === "allowed") return deny(`peerlink guard: the user lets ${from} give work in this session, but a command of a contact runs here only in a sandbox, and this agent has none. Its files of this project change at once; the commands wait for you.`);
       if (res.some((r) => schedulesLater(r) || startsAgent(r, cwd) || startsDetached(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands, start a coding agent, or start a program that goes on after this turn (tmux, screen, nohup). If the user wants this, they ask for it when this turn has ended.`);
       return null;
     }
     const paths = res.map((r) => r.replace(/\/\*$/, ""));
     if (["read", "external_directory", "edit"].includes(action) && paths.some((p) => isSecretPath(p, cwd))) return secret;
+    // (This project only: read, list and search here and in the received files; edit only here.)
+    const outside = (p: string): boolean => !inProject(p, cwd) && (action === "edit" || (!isInboxPath(p, cwd) && !isInboxPath(path.join(p, "x"), cwd)));
+    if (access === "allowed" && ["read", "external_directory", "edit", "glob", "grep", "list"].includes(action) && paths.some((p) => p.trim() !== "" && outside(path.resolve(cwd, p.trim().replace(/^~(?=$|\/)/, os.homedir())))))
+      return deny(`peerlink guard: the user lets ${from} give work in this session, but it works only inside this project: this file is outside it.`);
     if (["glob", "grep"].includes(action) && res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd))) return secret;
     if (action === "edit" && paths.some((p) => gitInternal(p, cwd))) return deny(`peerlink guard: the user lets ${from} give work here, but git's own files (HEAD, commondir, config.worktree, packed-refs, .git) stay closed.`);
     if (action === "edit" && paths.some((p) => persistentKind(p, cwd) === "always")) return always;
