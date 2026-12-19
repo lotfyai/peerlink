@@ -148,7 +148,7 @@ describe("the one line that installs and updates peerlink", () => {
     expect(setupLine("0.3.0")).toBe("npx -y peerlink-cli@latest setup");
     expect(setupLine("0.3.0-rc.20")).toBe("npx -y peerlink-cli@next setup");
     expect(npmTag("1.2.3")).toBe("latest");
-    expect(SETUP_LINE).toBe("npx -y https://peerlink-cli.com/latest setup");
+    expect(SETUP_LINE).toBe("npx -y https://peerlink-cli.com setup");
   });
 
   it("every document that tells a person how to set up or update says the same line", async () => {

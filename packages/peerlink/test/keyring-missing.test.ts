@@ -11,7 +11,7 @@ it("says that the part is missing and how to get it, not that this computer has 
   delete process.env.PEERLINK_PASSPHRASE;
   try {
     const { openKeyStore } = await import("../src/keystore.ts");
-    await expect(openKeyStore("pl-TEST-TEST")).rejects.toThrow(/its part for this computer is not installed.*npx -y https:\/\/peerlink-cli\.com\/latest setup.*PEERLINK_PASSPHRASE/);
+    await expect(openKeyStore("pl-TEST-TEST")).rejects.toThrow(/its part for this computer is not installed.*npx -y https:\/\/peerlink-cli\.com setup.*PEERLINK_PASSPHRASE/);
   } finally {
     process.env.PEERLINK_KEYSTORE = saved.store;
     process.env.PEERLINK_PASSPHRASE = saved.pass;

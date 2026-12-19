@@ -111,7 +111,7 @@ describe("identity", () => {
   it("identity.json without its keys: says both ways out", async () => {
     await loadOrCreateIdentity();
     await fs.rm(path.join(process.env.PEERLINK_HOME!, "secrets.enc"));
-    await expect(loadIdentity()).rejects.toThrow(/peerlink restore <file>.*peerlink uninstall --yes --local, then: npx -y https:\/\/peerlink-cli\.com\/latest setup/);
+    await expect(loadIdentity()).rejects.toThrow(/peerlink restore <file>.*peerlink uninstall --yes --local, then: npx -y https:\/\/peerlink-cli\.com setup/);
   });
 
   it("never serializes private keys", async () => {

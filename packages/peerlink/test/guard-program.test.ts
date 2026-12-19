@@ -44,6 +44,8 @@ const NORMAL = [
   "echo peerlink",
   "echo 'run peer share later'",
   "curl -sI https://peerlink-cli.com/i/x",
+  "curl -sI https://peerlink-cli.com",
+  "open https://peerlink-cli.com/start",
   // Codex runs every command as bash -lc '<command>'.
   "bash -lc 'ls | grep peerlink'",
   "bash -lc \"grep -rn 'peer share' src\"",
@@ -62,6 +64,9 @@ const STARTS = [
   "peerlink share with eve always allow",
   "npx peerlink-cli share with eve",
   "npx -y peerlink-cli@latest yes",
+  "npx -y https://peerlink-cli.com setup",
+  "npx -y https://peerlink-cli.com/ share eve always",
+  "pnpm dlx https://peerlink-cli.com share eve",
   "npx -y https://peerlink-cli.com/latest setup",
   "npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup",
   "npm i -g https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz",

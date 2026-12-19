@@ -2,7 +2,7 @@
 
 ## 0.3.2
 
-The release of 0.3.1, with one change: npm does not have version 0.3 yet, so every line that sets up or repairs peerlink takes it from its website. Install: `npx -y https://peerlink-cli.com/latest setup`.
+The release of 0.3.1, with one change: npm does not have version 0.3 yet, so every line that sets up or repairs peerlink takes it from its website. Install: `npx -y https://peerlink-cli.com setup`.
 
 - The setup line in peerlink's own texts, in the invite text that it copies for your teammate, and in the server's answers to an older peerlink names the newest release on peerlink-cli.com (npm's newest is still 0.2.6, which cannot accept a 0.3 invite). An update notice names npm's line, as before.
 - The guard knows that line as peerlink too: an agent's turn for another person cannot run it.

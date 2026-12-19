@@ -355,6 +355,6 @@ export const nextUtcDay = (now = Date.now()): number => (Math.floor(now / 86_400
 
 /**
  * The line that sets up or updates peerlink, in the answers to an older helper. npm does not have 0.3 yet (its account
- * waits for a hold to end) and its newest is 0.2.6, so the line names the newest release on the website.
+ * waits for a hold to end) and its newest is 0.2.6, so the line takes the newest release from the website.
  */
-export const SETUP_LINE = "npx -y https://peerlink-cli.com/latest setup";
+export const SETUP_LINE = "npx -y https://peerlink-cli.com setup";

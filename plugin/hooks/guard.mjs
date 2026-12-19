@@ -1423,8 +1423,8 @@ const NAME_END = "(?:\\.(?:cmd|ps1|exe|js|mjs|cjs|bat|com))?(?=$|[\\s;|&(){}<>])
 // (Also right after a short option at the start of a word: -Opeerlink, -iOpeerlink, -S'peer share'.)
 const NAME_START = "(?<=^|[\\s;|&(){}<>=!/:,]|(?:^|[\\s;|&(){}<>])(?:-{1,2}|/)[a-z]{1,3})";
 const PEERLINK = {
-  // (Also a release from the website, as a web address or a path: npx -y https://peerlink-cli.com/latest,
-  // https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz.)
+  // (Also a release from the website, as a web address or a path: https://peerlink-cli.com/latest,
+  // https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz. The site itself after npx: webHost.)
   token: new RegExp(`${NAME_START}(?:peerlink-cli(?:@[^\\s;|&(){}<>]*)?|peerlink-cli-\\d[^\\s;|&(){}<>/\\\\]*\\.tgz|(?<=peerlink-cli\\.com\\/)latest|peerlink-hook|peerlink|peer)${NAME_END}`, "g"),
   file: PEERLINK_FILE,
   names: ["peer", "peerlink", "peerlink-cli", "peerlink-hook"],
@@ -1545,13 +1545,16 @@ function folderWord(word, cwd) {
   }
 }
 /**
- * A web address as one word whose name is only its host: https://peerlink-cli.com (step 2, on a plain line). The newest
- * release on peerlink's website (https://peerlink-cli.com/latest) is peerlink's program, not its host.
+ * A web address as one word whose name is only its host: https://peerlink-cli.com (step 2, on a plain line). But
+ * peerlink's website is its package too: its newest release (https://peerlink-cli.com/latest) is peerlink's program,
+ * and so is the site itself for a program that installs or runs a package (npx -y https://peerlink-cli.com setup).
  */
-function webHost(word, kind) {
+const PACKAGE_RUNNER = /^(?:npx|pnpx|bunx|npm|pnpm|yarn|bun)$/;
+function webHost(word, kind, program = "") {
   const m = /^https?:\/\/[^/?#\s]+/i.exec(word);
   if (m === null) return false;
   if (kind === PEERLINK && /^https?:\/\/(?:www\.)?peerlink-cli\.com\/latest(?=$|[/?#])/i.test(word)) return false;
+  if (kind === PEERLINK && PACKAGE_RUNNER.test(program) && /^https?:\/\/(?:www\.)?peerlink-cli\.com\/?(?=$|[?#])/i.test(word)) return false;
   return !namesIn(word.slice(m[0].length), kind);
 }
 /**
@@ -1780,7 +1783,7 @@ function startsIn0(command, kind, cwd, ps) {
     // address whose host has the name, is no reason.
     // (The coordinator's exceptions, on a plain line only: a commit's or a pull request's message, a package selector.)
     const data = ps ? new Set() : messageWords(words);
-    if (!readsOnly(words, ps) && words.some((w, k) => k > 0 && naming[k] && !data.has(k) && !folderWord(w, cwd) && !webHost(w, kind) && !packageSelector(words, k)))
+    if (!readsOnly(words, ps) && words.some((w, k) => k > 0 && naming[k] && !data.has(k) && !folderWord(w, cwd) && !webHost(w, kind, programName(words[0])) && !packageSelector(words, k)))
       // (A program that runs its words starts it: npx, sudo, env, a shell, Start-Process.)
       return RUNNERS.test(programName(words[0])) ? true : "name";
     for (let j = i; cmds[j]?.pipeOut; j++) if (!readsOnly(cmds[j + 1].words, ps)) return true;

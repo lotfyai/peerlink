@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic } from "./fsutil.ts";
 import { USER_SHIM_JS, USER_SHIM_SH } from "./codex-sleeper.ts";
 import { programVersion, runProgram as run, whichBin } from "./program.ts";
-import { LATEST_URL, SETUP_LINE } from "./version.ts";
+import { PACKAGE_URL, SETUP_LINE } from "./version.ts";
 
 export { pidAlive, whichBin };
 
@@ -835,7 +835,7 @@ NODE=${node}
 # setup and update never run this copy's own setup: dist/cli.js starts the newest peerlink. With this copy gone, the newest
 # release on the website does it.
 case "$1" in
-  setup|update) if { [ ! -x "$NODE" ] || [ ! -f "$APP/dist/cli.js" ]; } && command -v npx >/dev/null 2>&1; then shift; exec npx -y ${LATEST_URL} setup "$@"; fi ;;
+  setup|update) if { [ ! -x "$NODE" ] || [ ! -f "$APP/dist/cli.js" ]; } && command -v npx >/dev/null 2>&1; then shift; exec npx -y ${PACKAGE_URL} setup "$@"; fi ;;
 esac
 # An update or a version switch can remove that Node.js.
 [ -x "$NODE" ] || { echo "peerlink: the Node.js that setup used is gone ($NODE). Run: ${SETUP_LINE}" >&2; exit 1; }
