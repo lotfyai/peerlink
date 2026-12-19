@@ -186,10 +186,10 @@ describe("an answer to the owner's own chat app", () => {
     expect(q.turn).toMatchObject({ tainted: true, access: "me", from: appName });
     const keys = await session.call("reply", { msg_id: q.msg_id, text: "x", files: [path.join(home, "chat.json")] });
     expect([keys.isError, keys.text], keys.text).toEqual([true, expect.stringContaining("is in peerlink's own folder")]);
-    // (The answer to the other chat app: in an "It's me" turn nothing waits (9429a8e8), but a file from outside the project
-    // goes only back to the app whose "It's me" this turn has: no file goes there.)
+    // The answer to the other chat app: an "It's me" turn is the owner's own (TURN model, T2), so the file from outside the
+    // project goes there too (28a2e985); peerlink's own folder stays closed (above).
     const elsewhere = await session.call("reply", { msg_id: o.msg_id, text: "x", files: [avatar] });
-    expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, "✗ Not sent: peerlink-avatar-400.png is outside this project\n\n  This session is in the home folder, so only the user can send files."]);
+    expect([elsewhere.isError, elsewhere.data?.status], elsewhere.text).toEqual([false, "sent"]);
     // The file to this app works: the turn of the other app is not in this one.
     expect((await session.call("reply", { msg_id: q.msg_id, text: "The avatar; the key file stays here.", files: [avatar] })).isError).toBe(false);
     await ends();
@@ -197,12 +197,21 @@ describe("an answer to the owner's own chat app", () => {
   }, 90_000);
 
   it("Always allow: the project rule stays, and a session in the home folder sends no file", async () => {
+    // The other app asked before, in a turn of its own.
+    const theirs = other.tool("peerlink_ask_session", { session: "lotfy", message: "Still there?" });
+    const o = await question();
+    expect((await session.call("reply", { msg_id: o.msg_id, text: "Yes." })).isError).toBe(false);
+    await ends();
+    expect((await theirs).state).toBe("answered");
     expect(await typed(`share with ${appName} always allow`)).toMatch(/^✓ /);
     const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: "The avatar, please, under Always allow." });
     const q = await question();
     const r = await session.call("reply", { msg_id: q.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
     expect([r.isError, r.text], r.text).toEqual([true, expect.stringMatching(/^✗ Not sent: peerlink-avatar-400\.png is outside this project\n/)]);
     expect(r.text).toContain("This session is in the home folder, so only the user can send files.");
+    // Nor to the other app: an "Always allow" turn answers its own sender only (the file waits for nothing: it is refused).
+    const elsewhere = await session.call("reply", { msg_id: o.msg_id, text: "x", files: [avatar] });
+    expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, `✗ Not sent: no file goes to ${otherName} now\n\n  This turn also has text from somebody else. Send the text alone.`]);
     await session.call("reply", { msg_id: q.msg_id, text: "Not now." });
     await ends();
     await asked;
