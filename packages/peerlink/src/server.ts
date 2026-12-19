@@ -6,7 +6,7 @@ import { conversationOf } from "./codex-sleeper.ts";
 import { VERSION } from "./version.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { UserError, type Meta } from "./app.ts";
+import { MAX_FILES_IN, UserError, type Meta } from "./app.ts";
 import { BLOCKS, type ContentBlock } from "./received.ts";
 import type { SessionApp } from "./session-app.ts";
 import { RelayCallError } from "./relay-client.ts";
@@ -343,7 +343,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
         contact_ids: z.array(contactIdArg).min(1).max(20).optional().describe("Several recipients: each gets its own encrypted copy and receipts. user_words must have the name of each one, as the user said it; otherwise the user sees the list first."),
         user_words: z.string().min(1).max(80).describe("The words the user used for the recipient(s), for example \"Ahmed\""),
         text: z.string().max(10_000_000).default("").describe("The text. It can be empty when files go."),
-        files: z.array(z.string().min(1).max(1000)).max(20).optional().describe("Files that go with the message, as one message: paths of files of this project (or the paths that the user gave). The receiver's agent sees a picture and reads a text file."),
+        files: z.array(z.string().min(1).max(1000)).max(MAX_FILES_IN).optional().describe("Files that go with the message, as one message: paths of files of this project (or the paths that the user gave). The receiver's agent sees a picture and reads a text file."),
         session: sessionArg.optional(),
         about: z.string().max(300).optional().describe("Key words from the user's request, used to choose among several open sessions"),
       },
@@ -380,7 +380,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
       inputSchema: {
         msg_id: z.string().min(1).max(64),
         text: z.string().default("").describe("The answer. It can be empty when files go."),
-        files: z.array(z.string().min(1).max(1000)).max(5).optional().describe("Files that go with the answer: paths of files of this project. A person's agent sees a picture and reads a text file; a chat app gets a link for each."),
+        files: z.array(z.string().min(1).max(1000)).max(MAX_FILES_IN).optional().describe("Files that go with the answer: paths of files of this project. A person's agent sees a picture and reads a text file; a chat app gets each file's content."),
       },
     },
     wrap((a: { msg_id: string; text?: string; files?: string[] }, extra?: ToolExtra) => withProgress(app(), extra, () => app().reply(a.msg_id, a.text ?? "", a.files ?? []))),
