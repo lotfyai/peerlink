@@ -5496,6 +5496,7 @@ export class PeerApp {
     const app = await chatApp(code);
     if (!app || !(await chatSharesOf(this.session)).some((x) => x.app === app.id)) throw new UserError(NOT_SHARED_CHAT);
     const held = this.heldReason(code);
+    if (files.length > MAX_FILES_IN) throw new UserError(`Nothing was sent: one answer takes at most ${MAX_FILES_IN} files, and this one has ${files.length}.`);
     if (files.length) {
       if (held) throw new UserError(heldFile(app.name, held));
       const ready: CheckedFile[] = [];
