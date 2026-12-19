@@ -376,6 +376,9 @@ interface PendingSend {
   session: string | null;
   /** relayed_from: a send to my other session, asked in a turn that handled this contact's or hook's message. */
   extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string; relayed_from?: string };
+  /** Files that go with the text after the yes (paths as the agent named them, from `cwd`). */
+  files?: string[];
+  cwd?: string;
   created_at: number;
 }
 
@@ -2375,7 +2378,7 @@ export class PeerApp {
     text = "",
     cwd = projectDir(),
     extra: { reply_to?: string; thread?: string; hop?: number } = {},
-    opts: { ownMarked?: readonly string[]; pictures?: readonly string[]; copies?: readonly string[]; replyName?: string } = {},
+    opts: { ownMarked?: readonly string[]; pictures?: readonly string[]; copies?: readonly string[]; replyName?: string; approved?: boolean } = {},
   ): Promise<Record<string, unknown>> {
     if (!paths.length) throw new UserError("Name the file to send, for example: message sara: here it is @design.png");
     if (originOf(c.relay) !== this.fileOrigin()) throw new UserError(`${c.name} uses another peerlink server; files work only between people on the same server. Nothing was sent.`);
@@ -2385,18 +2388,20 @@ export class PeerApp {
     // A turn that somebody else's text started: a file goes only with the answer to that sender, and only from this
     // project (a turn of "It's me": from any place that the owner's own turn could read). peerlink's own folder, secret
     // files and the size and kind limits stay for every turn (prepareFile).
-    if (this.turnView.tainted) {
+    // (`approved`: the person's yes to this held message with its files: their own turn sends it.)
+    if (this.turnView.tainted && !opts.approved) {
       const held = this.heldReason(extra.reply_to ? c.code : undefined, c.code);
       // A new message with files to a contact who wrote in this turn and shares no session: the step is reply (TURN-016).
       if (held && !extra.reply_to && this.turnView.sources.some((x) => x.kind === "peer" && x.code === c.code)) {
         const t0 = await this.reachableTarget(c, session);
         if ("result" in t0 && t0.result.status === "not_shared") return t0.result;
       }
-      if (held) throw new UserError(heldFile(c.name, held));
       // (The owner's own task with this one contact, back and forth (ownAnswersOnly): the files that the owner's own turn
       // could send, to that contact only.)
       const own = this.turnView.access === "me" || this.ownAnswersOnly(c.code);
       for (const p of paths) if (!own && (noProject(cwd) || !inProject(path.resolve(cwd, p), cwd))) throw new UserError(outsideFile(p, cwd));
+      // It waits for the person's yes with its files, as a text waits (the files are read and sent after the yes).
+      if (held) return this.hold({ code: c.code, to: label(c), name: c.name, what: extra.reply_to ? "reply" : "message", text, session, extra, files: { paths: [...paths], cwd } }, held);
     }
     let t = await this.reachableTarget(c, session, (target) => `message ${target}: ${text}${paths.map((p) => ` @${/\s/.test(p) ? `"${p}"` : p}`).join("")}`);
     // An answer goes back to the session that wrote, shared with us or not, as the text of an answer does (reply): its files
@@ -4219,10 +4224,13 @@ export class PeerApp {
   }
 
   /** Hold a text until the person's yes, and the exact words to show for it: where it goes, why it waits, and all of it. */
-  private hold(p: { code: string; to: string; name: string; what: string; text: string; session: string | null; extra: PendingSend["extra"] }, reason: string): Record<string, unknown> {
-    const id = this.addPending(p.code, p.text, p.session, p.extra, randomToken(48)).id;
+  private hold(p: { code: string; to: string; name: string; what: string; text: string; session: string | null; extra: PendingSend["extra"]; files?: { paths: string[]; cwd: string } }, reason: string): Record<string, unknown> {
+    const id = this.addPending(p.code, p.text, p.session, p.extra, randomToken(48), p.files).id;
     const big = bigText(p.text) ? `${bigSize(p.text)}, as one file. It starts with:\n` : "";
-    const shown = (big ? previewOf(p.text) : p.text).split("\n").map((l) => `> ${l}`).join("\n");
+    // (The files go with it after the yes: their names are in the question.)
+    const names = p.files?.paths.map((x) => path.basename(x)) ?? [];
+    const withFiles = names.length ? `\n  With ${names.length === 1 ? names[0] : `${names.length} files: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ", ..." : ""}`}` : "";
+    const shown = (big ? previewOf(p.text) : p.text).split("\n").map((l) => `> ${l}`).join("\n") + withFiles;
     return {
       status: "needs_confirmation",
       say: `Send this ${p.what} to ${p.name}?\n\n  It waits for you: ${reason}.\n\n${big}${shown}\n\n  ${ANSWER_WORDS}`,
@@ -4343,10 +4351,10 @@ export class PeerApp {
     return hop;
   }
 
-  private addPending(code: string, text: string, session: string | null, extra: PendingSend["extra"], group: string): PendingSend {
+  private addPending(code: string, text: string, session: string | null, extra: PendingSend["extra"], group: string, files?: { paths: string[]; cwd: string }): PendingSend {
     const now = Date.now();
     for (const [k, v] of this.pending) if (questionOver(v, now)) this.pending.delete(k);
-    const p: PendingSend = { id: `cf_${randomToken(96)}`, group, code, text, session, extra, created_at: now };
+    const p: PendingSend = { id: `cf_${randomToken(96)}`, group, code, text, session, extra, ...(files?.paths.length ? { files: files.paths, cwd: files.cwd } : {}), created_at: now };
     this.pending.set(p.id, p);
     const saved = readContactList(peerlinkHome()).find((c) => isPerson(c as { code: string }, code)) as { name?: unknown } | undefined;
     const name = code === this.identity.code || CHAT_CODE.test(code) ? (extra.session_name ?? "your other session") : typeof saved?.name === "string" ? saved.name : code;
@@ -5157,7 +5165,7 @@ export class PeerApp {
     if (!c) throw new UserError(`${p.code} is no longer a contact. Nothing was sent.`);
     await this.assertKeysConfirmed(c);
     for (const [k, v] of this.pending) if (v.group === p.group) this.pending.delete(k);
-    const r = await this.sendNow(c, p.text, p.session, p.extra);
+    const r = p.files?.length ? await this.sendFiles(c, p.session, p.files, p.text, p.cwd ?? projectDir(), p.extra, { approved: true }) : await this.sendNow(c, p.text, p.session, p.extra);
     return said === null ? { ...r, warning: "peerlink could not check that the user said yes: this agent gives no prompt signals." } : r;
   }
 
