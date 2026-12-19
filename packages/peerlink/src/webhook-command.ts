@@ -236,6 +236,11 @@ async function start(app: SessionApp, word: string, rest: string, byPerson: bool
   if (s.provider === "hmac-sha256") return signed(app, rest || (await freeName(app, "events")), byPerson);
   // The service makes the secret: the question for it, with where it is, and the line with the value to add.
   if (s.secret && !rest) return { say: answer(s.secret.question, { notes: numbered(s.secret.where), next: step("give it", `peerlink webhook start ${s.word} <the ${s.secret.word}>`) }) };
+  // A secret in the wrong form never makes a webhook: no real event of the service would pass its check (the tour: "start
+  // stripe not-a-secret" made one). Stripe's starts with whsec_; Slack's is 32 hexadecimal signs.
+  const form = s.word === "stripe" ? /^whsec_[A-Za-z0-9+/=_-]{16,}$/ : s.word === "slack" ? /^[0-9a-f]{32}$/i : null;
+  if (s.secret && rest && form && !form.test(rest.trim()))
+    return { say: answer(failed(`This is not a ${s.name.split(" ")[0]} ${s.secret.word}`), { notes: [s.word === "stripe" ? "It starts with whsec_." : "It is 32 letters and digits."], next: step("give it", `peerlink webhook start ${s.word} <the ${s.secret.word}>`) }) };
   // GitHub Actions: the repository whose runs may send. A missing one is a question, never a failure.
   let repository: string | undefined;
   if (s.provider === "github-actions") {
@@ -491,7 +496,7 @@ async function testEvent(app: SessionApp, name: string | undefined, event: strin
   const events = SAMPLE_EVENTS[h.provider];
   const ev = event ?? events[0];
   // (The events are a row: a service's names can be long.)
-  if (!ev || !events.includes(ev)) return { say: answer(failed(`No test event ${ev ?? ""}`.trim()), events.length ? { facts: [[`Test events of ${n}`, events.join(", ")]] } : { notes: [`A ${h.provider} webhook has no test event.`] }) };
+  if (!ev || !events.includes(ev)) return { say: answer(failed(`No test event ${ev ?? ""}`.trim()), events.length ? { facts: [[`Test events of ${n}`, events.join(", ")]] } : { notes: ["Only GitHub's own proof of a run passes it. To test it, start the workflow."] }) };
   const req = signedSample(h, ev);
   if (typeof req === "string") return { say: answer(failed("No test event sent"), { notes: [req] }) };
   try {
