@@ -713,8 +713,15 @@ function answerTree(h, Box, Text, text) {
   const [head = "", ...lines] = String(text).replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
   const draw = (parts) => parts.map(([t, style]) => (style ? h(Text, style, t) : t));
   const { sign, color, line } = markOf(head);
-  const mark = [h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), h(Text, { bold: true }, "<link")];
-  return h(Box, { flexDirection: "column", paddingLeft: 2 }, h(Text, null, ...mark, "   ", ...draw(pieces(line, true))), ...lines.map((l) => h(Text, null, ...draw(pieces(l)))));
+  // (The head inside the mark, its parts with " · " as the bar shows them: "peer>● shop · shared with nobody<link". The owner:
+  // "the name and anything should be inside peer ... link, not outside".)
+  const head1 = pieces(line, true).map(([t, style]) => (t === "   " && style === null ? [" · ", { dimColor: true }] : [t, style]));
+  return h(
+    Box,
+    { flexDirection: "column", paddingLeft: 2 },
+    h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), " ", ...draw(head1), h(Text, { bold: true }, "<link")),
+    ...lines.map((l) => h(Text, null, ...draw(pieces(l)))),
+  );
 }
 
 /** The answer to a private line (an address, a code). Never "did not answer ... doctor": a slow helper is said plainly. */
@@ -811,7 +818,19 @@ function front(h, Box, Text, m, n, maxRows = 40) {
   const shared = n?.me?.shared ?? [];
   const mark = { online: ["●", "success"], working: ["◐", "suggestion"], connecting: ["○", "success"], lost: ["○", "warning"], failed: ["✗", "error"], closed: ["–", "inactive"] }[m.state] ?? ["●", AZURE];
   const word = { connecting: "connecting", lost: "reconnecting", failed: "not connected", closed: "closed", working: "working" }[m.state];
-  const top = h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color: mark[1] }, mark[0]), h(Text, { bold: true }, "<link"), ...(n?.me ? ["   ", h(Text, { bold: true }, n.me.name)] : []), ...(word ? [`   ${word}`] : []), "   ", ...(shared.length ? [quiet("shared with "), `${shared.slice(0, 3).join(", ")}${shared.length > 3 ? ` +${shared.length - 3}` : ""}`] : [quiet("not shared")]));
+  // (Everything of the session inside the mark, as the bar shows it: "peer>● shop · shared with sara<link": the owner.)
+  const dot = quiet(" · ");
+  const top = h(
+    Text,
+    null,
+    h(Text, { bold: true }, "peer>"),
+    h(Text, { color: mark[1] }, mark[0]),
+    " ",
+    ...(n?.me ? [h(Text, { bold: true }, n.me.name), dot] : []),
+    ...(word ? [word, dot] : []),
+    ...(shared.length ? [quiet("shared with "), `${shared.slice(0, 3).join(", ")}${shared.length > 3 ? ` +${shared.length - 3}` : ""}`] : [quiet("not shared")]),
+    h(Text, { bold: true }, "<link"),
+  );
   const wide = Math.max(...m.rows.filter((x) => x.about).map((x) => x.text.length), 12) + 3;
   const from = [...new Set((n?.waits ?? []).filter(Boolean))];
   const parts = [[top], ...(n?.waits?.length ? [[h(Text, null, `  ${n.waits.length} new message${n.waits.length === 1 ? "" : "s"}${from.length ? ` from ${from.slice(0, 2).join(" and ")}` : ""}`)]] : [])];
