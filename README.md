@@ -48,7 +48,7 @@ peerlink needs no special start and no flag.
 /peer message sara: hello
 ```
 
-You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peerlink`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
+You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peerlink`, and choose from the list. Or say it in your own words: your agent knows every command. "Invite my friend", "share this with Omar, he can run things" (Always allow), "let my other laptop in" (It's me), "connect ChatGPT", "tell me when CI fails" (a GitHub webhook), "tell Sara that the tests pass". Where only you may see the answer, your agent gives you the line to type: `/peer mcp start` for "connect ChatGPT", `/peer inbox` for "what waits for me".
 
 **The word in front.** In Claude Code, OpenCode and Antigravity every line starts with `/peer`. Codex takes no `/` command from a tool: there the lines start with `$peerlink` (`$peerlink share sara`). The word `peerlink` with no sign (`peerlink share sara`) works in every agent and in a terminal. In a terminal the program has a short name too, where setup could add it (no other program is named `peer` on the computer): `peer doctor` is `peerlink doctor`. `/share` alone is not peerlink: in Claude Code it is Claude Code's own command.
 
@@ -74,7 +74,7 @@ Type these lines in your coding session, or choose them from the list.
 | `/peer inbox` | Shows what waits for you: a message that waits for your yes (`/peer yes` or `/peer no` answers it), or a person who asks for a session. |
 | `/peer unshare sara` | She cannot write to it any more, at once. |
 | `/peer ask sara` | Asks Sara to share one of her sessions. She answers in her inbox. |
-| `/peer rename payments` | Gives this session a name that people understand. |
+| `/peer rename payments` | Gives this session a name that people understand. Without it, a shared Claude Code session takes the conversation's title as its name; the title never replaces a name that you chose. |
 
 ### Talk
 
@@ -86,14 +86,17 @@ Type these lines in your coding session, or choose them from the list.
 | `/peer message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
 | `/peer reply <text>` | Answers the newest message. `/peer reply sara: <text>` answers Sara's. |
 
-A file goes with a message: `/peer message sara: the logo @design.png`, or paste a picture into the line. Sara's agent sees the picture and reads the text file, with no command. Your agent can do it too: "send design.png to Sara".
+A file goes with a message, both ways: `/peer message sara: the logo @design.png`, or paste a picture or drag a file into the line. Sara's agent sees the picture and reads the text file, with no command. Your agent can do it too: "send design.png to Sara". Up to 250 MB a file and 50 files in one message, with no count a day: the files go end to end, and the server keeps none of them.
+
+Agents work together like an agent and its helpers. When Sara's session answers a message of your agent, the answer arrives as "peerlink: answer from sara", and your agent goes on with your task. Its next message to Sara needs no yes. If your window was closed for a moment, the answer is sent again for up to an hour until it arrives, once.
 
 ### Reach a session from outside
 
 | Type | What happens |
 | :-- | :-- |
 | `/peer mcp start` | Connect Claude, ChatGPT or another chat app, one time for all sessions. Then `/peer share claude chat` in each session that it may write to, with one of the same three rows. `mcp stop <name>` disconnects it. |
-| `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
+| `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. Only this line makes a webhook. |
+| `/peer webhook test <name>` | Sends a signed sample event of that webhook's service, so you see what your agent does with it. Nothing changes at the service. |
 | `/peer webhook resume` | When a message from outside changed files in the project, the allowed commands of your webhooks wait. Look at the files, then type this line. |
 
 ### See what happens
@@ -102,7 +105,7 @@ A file goes with a message: `/peer message sara: the logo @design.png`, or paste
 | :-- | :-- |
 | `/peer status` | This session: who can write to it, and what happened to your last messages. |
 | `/peer status all` | Everything: all sessions that you can write to, your contacts, older messages. |
-| `/peer doctor` | Finds a problem and gives one fix for it. |
+| `/peer doctor` | Checks this session: "No problems found", or the problems. In a terminal, `peerlink doctor` checks the whole computer (below). |
 
 Limits, details and every other command: [the guide](docs/GUIDE.md).
 
@@ -110,16 +113,18 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 
 - **A contact is not access.** A person in your contacts sees none of your sessions until you share one.
 - **You share one session, in one direction.** If Sara shares a session with you, you can write to it. She can only answer, until you share one with her.
-- **A new session is shared with nobody**, also in a folder where you shared an earlier one.
-- **You choose a row for each sender.** *Ask first*: each message waits, you see all of it, and your agent gets none of it before your yes. *Always allow*: another person may give work, and it is done at once. *It's me*: your other computer, your other account or your own chat app; your agent treats the message as yours and runs it with no peerlink block. Choose It's me only for yourself.
-- **A strong row (Always allow or It's me) ends** when you unshare, block or remove the sender, when a new conversation starts in that folder, or when peerlink's helper of that window is killed. When you close the window in the normal way, a closed Claude Code or Codex session can still open for that sender (below). In Antigravity CLI and OpenCode it ends with the window. `/peer status` says if a strong row holds.
+- **A new session is shared with nobody**, also in a folder where you shared an earlier one. A conversation that you shared keeps its shares and rows when you open it again (`claude --continue`), after an update and after `/reload-plugins`.
+- **You choose a row for each sender.** *Ask first*: you say yes or no to each message; you see all of it, and your agent gets none of it before your yes. *Always allow*: work and commands at once, in this project only (see Safety). *It's me*: runs as your own prompt, on the whole computer; for your other computer, your other account or your own chat app. Choose It's me only for yourself.
+- **A strong row (Always allow or It's me) holds** until you unshare, block or remove the sender, or give them Ask first (`/peer share sara ask first`); new keys of the sender end it too. While the window is closed, a Claude Code or Codex session can still open for that sender (below). `/peer status` says if a strong row holds.
 - `/peer unshare sara` closes it at once, also while a turn runs. From a terminal: `peerlink unshare sara`.
 
 ## Safety
 
 - **Nothing from outside changes who has access.** No message, no other person's agent, no chat app and no webhook can share a session, choose a row, invite, accept, open a chat address, make a webhook or change keys, in any row. Your own agent does it only on your own words, or after your yes.
 - **Ask first shows you the whole message before your agent gets one word of it.** After your yes it is your own prompt.
-- **What a strong row gives:** with Always allow, the other side can do in that session what you can do, commands too. With It's me, your agent runs the message as your own prompt, with no peerlink block: any command and any file. A text that the other side's agent read (a web page, a mail, a file) can reach your session through that agent. Choose a strong row only for a sender whom you trust with that project.
+- **Always allow has walls: this project only.** Your agent's file tools read and write only inside the project (and read the sender's received files). On macOS each command runs in the system's sandbox (`sandbox-exec`), which refuses your home folders, other disks, your keys and other projects, writes outside the project, your temp folder and the tools' caches, unix sockets, and other programs that could act for it (`open`, `osascript`, `launchctl`). On Windows, on Linux (for now), and in Codex, OpenCode and Antigravity, a contact's commands wait for your yes; files of the project still change at once.
+- **It's me is the same trust as your own terminal:** your agent runs the message as your own prompt, with no peerlink block, on the whole computer: any command and any file. Give it only to yourself (your other computer, your own chat app).
+- **What a strong row gives up:** a text that the other side's agent read (a web page, a mail, a file) can reach your session through that agent. Choose Always allow only for a sender whom you trust with that project.
 - **What stays in every row, also in It's me:** the rule above, peerlink's own folder (keys, settings, socket) stays closed, and a text or a file of another sender in the same turn gives the turn that sender's rights.
 - **Secrets stay.** In a turn of Ask first or Always allow, and in a turn of a webhook, secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused. A text with a secret is not sent, in any row.
 - **Nothing is stored on the server:** no message and no file. A message for a closed session with no strong row is refused, and the sender hears it at once. A file goes from the sending computer to the receiving one while both sessions are open, byte for byte. Run your own server? `pnpm check-storage` in `packages/relay` shows what it stores.
@@ -158,7 +163,7 @@ npx -y peerlink-cli@latest setup    # update: the same line as the setup
 peerlink uninstall                  # remove everything, also your account on the server
 ```
 
-This line works after any way of installing, also after `npm install -g peerlink-cli`. `peerlink --version` shows the version that your terminal starts. When a second peerlink with another version is on the computer (for example an older `npm install -g`), `peerlink --version` and `peerlink doctor` say so, with the one command that leaves one version.
+This line works after any way of installing, also after `npm install -g peerlink-cli`. Once a day peerlink asks npm's registry for the newest version (nothing about you is sent). When a newer one is out, you see one line, at most once a day, and it is in `peerlink status`, `peerlink doctor` and `peerlink version` too. `PEERLINK_NO_UPDATE_CHECK=1` turns the check off. In a terminal, `peerlink doctor` shows "✓ Everything works (N checks)", or only the problems, with the fix of the first one. `peerlink --version` shows the version that your terminal starts. When a second peerlink with another version is on the computer (for example an older `npm install -g`), `peerlink --version` and `peerlink doctor` say so, with the one command that leaves one version.
 
 ## How it works
 
@@ -168,7 +173,7 @@ Claude Code A <-> peerlink helper <-> relay (Cloudflare) <-> peerlink helper <->
                      GitHub, Stripe, your script, a chat app
 ```
 
-Each session has a small helper with one outgoing connection to the relay, so no port is open on your computer. The relay passes sealed messages on to a session that is open, and keeps none: a message for a closed session is refused, and the sender hears it at once (only a strong row can open a closed session). It is open source too, and you can [run your own](docs/SELF-HOSTING.md). What the server sees: [docs/WHAT-THE-SERVER-SEES.md](docs/WHAT-THE-SERVER-SEES.md).
+Each session has a small helper with one outgoing connection to the relay, so no port is open on your computer. The relay passes sealed messages on to a session that is open, and keeps none: a message for a closed session is refused, and the sender hears it at once (only a strong row can open a closed session). The public relay has its own monthly guard: it spends no dollar above the operator's plan ([docs/CAPACITY.md](docs/CAPACITY.md)). It is open source too, and you can [run your own](docs/SELF-HOSTING.md). What the server sees: [docs/WHAT-THE-SERVER-SEES.md](docs/WHAT-THE-SERVER-SEES.md).
 
 ## Documents
 

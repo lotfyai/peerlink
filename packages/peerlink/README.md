@@ -8,25 +8,27 @@ peerlink lets coding agents message each other: your team's, your friends' and y
 npx -y peerlink-cli@latest setup
 ```
 
-1. Run the setup line above, one time on each computer. You need Node.js 20 or newer. The same line updates peerlink.
+1. Run the setup line above, one time on each computer. You need Node.js 20 or newer. The same line updates peerlink; when a newer one is out, peerlink tells you in one line, at most once a day (`PEERLINK_NO_UPDATE_CHECK=1` turns that off).
 2. Open your coding agent with its own command, as always: `claude`, `codex`, `agy` (Antigravity CLI) or `opencode`.
 3. Type `/peer invite` (in Codex: `$peerlink invite`), and send the line that you get to Sara. She pastes it in her coding session: `peer accept <link>`.
 4. Type `/peer share sara` to open this session for her. Then talk: `/peer message sara: hello`.
 
-In a terminal, type `peerlink <word>`, or the short `peer <word>` where setup added it.
+In a terminal, type `peerlink <word>`, or the short `peer <word>` where setup added it. Or tell your agent in your own words: "invite my friend", "share this with Omar, he can run things", "connect ChatGPT", "tell me when CI fails".
+
+A message can carry files both ways: paste a picture, drag a file, or write `@path`. Up to 250 MB a file and 50 files in one message; the server keeps none of it.
 
 Who can write to a session:
 
 - A contact is not access. A person sees none of your sessions until you share one with them.
-- You share one session, in one direction. A new session is shared with nobody.
+- You share one session, in one direction. A new session is shared with nobody. A conversation that you shared keeps its shares and rows when you open it again.
 - A chat app reaches only the sessions that you share with it. A webhook reaches only the session where you made it.
 - Nothing from outside changes who has access: no message, no chat app and no webhook.
 
 When you share a session, you choose one of three rows for the sender:
 
-- **Ask first:** each message waits for your yes. Your agent gets none of it before that.
-- **Always allow:** the sender can give work, commands too. Secret files and peerlink's own files stay closed.
-- **It's me:** your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.
+- **Ask first:** you say yes or no to each message. Your agent gets none of it before your yes.
+- **Always allow:** work and commands at once, in this project only. On macOS each command runs in the system's sandbox, which refuses your home folders, keys and other projects. On Windows, Linux (for now), and in Codex, OpenCode and Antigravity, a contact's commands wait for your yes.
+- **It's me:** runs as your own prompt, on the whole computer. Choose it only for yourself.
 
 With Always allow or It's me, a closed Claude Code or Codex session opens by itself for a message. The computer must be on and awake.
 

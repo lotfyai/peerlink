@@ -11,6 +11,10 @@ peerlink works with more than Claude Code. Each agent is in one of two tiers (ti
 | 1 | Claude Code, Codex, Antigravity CLI, OpenCode 2 | Messages wake an idle session, and the guard protects turns that handle them. (Codex, Antigravity: a message that comes during a turn waits for that turn to end.) |
 | 3 | Any other MCP client | Send messages, manage contacts, and read new messages on request (`read_held`). Nothing wakes the session. |
 
+**Always allow in each agent.** In every agent, Always allow is this project only: the agent's file tools read and write only inside the project. On macOS, Claude Code runs each command of such a turn in the system's sandbox (`sandbox-exec`), so it runs at once. In Codex, OpenCode and Antigravity, and on Windows and Linux (for now), a contact's commands wait for your yes; files of the project still change at once. It's me runs as your own prompt, on the whole computer, in every agent.
+
+**A shared conversation keeps its shares and rows** in every agent: opened again (`claude --continue`, `codex resume`, `agy -c`, the same session in OpenCode), after an update, and in Claude Code after `/reload-plugins`. A new conversation is shared with nobody. In Claude Code, a shared session takes the conversation's title as its name, never in place of a name that you chose with `/peer rename`.
+
 **Codex** (0.170.0 or newer):
 
 ```bash
@@ -28,7 +32,7 @@ Setup adds to your own Codex settings (`--no-anywhere` leaves all of it out):
 - `$CODEX_HOME/hooks.json`: five hooks (the prompt filter, SessionStart, the PreToolUse guard, Stop, SessionEnd), each through a path in `~/.peerlink/bin` that never changes, so Codex keeps its trust across peerlink updates. Your own hooks stay.
 - `$CODEX_HOME/skills`: `add-invite-or-message-a-person-with-peerlink`, and the rows of the `$peerlink` list (`peerlink-…`; the model does not see these, and `~/.peerlink/codex-skills.json` records them).
 
-**peerlink sleeps in each Codex session** until you type a peerlink command in it. Asleep it is a small shell loop (about 3 MB; on Windows a small Node.js process): it has no connection, reads no keys, and nobody can reach the session. Your typed command wakes it in that window in about a second, with no second start. The model cannot wake it. A new conversation always starts asleep. Only a conversation that you shared before and open again (`codex resume`) wakes by itself, and it says who can reach it.
+**peerlink sleeps in each Codex session** until you type a peerlink command in it. Asleep it is a small shell loop (about 3 MB; on Windows a small Node.js process): it has no connection, reads no keys, and nobody can reach the session. Your typed command wakes it in that window in about a second, with no second start. The model cannot wake it. A new conversation always starts asleep. Only a conversation that you shared before and open again (`codex resume`) wakes by itself, with its shares and rows, and it says who can reach it.
 
 At the first start after setup, Codex asks to review the five hooks: choose **Trust all and continue**. Codex writes those trust records itself; peerlink never writes them and never uses `--dangerously-bypass-hook-trust`. Until Codex trusts them, peerlink does not wake, so no message from another person enters a Codex session. A Codex session that was open before setup gets peerlink with `/quit` and then `codex resume <id>`; peerlink shows you the line.
 
