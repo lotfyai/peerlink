@@ -986,7 +986,13 @@ export const register = (on) => {
     // (A word that peerlink knows, with more words than it takes: "/peer status xyz", "/peer doctor now".)
     const w0 = (words.split(/\s/)[0] ?? "").toLowerCase().slice(0, 24);
     // (A typo: the nearest command, "Did you mean: peerlink status", as for every other agent: root.mjs unknownWord.)
-    const unknown = WORDS.includes(w0) ? `✗ peerlink ${w0} takes no more words\n\n  To do it: peerlink ${w0}` : unknownWord(w0, words.split(/\s/).slice(1).join(" "));
+    // ("stop" alone is no command: its one form is "stop work". Never a step that is the same line again: the tour.)
+    const unknown =
+      w0 === "stop"
+        ? "✗ Not done\n\n  To stop the background work: peerlink stop work"
+        : WORDS.includes(w0)
+          ? `✗ peerlink ${w0} takes no more words\n\n  To do it: peerlink ${w0}`
+          : unknownWord(w0, words.split(/\s/).slice(1).join(" "));
     return { text: text ?? shown(unknown, box().trim()), context: [DONE], isTextDisplayOnly: true };
   });
 

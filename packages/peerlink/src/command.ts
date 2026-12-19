@@ -872,6 +872,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     // "is not a contact". The nearest command word, with the rest of the line; else the line is for the agent.
     if (typed && !WORDS.includes(first) && !TERMINAL_WORDS.has(first)) return { status: "not_done", say: unknownLine(first, words.slice(1).join(" ")) };
     // A word that peerlink knows, with words that none of its forms takes ("status xyz"): never "is not a contact".
+    if (typed && first === "stop") return { status: "not_done", say: answer(failed("Not done"), { next: step("stop the background work", "peerlink stop work") }) };
     if (typed && WORDS.includes(first)) return { status: "not_done", say: answer(failed(`peerlink ${first} takes no more words`), { next: step("do it", `peerlink ${first}`) }) };
     // Never an invite from a single unknown word: an invite needs the words "add", "invite" or "connect".
     return { say: notContact(name, Boolean(rest)) };
@@ -1146,7 +1147,10 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   // "share nogli maybe": a contact, then words that are no row. The rows, not "is not one contact" (the tour).
   if (!said.row && !named.length) {
     const [one = "", ...more] = words.split(/\s+/);
-    if (more.length && nameMatches(contacts, one).exact.length === 1 && !(await ownLink(app, words)))
+    // (Several people in one line, "sara and eve" or "sara, eve": not this answer, ACCESSKIND-011.)
+    const others = more.join(" ").replace(/^(?:,|&|and\b)\s*/i, "").split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean);
+    const several = /^(?:,|&|and\b)/i.test(more.join(" ")) || one.endsWith(",") ? others.every((x) => nameMatches(contacts, x).exact.length === 1) : false;
+    if (more.length && !several && nameMatches(contacts, one).exact.length === 1 && !(await ownLink(app, words)))
       return { status: "not_done", say: answer(failed(`"${cut(more.join(" "), 30)}" is no way to share`), { notes: ["The ways: ask first, always allow, it's me."], next: step("choose one", `peerlink share ${one}`) }) };
   }
   // "share more 17": the next people of the list (its row "More people"). A contact with that name wins.

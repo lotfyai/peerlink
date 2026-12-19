@@ -601,7 +601,8 @@ export async function serviceReport(host: ServiceHost = serviceHost()): Promise<
   const sessions = (st?.sessions as Array<{ name: string; online: boolean; waiting: number }> | undefined) ?? [];
   const lines = await runLines();
   if (f.off) return answer("Background work: off", { notes: ["A closed session stays closed for everybody."], next: step("turn it on", CMD.start) });
-  if (!s.pid && !s.installed) return answer("Background work: not installed", { notes: ['It installs itself when a session has "Always allow" or "It\'s me".'] });
+  // (On, and not started yet: the same words as "service on" says, the tour: "on", then "not installed".)
+  if (!s.pid && !s.installed) return answer("Background work: on, not started yet", { notes: ['It starts by itself when a session has "Always allow" or "It\'s me".'] });
   if (!s.pid) return answer(failed("Background work is installed, and it does not run"), { next: step("start it", CMD.start) });
   return answer(`Background work: on, ${mb(typeof st?.rss_mb === "number" ? st.rss_mb : s.rssMb) || "memory not known"}`, {
     facts: [

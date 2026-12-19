@@ -3379,6 +3379,9 @@ export class SessionApp extends PeerApp {
    * person's own typed turn. A new conversation, a restart or the keeper do not end the list: only `webhook resume`.
    */
   private outsideNotice(): string | null {
+    // (Only where it changes something: a webhook of this session with commands that run with no question. Else the
+    // line is noise, as after the owner's own task saved a contact's files in their work folder: BUILD-003.)
+    if (!this.hookCommandsHere()) return null;
     const root = projectDir();
     const list = outsideWrites(root);
     const sig = list.map((x) => `${x.path}@${x.at}`).join("|");
@@ -3398,8 +3401,18 @@ export class SessionApp extends PeerApp {
     const last = list.at(-1)!;
     return `peerlink: ${name(last)} changed from outside (${last.from})${list.length > 1 ? `, +${list.length - 1}` : ""}. After you look: peerlink webhook resume`;
   }
+  /** Does a webhook of this session have commands that run with no question (the local hooks file, read now)? */
+  private hookCommandsHere(): boolean {
+    try {
+      const f = JSON.parse(readFileSync(homeFile("hooks.json"), "utf8")) as { hooks?: Record<string, { session?: string; allowed_commands?: unknown }> };
+      return Object.values(f.hooks ?? {}).some((h) => h?.session === this.session && Array.isArray(h.allowed_commands) && h.allowed_commands.length > 0);
+    } catch {
+      return false;
+    }
+  }
   /** The files that turns from outside wrote here, for status (none: null). */
   outsideStatus(): string | null {
+    if (!this.hookCommandsHere()) return null;
     const n = outsideWrites(projectDir()).length;
     return n ? `${n} file${n === 1 ? "" : "s"} changed by messages from outside; your webhooks' commands wait (peerlink webhook resume, after you looked)` : null;
   }

@@ -881,6 +881,9 @@ const MONITOR_LINE = {
  * (`<task-notification>` with our monitor's summary). Same shape as channelTags. A line that is
  * not one of the known forms counts as a peer message from an unknown sender (guarded).
  */
+/** The sender's name of a line "from nogli · desk · 2 files": the part before the session and the files (BUILD-003). */
+const senderOfLine = (who) => String(who).split(" · ")[0].trim() || String(who);
+
 export function monitorTags(prompt) {
   const out = [];
   if (typeof prompt !== "string") return out;
@@ -890,7 +893,7 @@ export function monitorTags(prompt) {
       const line = raw.trim();
       if (!line) continue;
       let x;
-      if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
+      if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: senderOfLine(x[1]), msg_id: x[2], monitor: true });
       else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
       else out.push({ kind: "system", kinds: ["system"], monitor: true, ...(MONITOR_LINE.own.test(line) ? { own: true } : {}) });
     }
@@ -904,7 +907,7 @@ export function monitorTags(prompt) {
         const line = raw.trim();
         if (!line) continue;
         let x;
-        if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
+        if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: senderOfLine(x[1]), msg_id: x[2], monitor: true });
         else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
         else if (line.startsWith("peerlink: ")) out.push({ kind: "system", kinds: ["system"], monitor: true, ...(MONITOR_LINE.own.test(line) ? { own: true } : {}) });
         else out.push({ kind: "peer", kinds: ["peer"], monitor: true });
