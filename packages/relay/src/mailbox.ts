@@ -41,7 +41,7 @@ import {
   type SendResult,
   type SystemPlain,
 } from "@peerlink/protocol";
-import { RelayError, isYoung, limitsFromEnv, netFactor, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
+import { RelayError, isYoung, limitsFromEnv, netFactor, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env, SETUP_LINE } from "./util.ts";
 import { EmailDesk, type EmailState } from "./email.ts";
 import { OrgDesk, codeColumns } from "./org.ts";
 import { again, codes, global, keys as addresses, names, nets as networks, stats } from "./shards.ts";
@@ -139,7 +139,7 @@ const sealedName = (v: unknown): string | null => (typeof v === "string" && v.le
 const PIECE_B64 = Math.ceil(FILE_PIECE_BYTES / 3) * 4;
 /** The pieces of one file between people: as many as its largest size takes (limits.peerFileBytes). */
 const maxPieces = (bytes: number): number => Math.ceil(bytes / FILE_PIECE_BYTES) + 1;
-const OLD_FILES = "update peerlink: files go straight between the two sessions now, and this server keeps none. Run in a terminal: npx -y peerlink-cli setup";
+const OLD_FILES = `update peerlink: files go straight between the two sessions now, and this server keeps none. Run in a terminal: ${SETUP_LINE}`;
 /** The small marks of one person (see mark): how many at most, how many a login works on, and how long one lives. */
 const MAX_MARKS = 200;
 const MARKS_AT_LOGIN = 50;
@@ -567,7 +567,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (known) return known;
     const hash = await keysHash({ sign_pk, box_pk });
     const left = await again(async () => codes(this.env, code).leftAs(code, hash));
-    if (left === "deleted") throw new RelayError(410, "deleted", "this peerlink account was deleted (peerlink uninstall), and a deleted account never comes back, also not from a backup. To use peerlink again, make a new one: npx -y peerlink-cli setup");
+    if (left === "deleted") throw new RelayError(410, "deleted", `this peerlink account was deleted (peerlink uninstall), and a deleted account never comes back, also not from a backup. To use peerlink again, make a new one: ${SETUP_LINE}`);
     if (left === "other") throw new RelayError(409, "conflict", "this code belonged to other keys on this server, and nobody else can get it. Make new keys");
     const r = await networks(this.env, nets).allowNewCode(nets, work, stepNow() >= STRANGERS);
     if (r === "limit") throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
@@ -1992,7 +1992,7 @@ export class MailboxBase extends DurableObject<Env> {
     const hours = Math.min(Math.max(Number(args.expires_in_hours ?? 24) || 24, 1 / 60), MAX_INVITE_HOURS);
     // (0.3.0: a check value, not the inviter's words. The words of a helper before it: "update peerlink".)
     const payload = str(args.payload, "payload", 64);
-    if (!/^[0-9a-f]{64}$/.test(payload)) throw new RelayError(409, "old_helper", "update peerlink: an invite keeps no words at the server now. Run in a terminal: npx -y peerlink-cli setup");
+    if (!/^[0-9a-f]{64}$/.test(payload)) throw new RelayError(409, "old_helper", `update peerlink: an invite keeps no words at the server now. Run in a terminal: ${SETUP_LINE}`);
     const name = sealedName(args.name);
     this.sql.exec("DELETE FROM invites WHERE expires < ?", Date.now());
     const open = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invites").one().n;
@@ -2043,7 +2043,7 @@ export class MailboxBase extends DurableObject<Env> {
       await again(async () => addresses(this.env, hash).deleteInvite(hash));
       throw new RelayError(400, "bad_request", "this is your own invite link");
     }
-    if (!/^[0-9a-f]{64}$/.test(payload)) throw new RelayError(409, "old_helper", "update peerlink: an invite keeps no words at the server now. Run in a terminal: npx -y peerlink-cli setup");
+    if (!/^[0-9a-f]{64}$/.test(payload)) throw new RelayError(409, "old_helper", `update peerlink: an invite keeps no words at the server now. Run in a terminal: ${SETUP_LINE}`);
     // Before the link is used up: a full contact list here would leave the inviter with a one-sided contact.
     if (!this.hasRoomFor(inv.code)) throw new RelayError(429, "rate_limited", `you have ${this.limits.maxContacts} contacts, the most for one person. Remove one, then accept the link again`);
     // Each side gets the other one's username from the relay's own list, never from what a client says.

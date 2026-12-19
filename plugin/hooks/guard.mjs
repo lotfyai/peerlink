@@ -1423,7 +1423,8 @@ const NAME_END = "(?:\\.(?:cmd|ps1|exe|js|mjs|cjs|bat|com))?(?=$|[\\s;|&(){}<>])
 // (Also right after a short option at the start of a word: -Opeerlink, -iOpeerlink, -S'peer share'.)
 const NAME_START = "(?<=^|[\\s;|&(){}<>=!/:,]|(?:^|[\\s;|&(){}<>])(?:-{1,2}|/)[a-z]{1,3})";
 const PEERLINK = {
-  token: new RegExp(`${NAME_START}(?:peerlink-cli(?:@[^\\s;|&(){}<>]*)?|peerlink-hook|peerlink|peer)${NAME_END}`, "g"),
+  // (Also a release's own file, as a web address or a path: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz.)
+  token: new RegExp(`${NAME_START}(?:peerlink-cli(?:@[^\\s;|&(){}<>]*)?|peerlink-cli-\\d[^\\s;|&(){}<>/\\\\]*\\.tgz|peerlink-hook|peerlink|peer)${NAME_END}`, "g"),
   file: PEERLINK_FILE,
   names: ["peer", "peerlink", "peerlink-cli", "peerlink-hook"],
   // The long name in a copy with every sign that is not a letter or a digit taken out (rule B: pee"r"l\ink, a`b`peerlink).

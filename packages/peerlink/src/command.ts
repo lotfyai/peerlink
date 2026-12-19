@@ -50,6 +50,7 @@ import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report,
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { askedText, codeLine, colleague, colleagueSaved, colleaguesToShare, orgCommand, orgRow, ownLine as ownsLine, sameName } from "./org-command.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
+import { SETUP_LINE } from "./version.ts";
 
 /** Plain words for a message timeline state. */
 export const STATE_WORDS: Record<string, string> = {
@@ -1019,7 +1020,7 @@ async function invite(app: SessionApp, known?: Contact): Promise<Record<string, 
   // For a person who has nothing yet: setup first; then the line in a coding session (every agent takes it as it is). In
   // a terminal only the program "peerlink" is surely peerlink's (another program can be named peer, and before setup
   // there is none).
-  const copied = await copyToClipboard(`Join me on peerlink:\n1. New to peerlink? In a terminal: npx -y peerlink-cli setup\n2. Paste this line in your coding session:\n${line}\n(In a terminal: peerlink accept ${String(inv.link)})`);
+  const copied = await copyToClipboard(`Join me on peerlink:\n1. New to peerlink? In a terminal: ${SETUP_LINE}\n2. Paste this line in your coding session:\n${line}\n(In a terminal: peerlink accept ${String(inv.link)})`);
   return {
     say: `Send this line to ${known ? cut(known.name, 30) : "one person"}${copied ? `   ${done("copied")}` : ""}\n\n  ${line}\n\n  It works one time, for 24 hours, and shares no session.`,
     link: inv.link,

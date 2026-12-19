@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { TEST_BUILD } from "./test-build.ts";
 import { peerlinkHome } from "./fsutil.ts";
 import { askService, serviceInfo } from "./wake-store.ts";
+import { SETUP_LINE } from "./version.ts";
 
 export const SERVICE_LABEL = "com.peerlink-cli.service";
 export const TASK_NAME = "peerlink service";
@@ -291,7 +292,7 @@ export async function installService(h: ServiceHost = serviceHost(), prog = serv
   const kind = serviceKind(h);
   const f = serviceFile(h, prog);
   if (!f || kind === "none") return { ok: false, why: "peerlink knows no service manager on this system." };
-  if (!h.fake && !existsSync(prog.script)) return { ok: false, why: "peerlink's own service file is missing. Run: npx -y peerlink-cli setup" };
+  if (!h.fake && !existsSync(prog.script)) return { ok: false, why: `peerlink's own service file is missing. Run: ${SETUP_LINE}` };
   const before = existsSync(f.path) ? await fs.readFile(f.path, f.encoding).catch(() => "") : null;
   const same = before !== null && before.replace(/^\uFEFF/, "") === f.text;
   const fresh = before === null;

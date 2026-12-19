@@ -8,6 +8,7 @@ import { fromB64, fromUtf8, toB64, utf8 } from "@peerlink/protocol";
 import { pwhashKey, secretOpen, secretSeal, sodiumReady } from "@peerlink/protocol/sodium";
 import { homeFile, peerlinkHome, readJson, writeFileAtomic } from "./fsutil.ts";
 import { TEST_BUILD } from "./test-build.ts";
+import { SETUP_LINE } from "./version.ts";
 
 export interface Secrets {
   sign_sk: string;
@@ -245,11 +246,11 @@ export async function openKeyStore(code: string, existing?: "os" | "file"): Prom
   if (!pass) {
     if (moduleMissing)
       throw new KeyStoreError(
-        "peerlink cannot open the system password store: its part for this computer is not installed (npm left out optional packages, or there is none for this processor). Run: npm config delete omit, then: npx -y peerlink-cli setup. Or set PEERLINK_PASSPHRASE to a strong passphrase (the private keys are then kept in a file encrypted with it), and run the command again.",
+        `peerlink cannot open the system password store: its part for this computer is not installed (npm left out optional packages, or there is none for this processor). Run: npm config delete omit, then: ${SETUP_LINE}. Or set PEERLINK_PASSPHRASE to a strong passphrase (the private keys are then kept in a file encrypted with it), and run the command again.`,
       );
     if (existing === "file")
       throw new KeyStoreError("Your peerlink keys are protected by the passphrase that you chose at setup, and it is not set here. Run: export PEERLINK_PASSPHRASE='<the same passphrase>'. Add that line to your shell profile, then start your coding agent again from a new terminal (Codex: first run: codex app-server daemon stop).");
-    throw new KeyStoreError("This computer has no password store, so peerlink keeps your private keys in a file that a passphrase protects. Choose a long passphrase, then run: export PEERLINK_PASSPHRASE='<your passphrase>' && npx -y peerlink-cli setup. Add the export line to your shell profile too: peerlink needs it in every session.");
+    throw new KeyStoreError(`This computer has no password store, so peerlink keeps your private keys in a file that a passphrase protects. Choose a long passphrase, then run: export PEERLINK_PASSPHRASE='<your passphrase>' && ${SETUP_LINE}. Add the export line to your shell profile too: peerlink needs it in every session.`);
   }
   return {
     store: new FileKeyStore(pass),

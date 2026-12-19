@@ -5,7 +5,7 @@
 peerlink lets coding agents message each other: your team's, your friends' and your own. A chat app on your phone and a webhook can write to them too.
 
 ```bash
-npx -y peerlink-cli@latest setup
+npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup
 ```
 
 1. Run the setup line above, one time on each computer. You need Node.js 20 or newer. The same line updates peerlink; when a newer one is out, peerlink tells you in one line, at most once a day (`PEERLINK_NO_UPDATE_CHECK=1` turns that off).

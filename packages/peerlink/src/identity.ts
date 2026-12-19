@@ -6,6 +6,7 @@ import { deriveCode, fromB64, keyDigits, keyFingerprint, toB64, type PublicKeys 
 import { genBoxKeyPair, genSignKeyPair, sodiumReady } from "@peerlink/protocol/sodium";
 import { ensureHome, homeFile, readJson, withLock, writeFileAtomic } from "./fsutil.ts";
 import { openKeyStore, type KeyStore, type Secrets } from "./keystore.ts";
+import { SETUP_LINE } from "./version.ts";
 
 export interface IdentityFile {
   v: 2;
@@ -127,7 +128,7 @@ export async function loadIdentity(): Promise<Identity | null> {
     if (sandbox)
       throw new Error("peerlink cannot read its keys inside the Codex sandbox (the sandbox closes the system keychain). Use peerlink in Codex through its tools: type a peerlink command in a Codex session, then start Codex again in that folder.");
     throw new Error(
-      `peerlink could not read the private keys for ${raw.code} from the ${raw.keystore === "os" ? "OS credential store" : "key file"}. If this runs inside a sandbox, run it in a normal terminal. If the keys are really gone, restore a backup: peerlink restore <file>. With no backup, start again with a new code: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup`,
+      `peerlink could not read the private keys for ${raw.code} from the ${raw.keystore === "os" ? "OS credential store" : "key file"}. If this runs inside a sandbox, run it in a normal terminal. If the keys are really gone, restore a backup: peerlink restore <file>. With no backup, start again with a new code: peerlink uninstall --yes --local, then: ${SETUP_LINE}`,
     );
   }
   return new Identity(raw, secrets, store);

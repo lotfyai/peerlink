@@ -3,6 +3,7 @@
 // delivery path: the relay pushes envelopes down it. Nothing polls.
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
+import { SETUP_LINE } from "./version.ts";
 
 /** Find a nonce so that SHA-256("<challenge>:<nonce>") starts with `bits` zero bits (about 1 s at 21 bits). */
 export function solvePow(challenge: string, bits: number): string {
@@ -68,7 +69,7 @@ const UA = "peerlink/0.1";
 const LOSE_ANSWERS = TEST_BUILD ? (process.env.PEERLINK_TEST_LOSE_ANSWERS ?? "").split(",").filter(Boolean) : [];
 /** This code was deleted at the server (peerlink uninstall, here or on another computer with the same identity). */
 export const ACCOUNT_DELETED =
-  "this peerlink account was deleted (peerlink uninstall, on this computer or on another one with the same identity). A deleted account never comes back, also not from a backup. To use peerlink again with a new code, run in a terminal: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup";
+  `this peerlink account was deleted (peerlink uninstall, on this computer or on another one with the same identity). A deleted account never comes back, also not from a backup. To use peerlink again with a new code, run in a terminal: peerlink uninstall --yes --local, then: ${SETUP_LINE}`;
 /** A server that takes a request but never answers must not hang a command. */
 const httpMs = (): number => (TEST_BUILD && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
 
@@ -358,7 +359,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
       }
       if (e instanceof RelayCallError && e.code === "conflict")
         this.lastError = this.accountLost =
-          "the peerlink server lost this account, and an account with changed keys cannot sign up again. To start new, run in a terminal: peerlink uninstall, then npx -y peerlink-cli setup. Then invite your contacts again.";
+          `the peerlink server lost this account, and an account with changed keys cannot sign up again. To start new, run in a terminal: peerlink uninstall, then ${SETUP_LINE}. Then invite your contacts again.`;
     } finally {
       this.signingUp = false;
     }

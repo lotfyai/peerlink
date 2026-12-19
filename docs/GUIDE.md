@@ -180,7 +180,7 @@ steps:
       PEERLINK_HOOK_KEY: <your public key>
       PEERLINK_HOOK_STATUS: ${{ job.status }}
     # One fixed version of peerlink. To update it, change the number.
-    run: npx -y peerlink-cli@0.3.1 hook send --wait 60
+    run: npx -y peerlink-cli@0.3.2 hook send --wait 60
 ```
 
 The step runs peerlink's own sender. It seals the event for your public key on GitHub's computer, so the peerlink server cannot read it. GitHub signs an identity token for each run ([OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)), and your helper checks that it comes from your repository and was made for this URL and this one event. Nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send a status (`PEERLINK_HOOK_STATUS`) and a short text (`PEERLINK_HOOK_TEXT`); a pull request from a fork gets no token from GitHub, so nothing arrives for it. To send a file too, for example a test report, add `--file report.xml` to the last line. `continue-on-error` keeps your job green when the session is closed.
@@ -261,7 +261,7 @@ Good to know:
 
 | Command | What it does |
 | :- | :- |
-| `npx -y peerlink-cli@latest setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first peerlink command in a project does that, for that project only. Safe to run again: it repairs. The same line updates peerlink, after any way of installing (also `npm install -g`). `peerlink setup` from the command that setup wrote starts the newest peerlink too: a newer one on PATH, else this line. |
+| `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first peerlink command in a project does that, for that project only. Safe to run again: it repairs. The same line updates peerlink, after any way of installing (also `npm install -g`). `peerlink setup` from the command that setup wrote starts the newest peerlink too: a newer one on PATH, else this line. |
 | `peerlink invite` / `peerlink status` | An invite link, or your status, from the terminal. |
 | `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` or `peer` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, antigravity, opencode): only from that agent; your account and the others stay. |
 | `peerlink` | Show the help. It starts no agent: open Claude Code, Codex, Antigravity or OpenCode as usual, and the first peerlink command you type turns peerlink on there (Claude Code: in that project; Codex, Antigravity: in that session; OpenCode: in that project folder). (`peerlink claude`, `peerlink codex` and `peerlink opencode` start nothing and print how it works now.) |
@@ -371,7 +371,7 @@ A lost or stolen computer holds your keys, so act soon.
 
 **You have a backup** (made after your last key change):
 
-1. On the new computer, run `npx -y peerlink-cli@latest restore <file>`, then `npx -y peerlink-cli@latest setup`.
+1. On the new computer, run `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz restore <file>`, then `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup`.
 2. In a session where peerlink is on, ask: "rotate my peerlink keys". The server then refuses the old keys, and your contacts get a notice.
 3. Connect with each contact again: `peerlink invite` (or they send you a link). Until then they cannot send to you.
 4. Make a new backup. The old one does not work any more.
@@ -379,6 +379,6 @@ A lost or stolen computer holds your keys, so act soon.
 **You have no backup:** nobody can restore or delete the old identity.
 
 1. Tell your contacts in another way. Each one types `peerlink remove <your name>`, so nothing from the lost computer reaches their sessions.
-2. On the new computer, run `npx -y peerlink-cli@latest setup`. You get a new code.
+2. On the new computer, run `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup`. You get a new code.
 3. Connect again with new invites.
 4. Delete the old webhooks at the services (GitHub, Stripe and others), and make new ones.

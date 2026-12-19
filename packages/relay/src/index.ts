@@ -24,7 +24,7 @@ import { Directory, powExtraBits } from "./directory.ts";
 import { countKey, countRequest, countWorker, levelFor, refuseSocket } from "./budget.ts";
 import { ALL, NEW_PEOPLE, STRANGERS, outsideStops, sentence, type Level } from "./month.ts";
 import { again, codes, keys as addresses, nets as networks } from "./shards.ts";
-import { RelayError, countHash, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readPass, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
+import { RelayError, countHash, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readPass, readChallenge, sha256Hex, verifyEd25519, type Env, SETUP_LINE } from "./util.ts";
 import { fileRequest, hookHeaders, limitAnswer, type HookAnswer } from "./hooks.ts";
 import { HookGate, sourceOf, type Source, withBodyId } from "./hook-gate.ts";
 
@@ -69,7 +69,7 @@ export { Mailbox, Directory };
 // For the chat Worker (packages/chat), through a service binding only.
 export { ChatDoor } from "./chat-entry.ts";
 
-const VERSION = "0.3.1";
+const VERSION = "0.3.2";
 
 /**
  * Which build runs: the protocol number that a helper needs, the commit (the deploy's tag: `wrangler deploy --tag <commit>`,
@@ -190,8 +190,8 @@ export default {
           countWorker(env, ctx, "rate_limited");
           const message =
             over === "unknown" && limits.unknownRequestsPerDay === 0
-              ? "this peerlink server needs a newer peerlink. To update it, run in a terminal: npx -y peerlink-cli setup"
-              : `this network sent too many requests to the peerlink server today. The limit ends at 00:00 UTC.${over === "unknown" ? " A newer peerlink has a higher limit: npx -y peerlink-cli setup" : ""}`;
+              ? `this peerlink server needs a newer peerlink. To update it, run in a terminal: ${SETUP_LINE}`
+              : `this network sent too many requests to the peerlink server today. The limit ends at 00:00 UTC.${over === "unknown" ? ` A newer peerlink has a higher limit: ${SETUP_LINE}` : ""}`;
           return json({ ok: false, error: "rate_limited", message }, 429, { "retry-after": String(Math.ceil((nextUtcDay() - Date.now()) / 1000)) });
         }
       }

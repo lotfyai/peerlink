@@ -10,7 +10,7 @@ import path from "node:path";
 import { appsDir, isOwnLauncher, packageRoot, readRecord } from "./install.ts";
 import { startable } from "./program.ts";
 import { TEST_BUILD } from "./test-build.ts";
-import { VERSION, npmTag, olderRelease, setupLine } from "./version.ts";
+import { SETUP_LINE, VERSION, npmTag, olderRelease, setupLine } from "./version.ts";
 
 const WIN = process.platform === "win32";
 
@@ -172,7 +172,7 @@ export function otherVersionLine(other: Program & { version: string }, ref: { ve
 
 /** Another program (not peerlink) that a terminal starts for the word peerlink. */
 export const foreignFirstLine = (file: string): string =>
-  `Your terminal starts another program named peerlink first: ${file}. Move or delete it, or put peerlink's command in another folder: PEERLINK_BIN_DIR=<folder> ${setupLine()}`;
+  `Your terminal starts another program named peerlink first: ${file}. Move or delete it, or put peerlink's command in another folder: PEERLINK_BIN_DIR=<folder> ${SETUP_LINE}`;
 
 /**
  * The first problem with the programs named peerlink on PATH, as one line, or null. `ref`: the peerlink that should

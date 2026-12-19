@@ -72,6 +72,7 @@ import { inProject, isSecretPath, noProject, outsideProject, persistentKind } fr
 import type { FileIn, LocalLink } from "./store.ts";
 import { existsSync, promises as fs, realpathSync } from "node:fs";
 import { DEFAULT_LIMITS, usernameOf, type FileManifest } from "@peerlink/protocol";
+import { SETUP_LINE } from "./version.ts";
 
 /** Largest file (plaintext): the relay's setting; PEERLINK_MAX_FILE_BYTES for tests. */
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
@@ -937,7 +938,7 @@ export class PeerApp {
   }
 
   protected requireConn(): RelayConnection {
-    if (!this.conn || !this.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup` in a terminal, or accept an invite link.");
+    if (!this.conn || !this.identity.relay) throw new UserError(`peerlink is not set up yet. Run \`${SETUP_LINE}\` in a terminal, or accept an invite link.`);
     return this.conn;
   }
 
@@ -958,7 +959,7 @@ export class PeerApp {
       lines.push(clock);
     }
     this.requestHint = null;
-    if (this.newerFrom) lines.push(`${this.newerFrom} sent something that this version of peerlink does not know, so it was dropped. To update peerlink, run in a terminal: npx -y peerlink-cli setup`);
+    if (this.newerFrom) lines.push(`${this.newerFrom} sent something that this version of peerlink does not know, so it was dropped. To update peerlink, run in a terminal: ${SETUP_LINE}`);
     this.newerFrom = null;
     if (this.unreadableFrom) lines.push(`A message from ${this.unreadableFrom} could not be opened, so it was dropped: they can have your old keys. Send them a new invite link: in a terminal, run: peerlink invite`);
     this.unreadableFrom = null;
@@ -1723,7 +1724,7 @@ export class PeerApp {
 
   /** "peerlink email", "... email <address>", "... email off", and the 8 digits from the mail (email.ts). */
   async emailWords(words: string, typed: boolean): Promise<Record<string, unknown>> {
-    if (!this.identity.relay) return { say: "peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup" };
+    if (!this.identity.relay) return { say: `peerlink is not set up yet. Run in a terminal: ${SETUP_LINE}` };
     if (words) this.assertUserTurn("email");
     if (this.outsideTurn) return { say: "Your email is not shown here. Another person's message started this turn." };
     return { say: (await emailCommand(this.identity, words, (await fetchUsername(this.identity)).name, typed)).say };
@@ -1731,7 +1732,7 @@ export class PeerApp {
 
   /** "peerlink username", "... username sara". `sure`: the person typed the yes with it. */
   async usernameCommand(typed: string, sure = false): Promise<Record<string, unknown>> {
-    if (!this.identity.relay) return { say: "peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup" };
+    if (!this.identity.relay) return { say: `peerlink is not set up yet. Run in a terminal: ${SETUP_LINE}` };
     if (typed) this.assertUserTurn("username");
     const now = await fetchUsername(this.identity);
     this.username = now.name;
@@ -2112,7 +2113,7 @@ export class PeerApp {
     const host = new URL(relay).host;
     if (relay !== PUBLIC_RELAY && relay !== (this.identity.relay && normalizeRelay(this.identity.relay)) && !onThisComputer(relay) && !(await loadState()).relays[relay]) {
       if (await isPrivateHost(new URL(relay).hostname))
-        throw new UserError(`Not connected: this link names a server in a private network (${host}).\nIf it is your company's server, run: npx -y peerlink-cli setup --relay ${relay}`);
+        throw new UserError(`Not connected: this link names a server in a private network (${host}).\nIf it is your company's server, run: ${SETUP_LINE} --relay ${relay}`);
       // The question names the server, and only a line of its own that names the same server answers it (answerServer):
       // never a "yes" in the line or the paste that brought the link, because whoever wrote the link wrote that too.
       if (sure !== host.toLowerCase()) {
@@ -2291,7 +2292,7 @@ export class PeerApp {
     // A peerlink before 0.3.0 sends its own words in place of the check value (not 64 hex characters): that is no attack, and
     // nobody is blocked; nothing is connected either, so a server that sends such words gains nothing.
     if (!/^[0-9a-f]{64}$/.test(String(d.payload ?? ""))) {
-      return "Someone used your invite link with an older peerlink, so peerlink did not connect them. Ask them to update peerlink (in a terminal: npx -y peerlink-cli setup), then make a new link.";
+      return `Someone used your invite link with an older peerlink, so peerlink did not connect them. Ask them to update peerlink (in a terminal: ${SETUP_LINE}), then make a new link.`;
     }
     if (!theirFp || String(d.payload) !== inviteCheck(key, String(d.code), theirFp)) {
       await refuse();
@@ -3921,7 +3922,7 @@ export class PeerApp {
       session: this.session,
       instance: this.instance,
       display_name: this.publicName(),
-      relay: this.identity.relay ?? "(none: run `npx -y peerlink-cli setup` or accept an invite link)",
+      relay: this.identity.relay ?? `(none: run \`${SETUP_LINE}\` or accept an invite link)`,
       connection: this.conn ? this.conn.state : "no relay",
       connection_detail: this.conn?.lastError ?? undefined,
     };

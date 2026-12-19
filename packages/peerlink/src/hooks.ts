@@ -11,6 +11,7 @@ import { projectDir } from "./session-name.ts";
 import { and, answer, facts, failed, step } from "./say.ts";
 import { UserError, type PeerApp } from "./app.ts";
 import { RelayCallError } from "./relay-client.ts";
+import { SETUP_LINE } from "./version.ts";
 
 const run = promisify(execFile);
 
@@ -220,7 +221,7 @@ export async function createHook(
 ): Promise<Record<string, unknown>> {
   app.assertUserTurn("making a webhook");
   const conn = app.conn;
-  if (!conn || !app.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup`.");
+  if (!conn || !app.identity.relay) throw new UserError(`peerlink is not set up yet. Run \`${SETUP_LINE}\`.`);
   const provider: Provider = a.provider ?? "github";
   const name = hookName(a.name) || "events";
   const ownServer = a.own_server === true && (provider === "gitlab" || provider === "github");

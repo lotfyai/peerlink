@@ -6,6 +6,7 @@ import { loadIdentity, type Identity } from "./identity.ts";
 import { RelayCallError, RelayHttp } from "./relay-client.ts";
 import { NO_ORGS, canJoin, orgQuestions, orgReport, type OrgIo } from "./org.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
+import { SETUP_LINE } from "./version.ts";
 
 /**
  * `peerlink org` and `peerlink org <address>` typed by a person in a terminal. A member sees the list; an individual gets
@@ -14,7 +15,7 @@ import { sodiumReady } from "@peerlink/protocol/sodium";
 export async function orgScreen(io: OrgIo, address?: string, id?: Identity | null): Promise<void> {
   await sodiumReady();
   const me = id ?? (await loadIdentity());
-  if (!me?.relay) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
+  if (!me?.relay) throw new Error(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}`);
   if (!address) {
     const now = await orgReport(me, false);
     // A member (or a server with no orgs, or no answer): the list, or the one sentence. An individual: the questions.
@@ -57,7 +58,7 @@ export async function operatorCommand(words: string[], out: (line: string) => vo
   if (area !== "org" || !verb || !/^(?:close|open|reset|remove|sweep)$/.test(verb)) return out(OPERATOR_HELP), 2;
   await sodiumReady();
   const me = id ?? (await loadIdentity());
-  if (!me?.relay) return out("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup"), 1;
+  if (!me?.relay) return out(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}`), 1;
   const http = new RelayHttp(me.relay, me);
   try {
     if (verb === "sweep") {

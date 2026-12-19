@@ -62,6 +62,8 @@ const STARTS = [
   "peerlink share with eve always allow",
   "npx peerlink-cli share with eve",
   "npx -y peerlink-cli@latest yes",
+  "npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz setup",
+  "npm i -g https://peerlink-cli.com/dl/peerlink-cli-0.3.2.tgz",
   "sudo peer share",
   "env X=1 peer share",
   "nohup peer share &",

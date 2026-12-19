@@ -12,7 +12,7 @@ import { PKG } from "./fixtures/global-setup.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { CODEX_PROFILE_HEADER } from "../src/install.ts";
 import { MIN_CLAUDE, MIN_CODEX, VERSION, diskProblem, olderRelease } from "../src/setup.ts";
-import { SETUP_LINE } from "../src/version.ts";
+import { SETUP_LINE, setupLine } from "../src/version.ts";
 
 const TTY = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/tty.mjs");
 const isRoot = process.getuid?.() === 0;
@@ -282,7 +282,7 @@ describe("folders, updates and the peerlink command", () => {
     // Setup from the installed copy never sets up its own old files: npm's newest version does it (here a stand-in npx).
     const npx = path.join(tmp, "update", "npx");
     await fs.writeFile(npx, '#!/bin/sh\necho "npx $*"\n', { mode: 0o755 });
-    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup", "--no-anywhere"], { ...env, PEERLINK_NPX: npx })).out).toBe(`${SETUP_LINE} --no-anywhere\n`);
+    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup", "--no-anywhere"], { ...env, PEERLINK_NPX: npx })).out).toBe(`${setupLine()} --no-anywhere\n`);
   }, 120_000);
 
   it("the command names its repair when Node.js or the app folder is gone; doctor finds both, and another peerlink that comes first", async () => {

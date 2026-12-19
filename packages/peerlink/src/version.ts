@@ -1,7 +1,7 @@
 // This version, and the one line that installs or updates peerlink. Nothing else here: every module can import it.
 
 /** This version. (docs/RELEASING.md lists every place that carries it.) */
-export const VERSION = "0.3.1";
+export const VERSION = "0.3.2";
 
 /** The npm tag of a version's kind: a test version (with a dash, 0.3.0-rc.1) is under "next", a release under "latest". */
 export const npmTag = (version: string = VERSION): string => (version.includes("-") ? "next" : "latest");
@@ -11,7 +11,14 @@ export const npmTag = (version: string = VERSION): string => (version.includes("
  * for the newest version of it (without one, npx can start an older copy that it keeps).
  */
 export const setupLine = (version: string = VERSION): string => `npx -y peerlink-cli@${npmTag(version)} setup`;
-export const SETUP_LINE = setupLine();
+
+/**
+ * This version's own file on peerlink's website. npm does not have this version yet (its account waits for a hold to
+ * end), and npm's newest is an older one that cannot accept a 0.3 invite: so every line that sets up or repairs THIS
+ * version takes it from there. A newer version that npm names (the update notice) keeps npm's line.
+ */
+export const downloadUrl = (version: string = VERSION): string => `https://peerlink-cli.com/dl/peerlink-cli-${version}.tgz`;
+export const SETUP_LINE = `npx -y ${downloadUrl()} setup`;
 
 export function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map((x) => Number.parseInt(x, 10) || 0);

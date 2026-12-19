@@ -21,6 +21,7 @@ import { RelayCallError } from "./relay-client.ts";
 import { ago, and, answer, count, done, failed, step, type Row } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { loadContacts, loadState } from "./store.ts";
+import { SETUP_LINE } from "./version.ts";
 
 /** The chat server of peerlink's own relay. Another relay says its own. */
 const CHAT_SERVERS: Record<string, string> = { "https://relay.peerlink-cli.com": "https://chat.peerlink-cli.com" };
@@ -33,7 +34,7 @@ export const NO_ENCRYPTION = "Not end-to-end encrypted: our server and the chat 
 const OFF = "This peerlink server has no chat apps.";
 
 const request = async (app: SessionApp, op: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
-  if (!app.conn) throw new UserError("peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup");
+  if (!app.conn) throw new UserError(`peerlink is not set up yet. Run in a terminal: ${SETUP_LINE}`);
   return (await app.conn.request(op, args)) as Record<string, unknown>;
 };
 const offline = (e: unknown): boolean => e instanceof RelayCallError && (e.code === "disconnected" || e.code === "timeout" || e.code === "offline");

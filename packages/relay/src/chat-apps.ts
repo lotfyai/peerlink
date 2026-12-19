@@ -11,7 +11,7 @@
 // No question, no answer and no file is stored: a question goes to the session's open helper or it is refused, and its
 // answer lives in that helper's memory. This object asks the helper on its open connection when the chat app wants it.
 import { CHAT_APP_RE, CHAT_PART_BYTES, CHAT_PROTOCOL, CHECKED_FILE_EXTRA, ULID_RE, fromB64, toB64, toHex, type ChatGot, type ChatMessageState, type Envelope, type Limits } from "@peerlink/protocol";
-import { RelayError } from "./util.ts";
+import { RelayError, SETUP_LINE } from "./util.ts";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -172,7 +172,7 @@ const arg = (v: unknown, name: string, re: RegExp, max = 400): string => {
 const gone = (): RelayError => new RelayError(404, "not_found", "this address of a chat app is not open");
 const notLetIn = (): RelayError => new RelayError(401, "unauthorized", "this chat app is not connected any more");
 const deadLink = (): RelayError => new RelayError(410, "link_used", "this link does not work any more");
-const OLD_HELPER = "update peerlink: this peerlink is too old for chat apps. Run in a terminal: npx -y peerlink-cli setup";
+const OLD_HELPER = `update peerlink: this peerlink is too old for chat apps. Run in a terminal: ${SETUP_LINE}`;
 
 const word = (s: "idle" | "busy" | "waiting_permission" | null | undefined): SessionWord => (!s ? "closed" : s === "busy" ? "busy" : s === "waiting_permission" ? "waiting" : "open");
 /** The states of a message that a helper (or the background service) may say. */

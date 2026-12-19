@@ -21,8 +21,9 @@ import { RelayCallError } from "./relay-client.ts";
 import { answer, done, failed, step } from "./say.ts";
 import { isPerson, loadContacts, updateState, type Contact } from "./store.ts";
 import { fetchUsername } from "./usernames.ts";
+import { SETUP_LINE } from "./version.ts";
 
-const NOT_SET_UP = answer(failed("peerlink is not set up yet"), { next: step("set it up, in a terminal", "npx -y peerlink-cli setup") });
+const NOT_SET_UP = answer(failed("peerlink is not set up yet"), { next: step("set it up, in a terminal", SETUP_LINE) });
 const OUTSIDE = answer(failed("Your org is not shown here"), { notes: ["Another person's message started this turn."] });
 
 /** In these agents the typed line stays in the conversation with the model. */

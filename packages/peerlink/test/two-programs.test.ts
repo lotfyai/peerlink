@@ -148,14 +148,14 @@ describe("the one line that installs and updates peerlink", () => {
     expect(setupLine("0.3.0")).toBe("npx -y peerlink-cli@latest setup");
     expect(setupLine("0.3.0-rc.20")).toBe("npx -y peerlink-cli@next setup");
     expect(npmTag("1.2.3")).toBe("latest");
-    expect(SETUP_LINE).toBe(setupLine(VERSION));
+    expect(SETUP_LINE).toBe(`npx -y https://peerlink-cli.com/dl/peerlink-cli-${VERSION}.tgz setup`);
   });
 
   it("every document that tells a person how to set up or update says the same line", async () => {
     const root = path.resolve(PKG, "../..");
     for (const f of ["README.md", "docs/GUIDE.md", "docs/TROUBLESHOOTING.md", "docs/CODING-AGENTS.md", "packages/peerlink/README.md"]) {
       const text = await fs.readFile(path.join(root, f), "utf8");
-      expect(text, f).toContain("npx -y peerlink-cli@latest setup");
+      expect(text, f).toContain(SETUP_LINE);
       expect(text, f).not.toMatch(/npx -y peerlink-cli setup|peerlink-cli@next setup/);
     }
   });
@@ -259,12 +259,12 @@ describe("A2: an older launcher stands first on PATH", () => {
     const alone = { ...env, PATH: [env.PEERLINK_BIN_DIR, "/usr/bin", "/bin"].join(path.delimiter) };
     expect((await exec(launcher, ["setup", "--no-anywhere"], alone)).out).toBe(`npx -y peerlink-cli@${npmTag()} setup --no-anywhere\n`);
     // In a terminal, one line first says what runs.
-    expect(lastScreen((await screen(["setup"], alone, path.join(env.PEERLINK_HOME, "app", VERSION, "dist", "cli.js"))).out)).toBe(`\n  Getting the newest peerlink: ${SETUP_LINE}\nnpx -y peerlink-cli@${npmTag()} setup\n`);
-    // The copy of this launcher is gone (a Node.js switch): npm's newest does the setup too.
+    expect(lastScreen((await screen(["setup"], alone, path.join(env.PEERLINK_HOME, "app", VERSION, "dist", "cli.js"))).out)).toBe(`\n  Getting the newest peerlink: ${setupLine()}\nnpx -y peerlink-cli@${npmTag()} setup\n`);
+    // The copy of this launcher is gone (a Node.js switch): the file of this version on the website does the setup.
     await fs.writeFile(launcher, (await fs.readFile(launcher, "utf8")).replace(/^NODE=.*$/m, "NODE='/gone/node'"));
     const npxDir = path.join(tmp, "a2-handover", "npx-dir");
     await fakeNpx(path.join(npxDir, "npx"));
-    expect((await exec(launcher, ["setup", "--agent", "codex"], { ...alone, PATH: `${alone.PATH}${path.delimiter}${npxDir}` })).out).toBe(`npx -y peerlink-cli@${npmTag()} setup --agent codex\n`);
+    expect((await exec(launcher, ["setup", "--agent", "codex"], { ...alone, PATH: `${alone.PATH}${path.delimiter}${npxDir}` })).out).toBe(`${SETUP_LINE} --agent codex\n`);
     expect((await exec(launcher, ["status"], alone)).err).toBe(`peerlink: the Node.js that setup used is gone (/gone/node). Run: ${SETUP_LINE}\n`);
   }, 120_000);
 

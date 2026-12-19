@@ -15,6 +15,7 @@ import { RelayCallError } from "../src/relay-client.ts";
 import { SessionApp, hooksOff } from "../src/session-app.ts";
 import { stableSessionName } from "../src/session-name.ts";
 import { REQUEST_NOTE, addReachable, loadContacts, loadState, updateContacts, updateState, type StateFile } from "../src/store.ts";
+import { SETUP_LINE } from "../src/version.ts";
 
 const RELAY = "https://relay.test";
 const DAY = 24 * 3_600_000;
@@ -283,7 +284,7 @@ describe("names", () => {
       process.env.PATH = `${dir}${path.delimiter}${saved.PATH}`;
       delete process.env.PEERLINK_NO_CLIPBOARD;
       const r = (await runCommand(appFor((await project("one")).id), "invite", true)) as { line: string; link: string };
-      expect(await fs.readFile(path.join(dir, "copied.txt"), "utf8")).toBe(`Join me on peerlink:\n1. New to peerlink? In a terminal: npx -y peerlink-cli setup\n2. Paste this line in your coding session:\n${r.line}\n(In a terminal: peerlink accept ${r.link})`);
+      expect(await fs.readFile(path.join(dir, "copied.txt"), "utf8")).toBe(`Join me on peerlink:\n1. New to peerlink? In a terminal: ${SETUP_LINE}\n2. Paste this line in your coding session:\n${r.line}\n(In a terminal: peerlink accept ${r.link})`);
       expect(r.line).toBe(`peer accept ${r.link}`);
     } finally {
       process.env.PATH = saved.PATH;
