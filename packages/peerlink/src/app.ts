@@ -5478,7 +5478,7 @@ export class PeerApp {
         return {
           status: "queued",
           say: (r as SendResult).hidden
-            ? answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["It is not shared with you now. If it is closed, your message is lost."] })
+            ? answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["If that session is closed, peerlink sends it again for an hour."] })
             : answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["It arrives when that session is open."] }),
           to: who,
           session: r.session,
