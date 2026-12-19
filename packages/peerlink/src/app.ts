@@ -2721,7 +2721,7 @@ export class PeerApp {
     const lines: string[] = [];
     const keep: FileIn[] = [];
     const max = fileMaxBytes();
-    // (One person can send 50 files a day. More entries than that are no files.)
+    // (One person can send 500 files a day. More entries than that are no files.)
     for (const m of files.slice(0, MAX_FILES_IN)) {
       // The same message again after a stop in the middle: its file is here already.
       if ((st.files_in ?? []).some((x) => x.id === m?.id && x.session === this.session)) {
@@ -5121,7 +5121,10 @@ export class PeerApp {
       }
       if (said === false) throw notYet((this.questions.get(confirmId)?.what ?? "do it").replace(/[?.]$/, ""), "Nothing was changed.");
       this.pendingActs.delete(confirmId);
-      return act.run();
+      // (The person's yes shows the result on their screen: an action with no words of its own says that it is done,
+      // never its record.)
+      const r = await act.run();
+      return typeof r.say === "string" ? r : { ...r, say: answer(done("Done"), { notes: [`${(this.questions.get(confirmId)?.what ?? "").split("\n")[0]!.replace(/\?$/, ".")}`].filter((x) => x !== ".") }) };
     }
     const p = this.pending.get(confirmId);
     if (!p || questionOver(p)) {

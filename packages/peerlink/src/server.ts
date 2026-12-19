@@ -7,6 +7,7 @@ import { VERSION } from "./version.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { MAX_FILES_IN, UserError, type Meta } from "./app.ts";
+import { answer, done, step } from "./say.ts";
 import { BLOCKS, type ContentBlock } from "./received.ts";
 import type { SessionApp } from "./session-app.ts";
 import { RelayCallError } from "./relay-client.ts";
@@ -542,7 +543,8 @@ export function createServer(getApp: () => SessionApp): McpServer {
       app().assertUserTurn("create_hook");
       app().markExposed();
       const q = webhookQuestion(app(), a.name, false, a.allowed_commands ?? [], a);
-      return app().whenAsked(q, async () => forTheAgent(await createHook(app(), a)));
+      // (After the person's yes the result shows on their screen: peerlink's short form, never the record.)
+      return app().whenAsked(q, async () => ({ ...forTheAgent(await createHook(app(), a)), say: answer(done(`The webhook ${a.name} is made`), { next: step("see its URL", `peerlink webhook ${a.name}`) }) }));
     }),
   );
 
@@ -565,7 +567,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
       app().assertUserTurn("rotate_hook");
       app().markExposed();
       const q = webhookQuestion(app(), a.name, true);
-      return app().whenAsked(q, async () => forTheAgent(await rotateHook(app(), a.name)));
+      return app().whenAsked(q, async () => ({ ...forTheAgent(await rotateHook(app(), a.name)), say: answer(done(`The webhook ${a.name} has a new URL`), { next: step("see it", `peerlink webhook ${a.name}`) }) }));
     }),
   );
 
