@@ -307,6 +307,8 @@ async function cmdBackup(args: string[]): Promise<void> {
 async function cmdRestore(args: string[]): Promise<void> {
   const file = args.find((a) => !a.startsWith("--"));
   if (!file) throw new Error("Usage: peerlink restore <file> [--force]");
+  // (The file first: no passphrase is asked for a file that is not there: the tour.)
+  if (!require_fs().existsSync(file)) throw new Error(`There is no file ${file}\n\n  Name the file of your backup: peerlink restore <file>`);
   const pass = await askPassphrase("Passphrase of the backup: ");
   const code = await restore(file, pass, { force: args.includes("--force") });
   const id = await loadIdentity();
@@ -431,10 +433,11 @@ async function main(): Promise<void> {
     inTerminalForm();
     return shortUsage();
   }
-  // "peerlink <command> --help" shows the help and runs nothing (setup changes this computer).
+  // "peerlink <command> --help" shows the help and runs nothing (setup changes this computer). "hook send --help": its own.
   if (rest.includes("--help") || rest.includes("-h")) {
     inTerminalForm();
-    return usage();
+    if (cmd === "hook") return void process.stdout.write(`${(await import("./hook-send.ts")).USE}\n`);
+    return shortUsage();
   }
   const typed = [cmd, ...rest].join(" ");
   // A task word of an earlier version ("peerlink task sara: ..."): the one answer (gone.ts). Nothing is done.

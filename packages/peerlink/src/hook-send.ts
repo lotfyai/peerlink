@@ -42,7 +42,7 @@ const realIo = (): SendIo => ({
   now: () => Date.now(),
 });
 
-const USE = [
+export const USE = [
   "peerlink hook send: send one sealed event to a webhook of a session.",
   "",
   "  peerlink hook send --data '<text or JSON>' [--file <path>] [--wait <seconds>]",
