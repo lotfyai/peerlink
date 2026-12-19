@@ -152,7 +152,10 @@ export function namesFrom({ contacts, state, endpoints, here }) {
  * `states`: "online" or "closed" of the sessions that contacts share, when peerlink knows it.
  */
 export function homeRows(names, states = new Map()) {
-  const theirs = names.contacts.filter((c) => !c.blocked).flatMap((c) => c.sessions.map((x) => `${c.name}/${x}`));
+  // (Only the sessions that are online, once their states are known: the owner, 2026-12-19, "show online only". Before
+  // the first answer about them, all of them, so that the list is never empty for a moment by mistake.)
+  const all = names.contacts.filter((c) => !c.blocked).flatMap((c) => c.sessions.map((x) => `${c.name}/${x}`));
+  const theirs = states.size ? all.filter((x) => String(states.get(x) ?? "").startsWith("●")) : all;
   const own = names.own.filter((x) => names.agents[x]);
   const write = [...theirs.map((x) => ({ text: x, about: states.get(x) ?? "", go: `message ${x}: `, need: NEED.text })), ...own.map((x) => ({ text: x, about: `yours, ${names.agents[x]}`, go: `message ${x}: `, need: NEED.text }))];
   const more = write.length > 6 ? [{ text: "More sessions", about: "", go: "message " }] : [];
