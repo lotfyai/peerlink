@@ -666,7 +666,7 @@ describe("three people, one shared session", () => {
     expect(await onDisk(omar)).not.toMatch(/SECRETONE|SECRETTWO/);
   });
 
-  it("ACCESSKIND-070: Ask first: a reply to a message that the owner started comes at once, as data; a reply to a reply asks first", async () => {
+  it("ACCESSKIND-070: Ask first: a reply to a message that the owner started comes at once, as data; a reply to that reply too (427b3552: any answer to a message of this session)", async () => {
     shop.events.length = 0;
     eveApp.events.length = 0;
     // Omar shares nothing of Eve's, so he writes to her through her share of her own session.
@@ -690,22 +690,21 @@ describe("three people, one shared session", () => {
     expect(a.content).toBe("port 8080");
     expect(a.meta.access).toBeUndefined();
     expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
-    // Omar's agent replies to that reply (no command ran for it). At Eve's, a reply to a reply asks first.
+    // Omar's agent replies to that reply (no command ran for it). At Eve's it answers a message of her session: data too.
     expect((await shop.call("reply", { msg_id: a.meta.msg_id, text: "thanks, noted" })).isError).toBe(false);
     await stop(shop);
     const again = await eveApp.waitEvent((x) => x.meta.kind === "peer");
-    expect(again.meta.access).toBe("wait");
-    expect(again.content).toBe(WAIT_FOR_MODEL);
+    expect(again.meta.access).toBeUndefined();
+    expect(again.content).toBe("thanks, noted");
     await stop(eveApp);
-    await types(eveApp, "inbox");
-    await types(eveApp, "no");
+    expect(await types(eveApp, "inbox")).toBe("Nothing waits for you");
     await types(eveApp, "unshare omar");
   });
 
   it("ACCESSKIND-003, 013, 040, 044, 046, 047, 052: Always allow: everything from that sender is done at once, also what their agent writes; the hard rule holds", async () => {
     shop.events.length = 0;
     const before = Date.now();
-    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Its commands run at once, and your agent's answers can show it this session's work.\n  To stop it: peerlink unshare sara");
+    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare sara");
     const ep = await endpoint(omar, "shop");
     expect(ep.rows![sara.code]).toMatchObject({ row: "always" });
     expect(ep.rows![sara.code]!.since).toBeGreaterThanOrEqual(before);

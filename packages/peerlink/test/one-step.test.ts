@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
-import { INSTRUCTIONS, instructionsFor } from "../src/server.ts";
+import { INSTRUCTIONS, WOKEN_RULES, instructionsFor } from "../src/server.ts";
 
 const run = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -71,10 +71,22 @@ afterAll(async () => {
   for (const h of homes) await fs.rm(h, { recursive: true, force: true });
 });
 
+describe("the instructions fit in what Claude Code keeps (d79f704f)", () => {
+  it("the part before \"Details.\" is under 4000 signs (Claude Code 2.1.353 cuts MCP instructions at 4096), and it names every command word", () => {
+    const head = INSTRUCTIONS.split("\n\nDetails. ")[0]!;
+    expect(head.length).toBeLessThan(4000);
+    expect(INSTRUCTIONS.includes("\n\nDetails. "), "the split mark").toBe(true);
+    const words = ["invite", "accept <link>", "invite off", "message <name>: <text>", "reply <name>: <text>", "share <name>", "unshare <name>", "mcp start", "mcp", "webhook start", "webhook test <name>", "webhook off <name>", "inbox", "sessions", "status", "doctor", "help", "rename <name>", "block", "unblock", "remove <name>", "ask <name>", "allow", "deny <name>", "org", "service", "username"];
+    for (const w of words) expect(head, w).toContain(`"${w}`);
+    // What a session that peerlink woke reads is the same head.
+    expect(WOKEN_RULES.endsWith(head)).toBe(true);
+  });
+});
+
 describe("the model acts in one step", () => {
   it("no skill first: the instructions, the session-start note and the skills send every agent to the command tool", () => {
     expect(INSTRUCTIONS).not.toMatch(/skill FIRST|Skill tool/);
-    expect(INSTRUCTIONS).toContain("Call the command tool directly, in one step (no skill and no tool search first)");
+    expect(INSTRUCTIONS).toContain("call the command tool at once (no skill, no tool search)");
     expect(instructionsFor("claude-code")).toBe(INSTRUCTIONS);
     expect(instructionsFor("codex")).toBe(INSTRUCTIONS);
     const signal = readFileSync(path.join(ROOT, "plugin", "hooks", "signal.mjs"), "utf8");

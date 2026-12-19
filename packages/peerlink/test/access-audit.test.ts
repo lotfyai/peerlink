@@ -218,7 +218,7 @@ describe("the user-story audit of the three rows", () => {
     expect(await starts(shop, e)).toMatchObject({ tainted: true, access: "allowed" });
     await stop(shop);
     // The share says it before the person chooses the row.
-    expect(await types(shop, "share with sara always allow")).toContain("Its commands run at once, and your agent's answers can show it this session's work.");
+    expect(await types(shop, "share with sara always allow")).toContain("Its commands run at once. Your agent's answers can show it this work.");
   }, 60_000);
 });
 

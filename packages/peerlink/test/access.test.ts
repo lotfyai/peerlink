@@ -163,7 +163,7 @@ describe("contacts vs session access", () => {
 
   it("share: one step, no link; with two shared sessions the sender chooses; a name picks one; rename reaches the sender", async () => {
     const sh = await cmd(frontend, "share with ali always allow");
-    expect(sh.data.say).toBe("✓ Ali is always allowed in this session\n\n  Its commands run at once, and your agent's answers can show it this session's work.\n  To stop it: peerlink unshare ali");
+    expect(sh.data.say).toBe("✓ Ali is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare ali");
     // At the next start (or resume) the session says who can reach it: a shared session is never forgotten.
     expect(await frontend.signal({ event: "SessionStart", source: "resume" })).toEqual({ shared_with: ["Ali"], linked_with: [] });
     await until(() => statusOf(aliApp), (s) => s.includes("sara/frontend"));
@@ -256,7 +256,7 @@ describe("contacts vs session access", () => {
       ["No: do not share", "deny omar"],
     ]);
     const allow = await cmd(frontend, "allow omar always allow");
-    expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Its commands run at once, and your agent's answers can show it this session's work.\n  To stop it: peerlink unshare omar");
+    expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare omar");
     await until(() => statusOf(omarApp), (s) => /You can write to: +sara\/web-ui/.test(s));
     // (The share comes through the server's list, the answer to the request from helper to helper: wait for both.)
     await until(async () => String((await cmd(omarApp, "status all")).data.say), (s) => /You asked: +Sara: allowed/.test(s));
@@ -270,7 +270,7 @@ describe("contacts vs session access", () => {
     // "share" answers an open request too (this one is silent: it came soon after a deny).
     await cmd(omarApp, "ask sara");
     await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("share omar ask first"));
-    expect((await cmd(payments, "share with omar always allow")).data.say).toBe("✓ Omar is always allowed in this session\n\n  Its commands run at once, and your agent's answers can show it this session's work.\n  To stop it: peerlink unshare omar");
+    expect((await cmd(payments, "share with omar always allow")).data.say).toBe("✓ Omar is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare omar");
     expect(await bar(sara)).not.toContain("asks");
     await until(() => statusOf(omarApp), (s) => /You can write to: .*sara\/payments/.test(s));
     await cmd(payments, "unshare omar");

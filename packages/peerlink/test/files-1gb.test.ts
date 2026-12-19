@@ -1,5 +1,6 @@
-// A file between people goes end to end, up to 1 GB (87b98919): 200 MB arrives with the same bytes, and the receiving
-// helper's memory stays small; a file over 1 GB is refused before any piece goes. Runs only with PEERLINK_BIG_TEST=1
+// A file between people goes end to end, up to 250 MB for now (87b98919, 2ff30d75: 1 GB once the pieces go to the
+// disk): 200 MB arrives with the same bytes, and the receiving helper's peak memory is printed; a file over the limit is
+// refused before any piece goes. Runs only with PEERLINK_BIG_TEST=1
 // (it moves 200 MB through the local relay).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -45,7 +46,7 @@ function treeRssMb(root: number): number {
   return Math.max(0, ...rows.filter(([pid]) => kids.has(pid!)).map(([, , rss]) => rss! / 1024));
 }
 
-describe.skipIf(!big)("a file between people, end to end, up to 1 GB", () => {
+describe.skipIf(!big)("a file between people, end to end, up to 250 MB", () => {
   let ali: Awaited<ReturnType<typeof setup>>, sara: Awaited<ReturnType<typeof setup>>;
   beforeAll(async () => {
     relay = await startRelay();
@@ -68,9 +69,9 @@ describe.skipIf(!big)("a file between people, end to end, up to 1 GB", () => {
     }
     await out.close();
     await fs.truncate(path.join(ali.dir, "big.log"), 200_000_000);
-    // Over 1 GB: a sparse file (no disk space), as large as it says.
+    // One byte over the limit: a sparse file (no disk space), as large as it says.
     const over = await fs.open(path.join(ali.dir, "huge.bin"), "w");
-    await over.truncate(1_000_000_001);
+    await over.truncate(250_000_001);
     await over.close();
   }, 600_000);
   afterAll(async () => {
@@ -82,7 +83,7 @@ describe.skipIf(!big)("a file between people, end to end, up to 1 GB", () => {
     }
   });
 
-  it("200 MB arrives with the same sha256; the receiving helper's memory stays small", async () => {
+  it("200 MB arrives with the same sha256; the receiving helper's peak memory is printed", async () => {
     const want = await sha(path.join(ali.dir, "big.log"));
     const t0 = Date.now();
     const sent = await ali.peer.call("command", { args: "message sara: the whole build log @big.log" });
@@ -100,17 +101,18 @@ describe.skipIf(!big)("a file between people, end to end, up to 1 GB", () => {
     console.log(`200 MB went in ${((Date.now() - t0) / 1000).toFixed(1)} s; the receiving helper's peak memory: ${Math.round(peak)} MB`);
   }, 900_000);
 
-  it("a file over 1 GB is refused before any piece goes, with peerlink's own sentence", async () => {
+  it("a file one byte over 250 MB is refused before any piece goes, with peerlink's own sentence", async () => {
     const r = await ali.peer.call("command", { args: "message sara: the disk image @huge.bin" });
     const say = String(r.data?.say ?? r.text);
     expect(say).toMatch(/^✗ Not sent/);
-    expect(say).toContain("huge.bin is 1000 MB; a file can be at most 1000 MB");
+    // (One byte over reads the same when rounded: so the answer says "over".)
+    expect(say).toBe("✗ Not sent\n\n  huge.bin is over 250 MB, the most for a file.");
     // Nothing of it went: no file offer at the relay reached Sara, and no part of it waits on Ali's side.
     await new Promise((r) => setTimeout(r, 2000));
     const sState = JSON.parse(await fs.readFile(path.join(sara.home, "state.json"), "utf8")) as { files_in?: Array<{ name: string }> };
     expect((sState.files_in ?? []).filter((f) => f.name === "huge.bin")).toEqual([]);
     const aState = await fs.readFile(path.join(ali.home, "state.json"), "utf8");
     expect(aState).not.toContain("huge.bin");
-    console.log(`over 1 GB: ${JSON.stringify(say)}`);
+    console.log(`over the limit: ${JSON.stringify(say)}`);
   }, 120_000);
 });

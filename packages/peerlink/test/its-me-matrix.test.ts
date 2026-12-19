@@ -403,6 +403,69 @@ describe("the owner's loop: his agent and nogli's agent work on one task", () =>
     expect(await sendsTo("nogli", "here is more")).toBe("needs_confirmation");
     await hook("Stop", {});
   });
+
+  it("427b3552: a message to nogli sent in a turn of Lotfy's (It's me), not the owner's own: nogli's answers come as data, never a question each", async () => {
+    nogliApp.events.length = 0;
+    const e = await lotfyTurn("ask nogli which database they use");
+    expect((await tool(shop, "message nogli: which database do you use?")).data?.status).toBe("delivered");
+    await shop.call("reply", { msg_id: e.meta.msg_id, text: "asked nogli" });
+    await hook("Stop", {});
+    await hook("Notification", { notification_type: "idle_prompt", checked: true });
+    const q = await nogliApp.waitEvent((x) => x.meta.kind === "peer" && x.content === "which database do you use?", 15_000);
+    shop.events.length = 0;
+    await nogliAnswers(q, "postgres 16", "and redis for the queue");
+    // Both answers come as data (their own text), not as "waits for your yes" with a Deny / Allow list.
+    for (const text of ["postgres 16", "and redis for the queue"]) {
+      const a = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content === text, 15_000);
+      // (Not the owner's own message: no "answers_own" mark, so the next send to nogli in a guarded turn still needs a yes.)
+      expect(a.meta.answers_own, JSON.stringify(a.meta)).not.toBe("true");
+    }
+    const st = await json(omar, "state.json");
+    expect((st.held ?? []).filter((h: { content?: string }) => /postgres 16|redis for the queue/.test(String(h.content)))).toEqual([]);
+  }, 90_000);
+
+  it("16773bbe: an It's me sender's 30 messages in one hour: none is held by the hourly limit", async () => {
+    await hook("Stop", {});
+    await hook("Notification", { notification_type: "idle_prompt", checked: true });
+    shop.events.length = 0;
+    const tok = Date.now().toString(36);
+    // (In two halves a minute apart: the server takes at most 30 messages a minute from one person to another.)
+    const minute = () => new Promise((r) => setTimeout(r, 61_000));
+    await minute();
+    for (let n = 1; n <= 30; n++) {
+      if (n === 16) await minute();
+      expect(await types(phone, `message omar/shop: step ${n} of ${tok}`), String(n)).toMatch(/^✓ /);
+    }
+    await until(() => Promise.resolve(shop.events.filter((x) => x.meta.kind === "peer" && x.content.includes(tok)).length), (n) => n === 30, 60_000);
+    const st = await json(omar, "state.json");
+    expect((st.held ?? []).filter((h: { why?: string }) => h.why === "budget")).toEqual([]);
+    await minute();
+  }, 300_000);
+
+  it("16773bbe: the answer to a session that was closed for 5 s goes again and arrives one time", async () => {
+    // A second session of Omar, not shared with nogli: the owner's own turn asks nogli.
+    const dir = projectOf(omar, "loop2");
+    await fs.mkdir(dir, { recursive: true });
+    let loop = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
+    peers.push(loop);
+    loop.userTurns = false;
+    await loop.signal({ event: "UserPromptSubmit", user_typed: true, said: "ask nogli for the deploy key name", exact: true, msg_ids: [] });
+    nogliApp.events.length = 0;
+    expect((await tool(loop, "message nogli: what is the deploy key called?")).data?.status).toBe("delivered");
+    await stop(loop);
+    const q = await nogliApp.waitEvent((x) => x.meta.kind === "peer" && x.content === "what is the deploy key called?", 15_000);
+    // The window closes; nogli answers; 5 s later the same conversation opens again.
+    const conv = loop.conv;
+    await loop.close();
+    await nogliAnswers(q, "it is called deploy-main");
+    await new Promise((r) => setTimeout(r, 5000));
+    loop = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: conv });
+    peers.push(loop);
+    await loop.waitEvent((x) => x.meta.kind === "peer" && x.content === "it is called deploy-main", 45_000);
+    // It goes again until confirmed, with the same id: one time only, also after the next tries (waitEvent took the one).
+    await new Promise((r) => setTimeout(r, 20_000));
+    expect(loop.events.filter((x) => x.content === "it is called deploy-main")).toHaveLength(0);
+  }, 150_000);
 });
 
 describe("list_sessions of a contact", () => {

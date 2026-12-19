@@ -23,7 +23,7 @@ describe("the rows of each question say what happens, the row that changes nothi
     const { questionRows, ROW_MAX } = await import("../src/yesno.ts");
     const cases: Array<[string, [string, string]]> = [
       ['Share this session ("shop") with Eve? Each message waits for your yes.', ["Not now: share nothing", 'Yes: Eve can write to "shop" (Ask first)']],
-      ["Always allow Eve in this session (\"shop\")? Its commands then run at once, and your agent's answers can show it this session's work.", ["Not now: nothing changes", 'Yes: Eve can write to "shop" (Always allow)']],
+      ["Always allow Eve in this session (\"shop\")? Its commands run at once.", ["Not now: nothing changes", 'Yes: Eve can write to "shop" (Always allow)']],
       ['Let your session docs give work in this session ("shop")? Its messages then run as yours, with no peerlink block.', ["Not now: nothing changes", 'Yes: docs gives work in "shop" as you']],
       ["Is Eve you?", ["No: Eve is not me. Nothing changes", "Yes: Eve is me (It's me)"]],
       ["Take files from Eve again?", ["Not now: no files", "Yes: take files from Eve again"]],
@@ -63,8 +63,8 @@ describe("what the helper keeps for the module", () => {
     expect(JSON.stringify(p)).not.toContain("cf_secret_token");
     expect(p.id).toMatch(/^[\w-]{12}$/);
     expect(p.agent).toBeUndefined();
-    // One question at a time: the number of the old list answers nothing now.
-    await expect(fromNumber(app(), "1")).rejects.toThrow(/^✗ No list is open in this session/);
+    // A question of words is never answered by a number: it says so, and nothing is answered (42f3cb4c).
+    await expect(fromNumber(app(), "1")).rejects.toThrow(/^✗ A number does not answer a message that waits/);
   });
 
   it("the agent's own call made the question (its shell): kept as the agent's, so the module never offers it", async () => {
