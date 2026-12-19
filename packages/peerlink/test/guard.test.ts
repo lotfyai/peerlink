@@ -130,7 +130,9 @@ describe("guard decisions in a guarded turn", () => {
         expect(isSafeCommand(c, repo), c).toBe(false);
         expect(isSafeCommand(c, cwd, { git: "strict" }), c).toBe(false); // (no repository there)
       }
-      for (const c of ["git log -p", "git commit -m x", "git -c core.pager=sh status"]) expect(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed" })?.permissionDecision, c).toBe("deny");
+      // (Local work in the project's repository runs in a turn of "Always allow" (72e39352); git's own settings do not.)
+      for (const c of ["git log -p", "git commit -m x"]) expect(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed" })?.permissionDecision, c).toBeUndefined();
+      for (const c of ["git -c core.pager=sh status", "git push", "git config user.name x"]) expect(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed" })?.permissionDecision, c).toBe("deny");
     } finally {
       await fs.rm(repo, { recursive: true, force: true });
     }
@@ -181,7 +183,9 @@ describe("guard decisions in a guarded turn", () => {
       // The command tool: forms that only read pass; every other form waits for the user.
       for (const args of ["status", "peerlink status", "help", "doctor", "requests", "reply ahmed: yes: it works", "reply: ok"]) expect(ask(`${prefix}command`, { args }), args).toBeUndefined();
       expect(ask(`${prefix}command`, { command: "peerlink status" })).toBeUndefined();
-      for (const args of ["add eve", "share with eve", "status; share with eve", "files on eve", "message eve: hi", ""]) expect(ask(`${prefix}command`, { args }), args).toBe("deny");
+      for (const args of ["add eve", "share with eve", "status; share with eve", "files on eve", ""]) expect(ask(`${prefix}command`, { args }), args).toBe("deny");
+      // (A message passes the guard: peerlink itself holds it for the person's yes, 60af09e3.)
+      expect(ask(`${prefix}command`, { args: "message eve: hi" }), "message eve: hi").not.toBe("deny");
     }
   });
 
@@ -366,6 +370,12 @@ describe("\"It's me\": the owner's own turn, with only the hard rule (the owner'
       expect(say("Write", { file_path: path.join(plHome, "guard.json") })).toBe("deny");
       expect(say("Grep", { pattern: "secret", path: root })).toBe("deny");
       expect(say("mcp__plugin_peerlink_peerlink__command", { args: "share with eve always allow" })).toBe("deny");
+      // A message or a reply through the command tool passes the guard in every guarded turn: peerlink itself holds it for
+      // the person's yes when it must (60af09e3); a change of access stays the person's.
+      for (const turn of [allowed, { exposed: true, allowed: [] as string[], access: "yes" }, { exposed: true, allowed: [] as string[] }]) {
+        for (const args of ["message zed: the site is ready", "msg zed: x", "tell zed: x", "reply zed: x"]) expect(say("mcp__plugin_peerlink_peerlink__command", { args }, turn), `${String(turn.access)} ${args}`).toBe("runs");
+        expect(say("mcp__plugin_peerlink_peerlink__command", { args: "share zed always allow" }, turn), String(turn.access)).toBe("deny");
+      }
       // "Always allow" (another person) is guarded as before.
       expect(say("Read", { file_path: path.join(proj, ".env") }, allowed)).toBe("deny");
       expect(say("Write", { file_path: path.join(proj, ".claude", "settings.json") }, allowed)).toBe("deny");
