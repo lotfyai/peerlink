@@ -379,6 +379,15 @@ async function named(app: SessionApp, words: string): Promise<Named> {
       out.rest.push(part);
       continue;
     }
+    // The word that people use for the app ("share with gpt", "share with ChatGPT", "with claude"): the one connected app
+    // whose name has it; none: the answer that says how to connect one (the real-model check: "share gpt" found nothing).
+    if (/^(?:chat ?gpt|gpt|openai|claude(?: ?ai)?|gemini|copilot)$/.test(n)) {
+      const key = n.replace(/\s+/g, "").replace(/^chatgpt$|^openai$/, "gpt").replace(/^claudeai$/, "claude");
+      const hits = apps.filter((a) => normalizeName(a.name).replace(/\s+/g, "").includes(key));
+      if (hits.length === 1) out.apps.push(hits[0]!);
+      else out.missing = part;
+      continue;
+    }
     if (n === "chat" || n === "mcp" || n === "chat app") {
       if (apps.length === 1) out.apps.push(apps[0]!);
       else out.missing = part;
