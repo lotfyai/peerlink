@@ -192,7 +192,7 @@ export const DEFAULT_LIMITS: Limits = {
   powBits: 20,
   maxSessions: 10,
   maxFileBytes: 10_000_000,
-  filesPerPersonDay: 50,
+  filesPerPersonDay: 500,
   waitingBytesPerSession: 500_000_000,
   // (R2 is free up to 10 GB for the whole account.)
   bucketBytes: 5_000_000_000,

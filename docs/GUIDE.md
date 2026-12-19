@@ -84,7 +84,7 @@ A file goes with a message, the way you give a file to your own agent in a promp
 - A picture that you paste goes as your own file when peerlink can find it (Claude Code names a dragged file; the clipboard still holds a copied file or a screenshot), else as the copy that Claude Code keeps, which can be smaller; the answer says so. For the exact file in every case: `/peer message sara: @photo.jpg`.
 - A file arrives byte for byte: peerlink changes nothing in it, and the receiver checks its SHA-256. A photo keeps its camera data, which can hold the place where it was taken; you are told when you send one.
 - Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server stores no file: it passes the encrypted pieces from your open session to Sara's open session.
-- Limits: 50 files a day per person. A file goes only to an open session; nothing waits anywhere.
+- Limits: 500 files a day per person. A file goes only to an open session; nothing waits anywhere.
 - Links in messages are plain text: the session opens one only if you ask.
 
 ## Long messages (pasted text)
