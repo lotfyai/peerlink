@@ -6,13 +6,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { helperOf, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { MONITOR_SUMMARY } from "../../../plugin/hooks/lib.mjs";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
@@ -637,6 +637,46 @@ describe("the owner's task with one contact (T5) in a session in the home folder
     await fs.writeFile(file, JSON.stringify(other));
     expect(hguard("Write", { file_path: path.join(th, "site", "about.html"), content: "x" })).toMatch(/^deny /);
     await fs.writeFile(file, JSON.stringify(note));
+    await hhook("Stop", {});
+  });
+
+  it("the person's own write reaches the guard through guard.sh and notes the work folder; Bash keeps the fast path with no Node; a helper that does not answer never blocks the own write", async () => {
+    /** Claude Code's first step of the guard (guard.sh), as hooks.json starts it. */
+    const guardSh = (input: Record<string, unknown>, env: Record<string, string> = {}): { code: number; out: string } => {
+      try {
+        const out = execFileSync("sh", [path.join(HOOKS, "guard.sh")], { input: JSON.stringify({ session_id: hshop.conv, cwd: th, ...input }), env: { ...process.env, HOME: th, PEERLINK_HOME: omar.home, CLAUDE_PID: String(process.pid), ...env }, encoding: "utf8", timeout: 20_000 });
+        return { code: 0, out };
+      } catch (e) {
+        const x = e as { status?: number; stdout?: string };
+        return { code: x.status ?? 1, out: String(x.stdout ?? "") };
+      }
+    };
+    const workFile = path.join(omar.home, "own-work.json");
+    // (The guard keeps folded paths where the disk ignores case: macOS, Windows.)
+    const fold = (x: string) => (process.platform === "darwin" || process.platform === "win32" ? x.toLowerCase() : x);
+    const noted = async (dir: string): Promise<boolean> => fold(await fs.readFile(workFile, "utf8").catch(() => "")).includes(fold(JSON.stringify(dir).slice(1, -1)));
+    await ownTurn("make the blog in ~/blog");
+    await fs.rm(workFile, { force: true });
+    // (a) The person's own Write outside the project: guard.sh hands it to guard.mjs, which notes the folder.
+    expect(guardSh({ tool_name: "Write", tool_input: { file_path: path.join(th, "blog", "index.html"), content: "x" } })).toEqual({ code: 0, out: "" });
+    expect(await noted(path.join(th, "blog"))).toBe(true);
+    // A Bash call keeps the fast path: no Node at all (a PATH with only the shell's tools).
+    const bare = path.join(th, "bare-bin");
+    await fs.mkdir(bare, { recursive: true });
+    for (const t of ["sh", "dirname", "sed", "head", "cat", "printf"]) {
+      const real = ["/bin", "/usr/bin"].map((d) => path.join(d, t)).find((f) => existsSync(f));
+      if (real) await fs.symlink(real, path.join(bare, t)).catch(() => {});
+    }
+    expect(guardSh({ tool_name: "Bash", tool_input: { command: "npm test" } }, { PATH: bare })).toEqual({ code: 0, out: "" });
+    // (b) A helper that does not answer (stopped): the own write is not denied, and nothing is noted.
+    const hp = helperOf(hshop);
+    process.kill(hp, "SIGSTOP");
+    try {
+      expect(guardSh({ tool_name: "Write", tool_input: { file_path: path.join(th, "notes", "a.md"), content: "x" } })).toEqual({ code: 0, out: "" });
+    } finally {
+      process.kill(hp, "SIGCONT");
+    }
+    expect(await noted(path.join(th, "notes"))).toBe(false);
     await hhook("Stop", {});
   });
 
