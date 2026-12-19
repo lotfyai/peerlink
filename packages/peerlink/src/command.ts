@@ -992,7 +992,7 @@ async function uninvite(app: SessionApp, which: string): Promise<Record<string, 
     const words = shown.map((i) => `${label(i)}, at ${clock(i.created)}`);
     const nth = (n: number): string => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
     const labels = words.map((w, k) => (words.filter((x) => x === w).length > 1 ? `${w} (${nth(words.slice(0, k + 1).filter((x) => x === w).length)})` : w));
-    return { say: question, choose: { question, multi: false, options: [...shown.map((i, k) => ({ label: labels[k]!, then: `uninvite ${i.hash.slice(0, 12)}` })), { label: "all of them", then: "uninvite all" }] } };
+    return { say: question, choose: { question, multi: false, options: [...shown.map((i, k) => ({ label: labels[k]!, then: `invite off ${i.hash.slice(0, 12)}` })), { label: "all of them", then: "invite off all" }] } };
   }
   const ended = await Promise.all(hits.map((i) => app.cancelInvite(i.hash)));
   const used = ended.filter((x) => x === "used").length;

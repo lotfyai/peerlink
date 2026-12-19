@@ -916,7 +916,7 @@ export const register = (on) => {
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       // Nobody to choose yet (no contact, no other session of the person): the one step there is, not an empty box.
-      const known = /^(?:message|send|share(?: with)?|unshare|ask)$/i.test(words) ? await load($).catch(() => null) : null;
+      const known = /^(?:message|send|unshare|ask)$/i.test(words) ? await load($).catch(() => null) : null;
       if (known && !(known.contacts?.length) && !(known.own?.length) && !(known.chats?.length))
         return { text: shown("✗ No contact yet\n\n  To connect with a person: peerlink invite", box().trim()), context: [DONE], isTextDisplayOnly: true };
       void ask($, !words ? "" : `${words} `);
