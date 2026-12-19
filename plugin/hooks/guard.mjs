@@ -2363,8 +2363,10 @@ async function guardedSubagentCall(input) {
       const file = inboxPathOf(input.tool_input, cwd);
       await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "UntrustedRead", from: "a received file", agent_id: input.agent_id, ...(file ? { path: file } : {}) }, 1500)));
     }
-    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [] });
-    if (!d && WRITES.has(tool)) noteOutsideWrite(cwd, [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], typeof r.from === "string" && r.from ? r.from : "a peer");
+    // (The row of the turn that started it, while the helper says it holds: "It's me", "Always allow" or a yes.)
+    const access = r.access === "me" || r.access === "allowed" || r.access === "yes" ? r.access : undefined;
+    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], ...(access ? { access } : {}) });
+    if (!d && WRITES.has(tool) && !access) noteOutsideWrite(cwd, [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], typeof r.from === "string" && r.from ? r.from : "a peer");
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;
   }

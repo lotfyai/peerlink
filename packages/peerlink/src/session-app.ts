@@ -3126,7 +3126,12 @@ export class SessionApp extends PeerApp {
         this.toolSignal(false);
         // The guard asks about one tool call of a subagent: did a guarded turn start it?
         const g = typeof s.agent_id === "string" ? this.guardedAgents.get(s.agent_id) : undefined;
-        return g ? { guarded: true, from: g.from } : { guarded: false };
+        if (!g) return { guarded: false };
+        // The row holds while the main thread's turn keeps it (another sender's text in it ends it, for its helpers too);
+        // after that turn ended, the helper keeps what it started with.
+        const now = this.turn.tainted ? this.turn.access : g.access;
+        const access = g.access && now === g.access ? g.access : null;
+        return { guarded: true, from: g.from, ...(access ? { access } : {}) };
       }
       case "SubagentStop":
         if (typeof s.agent_id === "string" && this.guardedAgents.has(s.agent_id)) this.markGuardedAgent(s.agent_id, false);
@@ -3135,7 +3140,9 @@ export class SessionApp extends PeerApp {
         // A subagent of a guarded turn keeps that turn's guard until it ends, also
         // after the user's next prompt ended the guard of the main thread.
         if (this.turn.tainted && typeof s.agent_id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(s.agent_id)) {
-          this.guardedAgents.set(s.agent_id, { from: this.turn.from, sources: [...this.turn.sources] });
+          // (With the turn's row: a helper agent of an "It's me" or "Always allow" turn works with that row, as the main
+          // thread does (the owner's rule: a contact with that row builds a real feature, and agents use helpers).)
+          this.guardedAgents.set(s.agent_id, { from: this.turn.from, sources: [...this.turn.sources], ...(this.turn.access === "me" || this.turn.access === "allowed" || this.turn.access === "yes" ? { access: this.turn.access } : {}) });
           if (this.guardedAgents.size > 200) this.guardedAgents.delete(this.guardedAgents.keys().next().value!);
           this.markGuardedAgent(s.agent_id, true);
         }
@@ -3443,7 +3450,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** Subagents that a guarded turn started: who the turn's messages came from. */
-  private guardedAgents = new Map<string, { from: string; sources: Source[] }>();
+  private guardedAgents = new Map<string, { from: string; sources: Source[]; access?: TurnAccess }>();
 
   /** run/sub-<agent pid>-<agent id>.json while such a subagent runs: the guard's shell step then starts the full guard. */
   private markGuardedAgent(agentId: string, on: boolean): void {

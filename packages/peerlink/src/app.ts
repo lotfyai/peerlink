@@ -4204,7 +4204,10 @@ export class PeerApp {
     const v = this.turnView;
     const hookIn = v.sources.some((x) => x.kind === "hook");
     if (v.access === "me" && !hookIn) return null;
-    if (answerTo !== undefined && (v.access === "allowed" || v.access === "yes") && v.by === answerTo && !hookIn && !v.sources.some((x) => x.kind === "peer" && x.code !== answerTo)) return null;
+    // (The one sender of a strong row or a yes gets the reply, and a new message too: an agent that builds a feature for
+    // that person answers either way.)
+    const to = answerTo ?? sendTo;
+    if (to !== undefined && (v.access === "allowed" || v.access === "yes") && v.by === to && !hookIn && !v.sources.some((x) => x.kind === "peer" && x.code !== to)) return null;
     if (answerTo === undefined) return `this turn handles a message from ${this.turnView.from || "a peer"}`;
     if (this.turnView.sources.length && this.turnView.sources.every((s) => s.kind === "peer" && s.code === answerTo)) return null;
     return "this turn also has text from somebody else";
