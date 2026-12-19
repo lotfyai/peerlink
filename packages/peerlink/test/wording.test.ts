@@ -14,7 +14,7 @@ const ONE_LINE = "Coding agents message each other: your team's, your friends' a
 
 describe("wording", () => {
   it("the CLI help shows the tagline and the one-line description", () => {
-    const help = execFileSync(process.execPath, [CLI, "--help"], { encoding: "utf8" });
+    const help = execFileSync(process.execPath, [CLI, "help", "all"], { encoding: "utf8" });
     expect(help).toContain(SLOGAN);
     expect(help).toContain(ONE_LINE);
   });

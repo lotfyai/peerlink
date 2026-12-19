@@ -705,7 +705,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-003, 013, 040, 044, 046, 047, 052: Always allow: everything from that sender is done at once, also what their agent writes; the hard rule holds", async () => {
     shop.events.length = 0;
     const before = Date.now();
-    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Its commands run at once. Its answers can hold this conversation.\n  To stop it: peerlink unshare sara");
+    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Its commands run at once, and your agent's answers can show it this session's work.\n  To stop it: peerlink unshare sara");
     const ep = await endpoint(omar, "shop");
     expect(ep.rows![sara.code]).toMatchObject({ row: "always" });
     expect(ep.rows![sara.code]!.since).toBeGreaterThanOrEqual(before);

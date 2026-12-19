@@ -355,10 +355,13 @@ describe("terminal commands", () => {
   it("a typo, -v, no command, no setup yet: one clear answer each", async () => {
     const env = envFor("cmds");
     const typo = await cli(["stauts"], env);
-    expect(typo).toEqual({ code: 2, out: "", err: 'peerlink: there is no command "stauts"\n\n  To see every command: peerlink help\n' });
+    expect(typo).toEqual({ code: 2, out: "", err: '✗ peerlink does not know "stauts"\n\n  Did you mean: peerlink status\n' });
     expect((await cli(["-v"], env)).out).toBe(`${VERSION}\n`);
-    // A person who types the command alone gets the help, not a silent MCP server.
-    expect((await screen([], env)).out).toContain(`  ${SETUP_LINE}   set up or update peerlink on this computer\n`);
+    // A person who types the command alone gets the short help (694e5924), not a silent MCP server.
+    const short = (await screen([], env)).out;
+    expect(short).toMatch(/^peerlink \S+: Your agent has friends now\.\n\nIn your coding session, type:\n/);
+    expect(short).toContain(`  ${SETUP_LINE}   set up or update\n`);
+    expect(short).toMatch(/\nEvery command: peerlink help all\n?$/);
     expect((await cli(["whoami"], env)).out).toBe(`peerlink is not set up on this computer yet\n\n  To set it up: ${SETUP_LINE}\n`);
     expect((await cli(["status"], env)).err).toBe(`peerlink: peerlink is not set up on this computer yet\n\n  To set it up: ${SETUP_LINE}\n`);
   }, 60_000);
@@ -380,7 +383,7 @@ describe("terminal commands", () => {
     await own.dispose();
     const s = await cli(["status"], env);
     expect(s.code).toBe(0);
-    expect(s.out).toMatch(/peerlink {3}○ not connected/);
+    expect(s.out).toMatch(/^peerlink: no contact yet {3}○ not connected/m);
     expect(s.out).toContain("To connect with a person: peer invite");
     const i = await cli(["invite", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
     expect(i.code).toBe(1);

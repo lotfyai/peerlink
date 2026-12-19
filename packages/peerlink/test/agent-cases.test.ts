@@ -70,7 +70,7 @@ describe("words that are no names", () => {
     expect(await say("ask omar about the tests")).toBe("✗ omar is not a contact yet\n\n  To connect with a person: peerlink invite");
     expect(await say("uninstall")).toBe('"uninstall" works only in a terminal\n\n  To run it there: peerlink uninstall');
     expect(await say("backup my keys")).toBe('"backup" works only in a terminal\n\n  To run it there: peerlink backup');
-    expect(await say("status sara")).toContain("Type: peerlink status");
+    expect(await say("status sara")).toBe("✗ peerlink status takes no more words\n\n  To do it: peerlink status");
   }, 30_000);
 });
 

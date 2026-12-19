@@ -492,7 +492,7 @@ describe("command words", () => {
     expect((await app.runFromHook("message sara: tell her the plan we discussed")).handled).toBe(false);
     expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✓ Sent to /);
     // (The same send again within 30 seconds: it says first that nothing new went out.)
-    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✗ Not sent again[\s\S]*Nothing new was sent\. To send it once more, wait 30 seconds\.$/);
+    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✗ Not sent again\n\n  The same text went to [^\n]+ just now\. To send it once more, wait 30 seconds\.$/);
   });
 
   it("a wrong clock is named once in a tool result and always in status", async () => {

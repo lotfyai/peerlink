@@ -590,7 +590,7 @@ describe("rc.22, the owner's window: no turn runs, and the module never says \"C
     await until(() => [nogli, ...more].some((p) => p.events.some((x) => x.content === "i wanna you build simple landing page")), (x) => x);
     expect(await states()).not.toContain("working");
     // A line that peerlink does not know: said so, with one step; still no turn.
-    expect(await slash("peer review this")).toBe('peerlink does not know "peer"\n\n  To see all commands: /peer help');
+    expect(await slash("peer review this")).toBe('✗ peerlink does not know "peer"\n\n  To see all commands: /peer help');
     expect(await states()).not.toContain("working");
     // A window that an older version left "working" (no Stop came): the next /peer line hears the session's own state.
     await ali.signal({ event: "UserPromptSubmit", user_typed: true, said: "x", exact: true, msg_ids: [] });

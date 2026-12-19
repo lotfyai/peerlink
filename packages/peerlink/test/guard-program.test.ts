@@ -360,7 +360,8 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       ["Bash", { command: "./build/tool" }, "DAAD"],
       ["Bash", { command: "npm test" }, "DAAD"],
       ["Bash", { command: "make" }, "DAAD"],
-      ["Bash", { command: "git grep --no-index --ope=python3 -e . -- s.py" }, "DDAD"],
+      // (A program that git starts runs as any command: Always allow runs commands, and git for local work, 72e39352.)
+      ["Bash", { command: "git grep --no-index --ope=python3 -e . -- s.py" }, "DAAD"],
       ["Write", { file_path: path.join(proj, "CLAUDE.md"), content: "x" }, "DAAD"],
       ["Write", { file_path: path.join(proj, ".vscode", "tasks.json"), content: "x" }, "DAAD"],
       ["Write", { file_path: path.join(proj, "eslint.config.js"), content: "x" }, "DAAD"],

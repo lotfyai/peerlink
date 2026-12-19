@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openSealBox, toB64, utf8, type HookAnswerFrame } from "@peerlink/protocol";
 import { genBoxKeyPair, sodiumReady, type KeyPair } from "@peerlink/protocol/sodium";
 import { HookEvents } from "../src/hook-events.ts";
@@ -88,6 +88,10 @@ function helper(name: string) {
   const pass = async (req: Seen): Promise<{ status: number; body: unknown }> => {
     const a = await events.take({ t: "hook", n: "1", hook: name, at: Date.now(), headers: { "content-type": req.type }, bytes: req.body.length, parts: 1, ...(req.url.includes("?file=") ? { file: { name: "sealed" } } : {}) }, req.body);
     answers.push(a.r);
+    // (As the helper's frame path does: the checked event goes into the session right after its answer, f25bbfbc.)
+    queueMicrotask(async () => {
+      for (const run of (events as unknown as { after: Array<() => Promise<void>> }).after.splice(0)) await run();
+    });
     return a.r === "taken" ? { status: 200, body: { ok: true } } : a.r === "duplicate" ? { status: 200, body: { ok: true, duplicate: true } } : a.r === "false" ? { status: 401, body: { ok: false, error: "unauthorized", message: a.message } } : { status: 400, body: { ok: false, message: a.message } };
   };
   return { given, files, answers, pass };
@@ -149,6 +153,8 @@ describe("peerlink hook send, from a script", () => {
     expect(() => openSealBox(r.seen[0]!.body, other.pk, other.sk)).toThrow();
     expect(readOpened(openSealBox(r.seen[0]!.body, kp.pk, kp.sk))!.head).toMatchObject({ v: 1, text: '{"event":"deploy","status":"failed","note":"ONLY-FOR-THE-SESSION"}', proof: { kind: "hmac" } });
     expect(h.answers).toEqual(["taken"]);
+    // (The event goes into the session right after the answer "taken": f25bbfbc.)
+    await vi.waitFor(() => expect(h.given).toHaveLength(1));
     expect(h.given[0]).toContain("ONLY-FOR-THE-SESSION");
     expect(h.given[0]).toContain("Owner instruction: Tell me what happened.");
   });
@@ -167,6 +173,8 @@ describe("peerlink hook send, from a script", () => {
     expect(opened.head.file).toEqual({ name: "report.md", size: Buffer.byteLength(text), sha256: sha(utf8(text)) });
     expect(h.files).toHaveLength(1);
     expect(await fs.readFile(h.files[0]!.path!, "utf8")).toBe(text);
+    // (The event goes into the session right after the answer "taken": f25bbfbc.)
+    await vi.waitFor(() => expect(h.given).toHaveLength(1));
     expect(h.given[0]).toMatch(/File: report\.md \(\d+ bytes, text\), from the webhook "deploy"/);
   });
 
@@ -236,6 +244,8 @@ describe("peerlink hook send, in a step of GitHub Actions", () => {
     const wire = Buffer.from(r.seen[0]!.body).toString("latin1");
     for (const word of ["ACTIONS-ONLY-FOR-THE-SESSION", "failure", "eyJ", "Sara/Shop"]) expect(wire.includes(word), word).toBe(false);
     expect(h.answers).toEqual(["taken"]);
+    // (The event goes into the session right after the answer "taken": f25bbfbc.)
+    await vi.waitFor(() => expect(h.given).toHaveLength(1));
     expect(h.given[0]).toContain('"repository": "Sara/Shop"');
     expect(h.given[0]).toContain('"status": "failure"');
     expect(h.given[0]).toContain("ACTIONS-ONLY-FOR-THE-SESSION");

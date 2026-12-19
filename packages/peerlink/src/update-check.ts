@@ -4,6 +4,7 @@
 // the person goes with the question: it is the same request as any npm install. When a newer version is out, the person
 // sees one line, at most once a day: in the session (never in the model's text), in `peerlink status` and in doctor.
 import { homeFile, readJson } from "./fsutil.ts";
+import { inTestBuild } from "./test-build.ts";
 import { VERSION, npmTag, olderRelease, setupLine } from "./version.ts";
 import { writeFile } from "node:fs/promises";
 
@@ -18,7 +19,7 @@ interface Kept {
 }
 
 const file = (): string => homeFile("update-check.json");
-const off = (): boolean => process.env.PEERLINK_NO_UPDATE_CHECK === "1" || Boolean(process.env.VITEST);
+const off = (): boolean => process.env.PEERLINK_NO_UPDATE_CHECK === "1" || inTestBuild();
 const isVersion = (v: unknown): v is string => typeof v === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,40})?$/.test(v);
 
 async function kept(): Promise<Kept | null> {

@@ -75,4 +75,12 @@ describe("peerlink webhook test", () => {
     const r = await shop.call("command", { args: "webhook test ci" });
     expect(r.data?.status, r.text).toBe("needs_confirmation");
   });
+
+  it("a known word with more words than it takes, through the command tool: the one answer (00eebe9d)", async () => {
+    for (const [args, word] of [["status xyz", "status"], ["doctor now", "doctor"], ["requests x", "requests"]]) {
+      const r = await shop.call("command", { args });
+      expect(String(r.data?.say ?? r.text), args).toBe(`✗ peerlink ${word} takes no more words\n\n  To do it: peerlink ${word}`);
+    }
+  });
 });
+

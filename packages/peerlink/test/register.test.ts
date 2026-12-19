@@ -337,14 +337,15 @@ describe("peerlink ... and Enter", () => {
     expect(ran).toEqual([["sh peerlink-filter", "peerlink message sara: hi"], ["peerlink-hook signal.mjs UserPromptSubmit", "peerlink message sara: hi"]]);
     // A plain yes is no line of peerlink, also after a question: it stays as typed. The answer has the root.
     expect(await enter("yes")).toBe("yes");
-    expect(await enter("peerlink yes")).toBe("/peer yes");
+    // (A typed answer line runs as typed, so that an open list never eats its Enter: f25bbfbc.)
+    expect(await enter("peerlink yes")).toBe("peerlink yes");
     ran = [];
     answers.hook = JSON.stringify({ continue: false, stopReason: "Sent." });
     expect((await run("yes")).text).toBe("Sent.");
     expect(ran).toEqual([["peerlink-hook signal.mjs UserPromptSubmit", "peerlink yes"]]);
     expect(await enter("yes")).toBe("yes");
     answers = { filter: "", hook: "" };
-    expect((await run("dance")).text).toBe('peerlink does not know "dance"\n\n  To see all commands: /peer help');
+    expect((await run("dance")).text).toBe('✗ peerlink does not know "dance"\n\n  To see all commands: /peer help');
   });
 
   it("the first command in a project: peerlink loads itself, with no /reload-plugins to type", async () => {

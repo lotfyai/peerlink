@@ -190,10 +190,13 @@ describe("in a real session", () => {
     expect(await shares()).toEqual([]);
     // In a turn that somebody else started the shell opens nothing, and nothing can be said yes to.
     await sara.peerTurn("Eve");
-    for (const args of [["share", "with", "eve", "ask", "first"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["message", "eve:", "hi"], ["yes"]]) {
+    for (const args of [["share", "with", "eve", "ask", "first"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["yes"]]) {
       const r = await shell(args);
       expect([r.code, r.out], args.join(" ")).toEqual([1, expect.stringMatching(/^peerlink guard: |works only in a turn the user started/)]);
     }
+    // A message goes through peerlink's own checks (they hold or refuse it), never out at once.
+    const msg = await shell(["message", "eve:", "hi"]);
+    expect(msg.out, "message eve: hi").toMatch(/^(?:peerlink guard: |✗ Not sent|.*waits for your yes)/);
     expect((await shell(["status"])).code).toBe(0);
     await ends();
   }, 120_000);

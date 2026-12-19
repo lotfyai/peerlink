@@ -512,7 +512,7 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peer share is broken, find out why", { root: "/peer" })).toBe('✗ Not shared\n\n  No contact is named "is".\n  To choose from a list: /peer share');
     // An unknown word: never "is not a contact" (CMD-070, CMD-097).
     expect(await typed(ali, "/peer shar sara", { root: "/peer" })).toBe('✗ peerlink does not know "shar"\n\n  Did you mean: /peer share sara');
-    expect(await typed(ali, "/peer endpoint returns 500, fix it", { root: "/peer" })).toBe('✗ peerlink does not know "endpoint"\n\n  For your agent: start the line with another word.');
+    expect(await typed(ali, "/peer endpoint returns 500, fix it", { root: "/peer" })).toBe('✗ peerlink does not know "endpoint"\n\n  To see all commands: /peer help');
     expect(await typed(ali, "$peerlink mesage sara: hi", { codex: true })).toBe('✗ peerlink does not know "mesage"\n\n  Did you mean: $peerlink message sara: hi');
     // inbox: nothing waits (CMD-061); the old word "requests" gives the same screen and its new name (CMD-064).
     expect(await typed(ali, "/peer inbox", { root: "/peer" })).toBe("Nothing waits for you");

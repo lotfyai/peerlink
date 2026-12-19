@@ -142,7 +142,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
   it("the terminal root: a text for a terminal says \"peer <word>\" where the short name is, and a line for a session keeps the long word", async () => {
     const { env } = await setup("texts");
     const bin = env.PEERLINK_BIN_DIR;
-    const help = (await start(path.join(bin, "peer"), ["help"], env)).out;
+    const help = (await start(path.join(bin, "peer"), ["help", "all"], env)).out;
     // The rows for a terminal have the short name, and each column stands where it stood.
     expect(help).toContain("\n  peer doctor                  check everything; each problem comes with its fix\n");
     expect(help).toContain("\n  peer uninstall               remove peerlink from this computer (--agent codex: only from that agent)\n");
@@ -153,12 +153,12 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     expect(help).toContain("\n  peerlink share sara          let Sara send to this session (peerlink unshare sara: stop)\n");
     // The install line never changes.
     expect(help).toContain(`  ${SETUP_LINE}   set up or update peerlink on this computer\n`);
-    const long = (await cli(["help"], { ...env, PEERLINK_HOME: path.join(tmp, "nobody") })).out;
+    const long = (await cli(["help", "all"], { ...env, PEERLINK_HOME: path.join(tmp, "nobody") })).out;
     expect(long).toContain("\n  peerlink doctor              check everything; each problem comes with its fix\n");
     expect(long).not.toMatch(/\bpeer (?:doctor|uninstall|setup|status)\b/);
     expect(help.split("\n").length).toBe(long.split("\n").length);
     // An unknown word, and a word that needs a session: the next step has the form of the place it is typed in.
-    expect((await start(path.join(bin, "peer"), ["nothing"], env)).err).toBe('peerlink: there is no command "nothing"\n\n  To see every command: peer help\n');
+    expect((await start(path.join(bin, "peer"), ["nothing"], env)).err).toBe('✗ peerlink does not know "nothing"\n\n  To see every command: peer help\n');
     const share = await start(path.join(bin, "peer"), ["share", "with", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
     // (The head that names the session ends with the colon, so the line under it keeps the long word: root.mjs.)
     expect(`${share.out}${share.err}`).toMatch(/in the session that you mean:\n {4}peerlink share sara/);
@@ -289,7 +289,7 @@ describe.skipIf(process.platform === "win32")("a foreign peer: another program w
     expect((await record(env)).peer).toBeNull();
     // The word peer still runs the other program, and every text for a terminal says peerlink.
     expect((await start("/bin/sh", ["-c", "peer status"], env)).out).toBe("peer of another tool\n");
-    const help = (await start(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["help"], env)).out;
+    const help = (await start(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["help", "all"], env)).out;
     expect(help).toContain("\n  peerlink doctor              check everything; each problem comes with its fix\n");
     expect(help).not.toMatch(/\bpeer (?:doctor|uninstall|setup|status)\b/);
     // No Tab key for the word peer: that belongs to the other program.

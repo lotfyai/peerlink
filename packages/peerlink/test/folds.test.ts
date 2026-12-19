@@ -237,10 +237,15 @@ describe("reply: a name as the first word, a colon in the text (DESIGN-commands 
     // Sara writes again: her message is the newest.
     expect(await typed(sara, "/peer message ali: can you send the log?")).toMatch(/^✓ Sent to /);
     await got(ali, "can you send the log?");
-    const r = await typed(ali, "/peer reply sure: here is the log");
+    // One word before the colon that names nobody: it may be a name, so peerlink asks (293f6cde).
+    const asked = await typed(ali, "/peer reply zed: here is the log");
+    expect(asked).toMatch(/^Who gets it\?\n\n {4}1 {2}Not now\n {4}2 {2}sara\/payments: "zed: here is the log"\n/);
+    expect(await typed(ali, "/peer 1")).not.toMatch(/^✓ /);
+    // More words before the colon: the whole line answers the newest message.
+    const r = await typed(ali, "/peer reply sure thing: here is the log");
     expect(r).toMatch(/^✓ /);
     expect(r).not.toMatch(/no message to answer from that name|no message from/i);
-    await got(sara, "sure: here is the log");
+    await got(sara, "sure thing: here is the log");
     // Words near the name of a contact who did not write last ("sure", "sara"): never a guess, one row for each reading.
     expect(await typed(eve, "/peer message ali: and the screenshots?")).toMatch(/^✓ Sent to /);
     await got(ali, "and the screenshots?");

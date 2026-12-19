@@ -5,7 +5,7 @@ import { createHash, createHmac } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { HOOK_PART_BYTES, openSealBox, toB64, utf8, type HookAnswerFrame } from "@peerlink/protocol";
 import { genBoxKeyPair, sodiumReady, type KeyPair } from "@peerlink/protocol/sodium";
 import { HookEvents, SEEN_MAX, type HookHost } from "../src/hook-events.ts";
@@ -227,11 +227,12 @@ describe("a helper whose agent is gone (the audit's F-H04: a closed window, or a
     expect(w.given).toEqual([]);
   });
 
-  it("'taken' only after the agent has it: an event that the agent could not take is 'closed', and is no repeat when it comes again", async () => {
+  it("'taken' at once after the check (f25bbfbc, a burst of 20 is all taken); an event that the agent could not take then is logged as lost, and is no repeat when it comes again", async () => {
     const w = world();
     const body = failed("pipe closed during the push");
     w.agent.takes = false;
-    expect((await githubEvent(w, body, { delivery: "d-pipe" })).r).toBe("closed");
+    expect((await githubEvent(w, body, { delivery: "d-pipe" })).r).toBe("taken");
+    await vi.waitFor(() => expect(w.logs.join("\n")).toMatch(/an event of the webhook "[^"]+" was lost: the agent of this session went away/));
     expect(w.given).toEqual([]);
     // The service's next try (or a newer helper of a reload) brings it, one time.
     w.agent.takes = true;

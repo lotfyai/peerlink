@@ -160,7 +160,7 @@ describe("the user-story audit of the three rows", () => {
     // The same line, the same file: nothing new goes out, and the answer says so first.
     const twice = await types(shop, "message sara: @same.md");
     expect(twice).toMatch(/^✗ Not sent again/);
-    expect(twice).toContain("Nothing new was sent.");
+    expect(twice).toContain("To send it once more, wait 30 seconds.");
     // The file changed: the same line sends the new version.
     await fs.writeFile(file, "version two\n");
     expect(await types(shop, "message sara: @same.md")).toMatch(/^✓ /);
@@ -218,7 +218,7 @@ describe("the user-story audit of the three rows", () => {
     expect(await starts(shop, e)).toMatchObject({ tainted: true, access: "allowed" });
     await stop(shop);
     // The share says it before the person chooses the row.
-    expect(await types(shop, "share with sara always allow")).toContain("Its answers can hold this conversation.");
+    expect(await types(shop, "share with sara always allow")).toContain("Its commands run at once, and your agent's answers can show it this session's work.");
   }, 60_000);
 });
 

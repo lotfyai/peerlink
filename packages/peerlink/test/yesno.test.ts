@@ -23,7 +23,7 @@ describe("the rows of each question say what happens, the row that changes nothi
     const { questionRows, ROW_MAX } = await import("../src/yesno.ts");
     const cases: Array<[string, [string, string]]> = [
       ['Share this session ("shop") with Eve? Each message waits for your yes.', ["Not now: share nothing", 'Yes: Eve can write to "shop" (Ask first)']],
-      ['Always allow Eve in this session ("shop")? Its commands then run at once. Its answers can hold this conversation.', ["Not now: nothing changes", 'Yes: Eve can write to "shop" (Always allow)']],
+      ["Always allow Eve in this session (\"shop\")? Its commands then run at once, and your agent's answers can show it this session's work.", ["Not now: nothing changes", 'Yes: Eve can write to "shop" (Always allow)']],
       ['Let your session docs give work in this session ("shop")? Its messages then run as yours, with no peerlink block.', ["Not now: nothing changes", 'Yes: docs gives work in "shop" as you']],
       ["Is Eve you?", ["No: Eve is not me. Nothing changes", "Yes: Eve is me (It's me)"]],
       ["Take files from Eve again?", ["Not now: no files", "Yes: take files from Eve again"]],
