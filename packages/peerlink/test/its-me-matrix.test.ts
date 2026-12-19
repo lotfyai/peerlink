@@ -708,4 +708,42 @@ describe("the owner's task with one contact (T5) in a session in the home folder
     await stop(nogliApp);
   });
 
+
+  it("a reply with 12 files arrives whole (the sha256 of each); 51 files are refused with peerlink's own sentence", async () => {
+    const { createHash } = await import("node:crypto");
+    const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+    const desk = projectOf(nogli, "desk");
+    const names = Array.from({ length: 12 }, (_, i) => `part ${i + 1}.md`);
+    for (const [i, n] of names.entries()) await fs.writeFile(path.join(desk, n), `# part ${i + 1}\n${"x".repeat(100 * (i + 1))}\n`);
+    await ownTurn("ask nogli for the twelve parts");
+    nogliApp.events.length = 0;
+    hshop.events.length = 0;
+    hshop.userTurns = true;
+    const ask = await until(() => hshop.call("command", { args: "message nogli: the twelve parts, please" }), (r) => !/too many in one minute/.test(String(r.data?.say ?? r.text)), 75_000);
+    hshop.userTurns = false;
+    expect(String(ask.data?.say), ask.text).toMatch(/^✓ Sent to nogli/);
+    await hhook("Stop", {});
+    await hhook("Notification", { notification_type: "idle_prompt", checked: true });
+    const q = await nogliApp.waitEvent((x) => x.meta.kind === "peer" && x.content === "the twelve parts, please", 15_000);
+    await nogliApp.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Omar", monitor: true, exact: true, msg_ids: [q.meta.msg_id], sources: [{ kind: "peer", code: omar.code }] });
+    const r = await nogliApp.call("reply", { msg_id: q.meta.msg_id, text: "here are the parts", files: names });
+    expect([r.isError, r.data?.status], r.text).toEqual([false, "delivered"]);
+    const got = await hshop.waitEvent((x) => x.meta.kind === "peer" && x.content.startsWith("here are the parts"), 30_000);
+    expect(got.content).toContain("part 12.md");
+    const ins = (st: Record<string, any>) => (st.files_in ?? []).filter((f: { msg_id: string; path?: string }) => f.msg_id === got.meta.msg_id && f.path) as Array<{ name: string; path: string }>;
+    const all = ins(await until(() => json(omar, "state.json"), (st) => ins(st).length === 12, 30_000));
+    for (const n of names) {
+      const f = all.find((x) => x.name === n);
+      expect(f, n).toBeTruthy();
+      expect(sha(await fs.readFile(f!.path)), n).toBe(sha(await fs.readFile(path.join(desk, n))));
+    }
+    // 51 files: peerlink's own sentence, never a schema error of the tool.
+    const many = Array.from({ length: 51 }, (_, i) => `many-${i + 1}.txt`);
+    for (const n of many) await fs.writeFile(path.join(desk, n), `${n}\n`);
+    const tooMany = await nogliApp.call("reply", { msg_id: q.meta.msg_id, text: "and these", files: many });
+    expect(tooMany.isError).toBe(true);
+    expect(tooMany.text).toBe("✗ Not sent: at most 50 files in one message\n\n  This one has 51. Send the rest in another message.");
+    await stop(nogliApp);
+  });
 });
+

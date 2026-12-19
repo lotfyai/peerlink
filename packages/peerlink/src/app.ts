@@ -2404,7 +2404,7 @@ export class PeerApp {
     if ("result" in t && extra.reply_to && session && t.result.status === "not_shared") t = { endpoint: session, name: opts.replyName ?? "its session" };
     if ("result" in t) return t.result;
     const max = fileMaxBytes();
-    if (paths.length > MAX_FILES_IN) throw new UserError(`Nothing was sent: one message takes at most ${MAX_FILES_IN} files, and this one has ${paths.length}.`);
+    if (paths.length > MAX_FILES_IN) throw new UserError(answer(failed(`Not sent: at most ${MAX_FILES_IN} files in one message`), { notes: [`This one has ${paths.length}. Send the rest in another message.`] }));
     // The count of the day first, before any file is read (a message that would go over it sends nothing).
     {
       const r = (await this.requireConn().request("file_offer", { n: paths.length, dry: true }, 20_000)) as { left?: unknown; resets?: unknown };

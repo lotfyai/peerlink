@@ -1,4 +1,4 @@
-// 50 files of 10 MB in one day (the daily maximum, 500 MB), with progress; the 51st is refused with the
+// 50 files of 10 MB in one day (a relay set to 50 a day; the default is 500), with progress; the 51st is refused with the
 // reset time. Runs only with PEERLINK_BIG_TEST=1 (it moves 500 MB through the local relay).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
@@ -25,7 +25,8 @@ async function setup(label: string, display: string, project: string): Promise<{
 describe.skipIf(!big)("the daily maximum", () => {
   let ali: Awaited<ReturnType<typeof setup>>, sara: Awaited<ReturnType<typeof setup>>;
   beforeAll(async () => {
-    relay = await startRelay(); // the default limits: 10 MB a file, 50 files a day, 500 MB waiting per session
+    // (A relay of its own with 50 files a day: the default is 500 now, 38377738; the refusal of the 51st is what this proves.)
+    relay = await startRelay({ limits: { filesPerPersonDay: 50 } }); // 10 MB a file, 50 files a day, 500 MB waiting per session
     ali = await setup("bali", "Ali", "ali-app");
     sara = await setup("bsara", "Sara", "payments");
     const inv = await ali.peer.call("command", { args: "add sara" });

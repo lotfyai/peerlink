@@ -260,3 +260,54 @@ describe("one open question at a time: a line of the person's own ends every old
     expect(await line("no")).toContain("You said no to Ali");
   }, 60_000);
 });
+
+describe("every action that waits for the person's yes answers with peerlink's short form", () => {
+  it("save_contact, accept_request, share, accept_invite, presence, create_hook: after the yes, a string say, never a raw record", async () => {
+    // Three more people: Zed asks to connect, Kim sends an invite, Lee is saved by its code.
+    const extra = async (label: string, name: string, env: Record<string, string> = {}) => {
+      const home = await newHome(label);
+      const code = initIdentity(home, relay.url, name);
+      const p = await session(home, "app", env);
+      p.userTurns = false;
+      return { home, code, p };
+    };
+    // (Zed's own test switch of open access: a stranger's message then goes as a request, as in multi-contact.test.ts.)
+    const zed = await extra("yes-zed", "Zed", { PEERLINK_TEST_OPEN_ACCESS: "1" });
+    const kim = await extra("yes-kim", "Kim");
+    const lee = await extra("yes-lee", "Lee");
+    zed.p.userTurns = true;
+    await zed.p.call("save_contact", { name: "Sara", code: saraCode });
+    expect((await zed.p.send("Sara", "hello, can we talk?")).data.status).toBe("request_sent");
+    zed.p.userTurns = false;
+    kim.p.userTurns = true;
+    const link = String((await kim.p.call("create_invite", {})).data.link);
+    kim.p.userTurns = false;
+    const asks: Array<[string, () => Promise<{ data: Record<string, any>; text: string }>]> = [
+      ["accept_request", () => sara.call("accept_request", { code: zed.code })],
+      ["save_contact", () => sara.call("save_contact", { name: "Lee", code: lee.code })],
+      ["share", () => tool(sara, "share with ali always allow")],
+      ["accept_invite", () => sara.call("accept_invite", { link })],
+      ["set_status_sharing", async () => (await sara.call("set_status_sharing", { mode: "invisible" }), sara.call("set_status_sharing", { mode: "contacts" }))],
+      ["create_hook", () => sara.call("create_hook", { name: "yesci", provider: "hmac-sha256", instruction: "Tell me." })],
+    ];
+    for (const [name, ask] of asks) {
+      await types(sara, `please do the ${name.replace(/_/g, " ")} for me`);
+      const q = await ask();
+      expect(q.data.status, `${name}: ${q.text}`).toBe("needs_confirmation");
+      await agentSays(sara, String(q.data.say));
+      await types(sara, "yes");
+      const r = await confirm(sara, String(q.data.confirm_id));
+      expect(r.isError, `${name}: ${r.text}`).toBeFalsy();
+      expect(typeof r.data.say, `${name}: ${r.text}`).toBe("string");
+      expect(String(r.data.say), name).toMatch(/^✓ /);
+      expect(String(r.data.say), name).not.toMatch(/\{"|"key"|url_and_secret/);
+      await agentSays(sara, "Done.");
+    }
+    await tool(sara, "unshare ali");
+    for (const x of [zed, kim, lee]) {
+      await x.p.close().catch(() => {});
+      await fs.rm(x.home, { recursive: true, force: true }).catch(() => {});
+    }
+  }, 120_000);
+});
+
