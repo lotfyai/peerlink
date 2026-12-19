@@ -180,7 +180,7 @@ steps:
       PEERLINK_HOOK_KEY: <your public key>
       PEERLINK_HOOK_STATUS: ${{ job.status }}
     # One fixed version of peerlink. To update it, change the number.
-    run: npx -y peerlink-cli@0.3.0 hook send --wait 60
+    run: npx -y peerlink-cli@0.3.1 hook send --wait 60
 ```
 
 The step runs peerlink's own sender. It seals the event for your public key on GitHub's computer, so the peerlink server cannot read it. GitHub signs an identity token for each run ([OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)), and your helper checks that it comes from your repository and was made for this URL and this one event. Nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send a status (`PEERLINK_HOOK_STATUS`) and a short text (`PEERLINK_HOOK_TEXT`); a pull request from a fork gets no token from GitHub, so nothing arrives for it. To send a file too, for example a test report, add `--file report.xml` to the last line. `continue-on-error` keeps your job green when the session is closed.

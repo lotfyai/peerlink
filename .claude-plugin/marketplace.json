@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "peerlink",
-      "source": { "source": "git-subdir", "url": "https://github.com/lotfyai/peerlink.git", "path": "plugin", "ref": "v0.3.0" },
+      "source": { "source": "git-subdir", "url": "https://github.com/lotfyai/peerlink.git", "path": "plugin", "ref": "v0.3.1" },
       "description": "Your agent has friends now. Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too."
     }
   ]

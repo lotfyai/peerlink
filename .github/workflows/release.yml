@@ -1,7 +1,7 @@
 # Publish only from CI, from a version tag (v*) on the protected main branch, after every test, through
-# npm trusted publishing (OIDC, provenance; no npm token stored) as a STAGED publish: npm holds the
-# version until the owner approves it on npmjs.com with two-factor authentication. Then a GitHub
-# release with the SHA-256 checksum. The "npm-release" environment can add a required reviewer.
+# npm trusted publishing (OIDC, provenance; no npm token stored). The "publish" job runs in the
+# "npm-release" environment, which waits for the owner's approval on GitHub (a required reviewer,
+# tags v* only), so the owner can release from the GitHub app. Then a GitHub release with the SHA-256.
 #
 # Three jobs. Only "build" installs dependencies and runs their
 # code (tests, tsup), and it has no secret, no OIDC token and read-only access.
@@ -71,7 +71,7 @@ jobs:
         with: { node-version: 22, registry-url: "https://registry.npmjs.org", package-manager-cache: false }
       # Trusted publishing and `npm stage` need npm 11 (pinned); Node 22 ships npm 10.
       - run: npm install -g npm@11.21.3 --ignore-scripts && npm --version
-      - name: staged publish with provenance (trusted publishing; the owner approves on npmjs.com)
+      - name: publish with provenance (trusted publishing; the owner approved this environment on GitHub)
         # A test version (a dash in it, for example 0.3.0-rc.1) goes out under the tag "next", never
         # "latest", so `npx peerlink-cli` keeps the last release; npm 11 refuses a prerelease without a tag.
         run: |
@@ -79,7 +79,7 @@ jobs:
           tag=latest
           case "$v" in *-*) tag=next ;; esac
           echo "version $v, tag $tag"
-          npm stage publish ./peerlink-*.tgz --provenance --access public --ignore-scripts --tag "$tag"
+          npm publish ./peerlink-*.tgz --provenance --access public --ignore-scripts --tag "$tag"
 
   notes:
     needs: [build, publish]
@@ -97,7 +97,7 @@ jobs:
         run: |
           sha256sum -c SHA256SUMS.txt
           test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$WANT"
-          printf 'npm: staged for approval on npmjs.com (peerlink-cli %s).\n\n### SHA-256\n```\n%s\n```\n' "${GITHUB_REF_NAME#v}" "$(cat SHA256SUMS.txt)" > notes.md
+          printf 'npm: published (peerlink-cli %s).\n\n### SHA-256\n```\n%s\n```\n' "${GITHUB_REF_NAME#v}" "$(cat SHA256SUMS.txt)" > notes.md
           # A test version (a dash in the tag, for example v0.3.0-rc.19) is a pre-release on GitHub, never "Latest".
           pre=""
           case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac

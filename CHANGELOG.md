@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.3.0
+## 0.3.1
+
+(0.3.0 was built but never published on npm: 0.3.1 is the same release, published from GitHub after the owner's approval there.)
 
 The first release where peerlink's server stores nothing of what you send. Update every computer: `npx -y peerlink-cli setup`, then connect your chat app again. An older peerlink is refused by the server with "update peerlink". Details: docs/GUIDE.md, docs/SECURITY.md, docs/WHAT-THE-SERVER-SEES.md.
 
