@@ -67,7 +67,7 @@ describe("a person deletes their account", () => {
         const s = String((await again.call("command", { args: "status" })).data?.say ?? "");
         return /A deleted account never comes back/.test(s) ? s : null;
       }, 30_000);
-      expect(say).toContain("peerlink uninstall --yes --local, then: npx -y peerlink-cli setup");
+      expect(say).toContain("peerlink uninstall --yes --local, then: npx -y https://peerlink-cli.com/latest setup");
       expect(await new RelayHttp(relay.url, id).hasLeft(id.code)).toBe(true);
       expect(await new RelayHttp(relay.url, id).getKeys(id.code)).toBeNull();
     } finally {
