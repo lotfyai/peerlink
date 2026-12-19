@@ -3,26 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-a3uRyNbdTKPkTiQIyvJJ/Kaybx2KlqLoeUHpDjV9SXY='; style-src 'sha256-xgJq4gJ69u3ns81yzXCgYBdkarMUiIe3MtJclbAHSWo='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-a3uRyNbdTKPkTiQIyvJJ/Kaybx2KlqLoeUHpDjV9SXY='; style-src 'sha256-eRNFiZhH80kWUobVo0zwNBtw4mS6Z2YKOXRb3Z35X6o='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>peerlink invite</title>
-<style>:root{--ink:#111418;--paper:#F6F6F3;--card:#FFFFFF;--line:#E3E3DE;--body:#3A3F47;--muted:#5B616B;--azure:#1D7CF2;--chev:#111418;--warn:#8A4B00}
-@media (prefers-color-scheme:dark){:root{--paper:#111418;--card:#1B1F24;--line:#2A2F36;--body:#C9CDD3;--muted:#9AA0A8;--ink:#F6F6F3;--chev:#FFFFFF;--warn:#F0B35B}}
+<style>:root{--bg:#F6F6F3;--card:#FFFFFF;--line:#E1E1DB;--ink:#111418;--body:#3A3F47;--muted:#5B616B;--action:#1565D8;--action-hover:#0F4FA8;--on-action:#FFFFFF;--focus:#1565D8;--warn:#B45309;--t-bg:#111418;--t-text:#E8EAED;--t-line:#2A2F36}
+@media (prefers-color-scheme:dark){:root{--bg:#0E1114;--card:#151A1F;--line:#262C33;--ink:#F3F3F0;--body:#C9CDD3;--muted:#9AA0A8;--action:#5AA2F7;--action-hover:#86BBFA;--on-action:#0B0D10;--focus:#86BBFA;--warn:#F5A524;--t-bg:#0A0C0F;--t-line:#262C33}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--paper);color:var(--body);font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:34rem;margin:4rem auto;padding:0 1.25rem}
-.lockup{display:flex;align-items:center;gap:.35rem;color:var(--ink);font-weight:700;font-size:22px;letter-spacing:-.02em}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:2rem;margin-top:1.5rem}
-h1{color:var(--ink);font-size:30px;line-height:1.2;letter-spacing:-.02em;margin:0 0 1rem}
-p{margin:0 0 1rem}
-ol{margin:0 0 1rem;padding-left:1.25rem}
-li{margin:0 0 .5rem}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:.1rem .35rem;text-transform:none;letter-spacing:normal;overflow-wrap:anywhere}
-.label{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 .5rem}
-button{font:inherit;font-weight:600;color:#fff;background:var(--azure);border:0;border-radius:8px;padding:.6rem 1rem;cursor:pointer}
-button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
-#status{min-height:1.5em;color:var(--muted);margin:.75rem 0 0}
+body{margin:0;background:var(--bg);color:var(--body);font:17px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:36rem;margin:0 auto;padding:48px 24px 64px}
+.lockup{display:flex;align-items:center;gap:1px;color:var(--ink);font-weight:700;font-size:22px;letter-spacing:-.03em;min-height:44px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:32px;margin-top:24px}
+@media (max-width:480px){main{padding:32px 16px 48px}.card{padding:24px 20px}}
+h1{color:var(--ink);font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:0 0 16px}
+p{margin:0 0 16px}
+ol{margin:0 0 24px;padding-left:1.25rem}
+li{margin:0 0 8px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.1rem .35rem;text-transform:none;letter-spacing:normal;overflow-wrap:anywhere}
+#line{display:block;background:var(--t-bg);color:var(--t-text);border-color:var(--t-line);border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.6}
+.label{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;font-weight:500;letter-spacing:.04em;color:var(--muted);margin:0 0 8px}
+button{font:inherit;font-size:15px;font-weight:600;color:var(--on-action);background:var(--action);border:0;border-radius:6px;min-height:44px;padding:0 18px;cursor:pointer}
+button:hover{background:var(--action-hover)}
+button:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+#status{min-height:1.6em;color:var(--muted);margin:8px 0 16px;font-size:15px}
 .small{font-size:15px;color:var(--muted);margin:0}
 .warn{color:var(--warn)}
 [hidden]{display:none}</style>
@@ -33,9 +36,9 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 <div class="card" id="good">
 <p class="label">Invite link</p>
 <h1>Someone wants to connect their coding session with yours.</h1>
-<p>peerlink lets two people's coding sessions (Claude Code, Codex and others) send each other messages.</p>
+<p>peerlink lets two people's coding sessions (Claude Code, Codex, Antigravity CLI and OpenCode) send each other messages.</p>
 <ol>
-<li>New to peerlink? Run this once in a terminal: <code>npx -y peerlink-cli setup</code></li>
+<li>New to peerlink? Run this once in a terminal: <code>npx -y https://peerlink-cli.com setup</code></li>
 <li>Open your coding session in your project.</li>
 <li>Copy the line below, paste it in the session and press Enter.</li>
 </ol>
@@ -51,7 +54,7 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 <h1 class="warn">This link is not complete.</h1>
 <p>An invite link ends with a long part after <code>#</code>. Ask the person for the whole link again.</p>
 </div>
-<noscript><div class="card"><p>Copy the whole address from the address bar, with the part after <code>#</code>. In your coding session, type <code>peer accept</code>, a space, and paste it. New to peerlink? First run <code>npx -y peerlink-cli setup</code> in a terminal.</p></div></noscript>
+<noscript><div class="card"><p>Copy the whole address from the address bar, with the part after <code>#</code>. In your coding session, type <code>peer accept</code>, a space, and paste it. New to peerlink? First run <code>npx -y https://peerlink-cli.com setup</code> in a terminal.</p></div></noscript>
 </main>
 <script>(function () {
   "use strict";

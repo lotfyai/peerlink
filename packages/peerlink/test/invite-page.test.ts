@@ -29,7 +29,8 @@ describe("invite page", () => {
     expect(page).toContain('<meta name="referrer" content="no-referrer">');
     expect(page).toContain('<meta name="robots" content="noindex, nofollow">');
     expect(page).not.toMatch(/\s(src|href|action)=/i);
-    expect(page).not.toMatch(/https?:\/\//);
+    // (The setup line names peerlink's site as text to copy, never as a place to load from.)
+    expect(page.replaceAll("<code>npx -y https://peerlink-cli.com setup</code>", "")).not.toMatch(/https?:\/\//);
     expect(page).not.toMatch(/@import|url\(/);
   });
 
@@ -45,7 +46,7 @@ describe("invite page", () => {
     const style = /<style>([\s\S]*?)<\/style>/.exec(page)![1]!;
     expect(/(^|\n)code\{[^}]*text-transform:none/.test(style)).toBe(true);
     for (const label of page.match(/<p class="label">[\s\S]*?<\/p>/g) ?? []) expect(label, label).not.toContain("<code>");
-    expect(page).toContain("<code>npx -y peerlink-cli setup</code>");
+    expect(page).toContain("<code>npx -y https://peerlink-cli.com setup</code>");
   });
 
   it("the copied line can be pasted into a terminal: it is built from checked parts, and a link with shell signs is refused", () => {
@@ -79,7 +80,7 @@ describe("invite page", () => {
   });
 
   it("is for a new person too: the setup line first, the session line, the terminal line with the long name; Windows is supported", () => {
-    const steps = page.indexOf("npx -y peerlink-cli setup");
+    const steps = page.indexOf("npx -y https://peerlink-cli.com setup");
     expect(steps).toBeGreaterThan(0);
     expect(steps).toBeLessThan(page.indexOf('<code id="line">peer accept'));
     expect(page).toContain('<code id="tline">peerlink accept &lt;this link&gt;</code>');
