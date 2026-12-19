@@ -1659,6 +1659,8 @@ export class SessionApp extends PeerApp {
         void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
       } else await this.changeSession(ep);
       await this.readConversation();
+      // (The bar says the session's own state at once: "connecting" ends here.)
+      this.writeSessionState();
       // The answer to the hook that started this takes them first.
       setTimeout(() => void this.tellNews().catch(() => {}), 1500).unref();
     });
