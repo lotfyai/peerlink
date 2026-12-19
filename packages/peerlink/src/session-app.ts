@@ -1556,7 +1556,15 @@ export class SessionApp extends PeerApp {
     // Taken in one step: of two windows (or two helpers) of this session, exactly one shows a message.
     let waiting: Held[] = [];
     await updateState((s) => {
-      waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.taking.has(h.id));
+      // (A message whose turn ran already (its receipt said "started" or "done") is not announced again when a helper starts:
+      // it stays readable with read_held and the inbox, but the agent does not act on it a second time. BUILD-003, seed
+      // 9002 round 37: an answer of 14 rounds before came back after the window was opened again.)
+      const inbox = s.sessions?.[this.session]?.inbox ?? {};
+      const handled = (id: string): boolean => {
+        const last = (inbox[id] as { last?: { state?: string } } | undefined)?.last?.state;
+        return last === "started" || last === "done";
+      };
+      waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.taking.has(h.id) && !handled(h.id));
       for (const h of waiting) h.by = windowPid();
     });
     // And of two calls in this helper (a new conversation and the end of a turn, at the same moment) only one.
