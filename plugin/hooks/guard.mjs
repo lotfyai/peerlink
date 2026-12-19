@@ -898,7 +898,9 @@ export function localGitOnly(command) {
 const onlyGitInit = (command) => roughCommands(command).every((c) => {
   const words = c.words.map((w) => expand(w.t));
   const at = roughProgram(c.words);
-  return programName(words[at] ?? "") !== "git" || (words[at + 1] === "init" && words.length === at + 2);
+  // ("git init -q", "git init -b main": its own options; never a template or a git folder elsewhere, which localGitOnly
+  // refuses. The command runs in the sandbox, so it can make a repository only in the project. The tour: "git init -q".)
+  return programName(words[at] ?? "") !== "git" || (words[at + 1] === "init" && words.slice(at + 2).every((w) => /^(?:-q|--quiet|-b|--initial-branch(?:=[\w./-]{1,60})?|[\w./-]{1,60})$/.test(w)));
 });
 export function runsGit(command) {
   return typeof command === "string" && shellForms(command).some((t) => GIT_PROGRAM.test(t));
