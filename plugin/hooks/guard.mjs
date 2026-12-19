@@ -2516,7 +2516,11 @@ export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homed
     // Writes: nowhere but the project, the temp folders and the tools' caches (not /opt/homebrew, not /usr/local, nothing
     // that a later program of the person would run). The owner: "even the commands: the project only".
     "(deny file-write*)",
-    `(allow file-write* ${[...projects, ...caches].map((d) => `(subpath ${q(d)})`).join(" ")} (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))`,
+    // (/dev: only what a program writes to itself, never another terminal's device.)
+    `(allow file-write* ${[...projects, ...caches].map((d) => `(subpath ${q(d)})`).join(" ")} (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd"))`,
+    // No unix socket: not the person's tmux or screen (keys typed into their own terminal, outside these walls), not an
+    // agent's socket (ssh-agent, peerlink's helper).
+    "(deny network-outbound (remote unix-socket))",
     // No way out of the walls through another program that the system starts outside them: no Apple Events (osascript,
     // Terminal), no LaunchServices (open), no launchd jobs, no cron or at.
     "(deny appleevent-send)",

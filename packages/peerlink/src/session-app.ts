@@ -330,6 +330,9 @@ export class SessionApp extends PeerApp {
     const by = this.turn.tainted && this.turn.by ? this.turn.by : this.programsBy;
     if (!by || by.startsWith("local:")) return false;
     const l = line.trim().replace(/^peerlink\s+/i, "");
+    // (Text only: a line with a file (@path, a pasted picture) would go with the person's file rights, not the turn's
+    // (project only): it stays behind the fence. The test agent's find.)
+    if (/(?:^|\s)@\S|\[Image #\d|\[Pasted text #\d/.test(l)) return false;
     const m = /^(?:reply|message|msg|tell)\s+([^:\s/]{1,40})(?:\/[^:\s]{1,40})?\s*:/i.exec(l);
     if (!m) return false;
     const c = (await loadContacts()).filter((x) => !x.blocked && x.name.toLowerCase() === m[1]!.toLowerCase());
