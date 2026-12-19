@@ -591,11 +591,11 @@ describe("the folder of received files: a turn may read it, and never write it",
   it("every row reads it: the data guard, Always allow, It's me, and a turn after a yes", () => {
     for (const access of [undefined, "allowed", "me", "yes"]) {
       expect(at("Read", { file_path: file }, access), String(access)).toBeUndefined();
-      // (Windows, the data guard: a shell read of the received folder is refused there (GitHub, 2026-12-19); the Read tool
-      // reads it. The other rows and systems read it with the shell too.)
-      if (process.platform === "win32" && access === undefined) continue;
-      expect(at("Bash", { command: `cat ${file}` }, access), String(access)).toBeUndefined();
-      expect(at("Bash", { command: `ls ${path.dirname(file)}` }, access), String(access)).toBeUndefined();
+      // (The path in quotes, as an agent writes it: on Windows a bare C:\Users\... loses its backslashes in Bash, so the guard
+      // cannot see the folder in it and asks first; the GitHub run of 2026-12-19.)
+      expect(at("Bash", { command: `cat "${file}"` }, access), String(access)).toBeUndefined();
+      expect(at("Bash", { command: `ls "${path.dirname(file)}"` }, access), String(access)).toBeUndefined();
+      if (process.platform !== "win32") expect(at("Bash", { command: `cat ${file}` }, access), String(access)).toBeUndefined();
     }
   });
 
