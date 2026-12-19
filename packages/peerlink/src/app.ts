@@ -2547,6 +2547,8 @@ export class PeerApp {
     if (r.hidden) {
       const first = await this.firstReceipt(r.id);
       if (first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
+      // (No word yet: it goes again, its files too: keepTrying.)
+      if (!first) this.keepTrying(env, c.relay);
     }
     const at = this.targetNames.get(env.id);
     const where = at && at !== c.name ? `${shortName(c)}/${at}` : c.name;
@@ -4225,6 +4227,40 @@ export class PeerApp {
     return false;
   }
 
+  /** Sends that go again: one timer for each (keepTrying). */
+  private retrying = new Map<string, NodeJS.Timeout>();
+  /**
+   * A message to a session that is not shared with us (an answer to someone's own message): the server never says if that
+   * session is open (their privacy), and it keeps nothing, so a closed one never gets it. Until that session's helper
+   * confirms it (any receipt), the same envelope (the same id: it arrives one time) goes again while this helper runs:
+   * every 15 s for a minute, every minute for 10 minutes, then every 3 minutes, for one hour (BUILD-003 round 15: an answer
+   * with a file, sent while the person's window was closed for 3 s, was lost).
+   */
+  protected keepTrying(env: Envelope, relay: string, start = Date.now()): void {
+    if (this.retrying.has(env.id) || this.retrying.size >= 50) return;
+    const tick = async (n: number): Promise<void> => {
+      this.retrying.delete(env.id);
+      const o = ((await loadState()).outgoing ?? []).find((x) => x.id === env.id);
+      const last = o?.timeline?.at(-1)?.state;
+      if (!o || (last && last !== "sent")) return;
+      if (Date.now() - start > 3_600_000) {
+        await updateState((s) => {
+          const x = (s.outgoing ?? []).find((y) => y.id === env.id);
+          if (x) addToTimeline(x, "refused", Date.now(), "that session was not open for an hour");
+        }).catch(() => {});
+        return;
+      }
+      await this.sendEnvelope(env, relay).catch(() => {});
+      const wait = n < 4 ? 15_000 : n < 14 ? 60_000 : 180_000;
+      const t = setTimeout(() => void tick(n + 1).catch(() => {}), wait);
+      t.unref();
+      this.retrying.set(env.id, t);
+    };
+    const t = setTimeout(() => void tick(0).catch(() => {}), 15_000);
+    t.unref();
+    this.retrying.set(env.id, t);
+  }
+
   /** Hold a text until the person's yes, and the exact words to show for it: where it goes, why it waits, and all of it. */
   private hold(p: { code: string; to: string; name: string; what: string; text: string; session: string | null; extra: PendingSend["extra"]; files?: { paths: string[]; cwd: string } }, reason: string): Record<string, unknown> {
     const id = this.addPending(p.code, p.text, p.session, p.extra, randomToken(48), p.files).id;
@@ -5368,6 +5404,8 @@ export class PeerApp {
     // `hidden`: the server does not say if that session is open; its helper says it, when it takes the message.
     const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
     if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
+    // No word from that session yet: it can be closed, and the server keeps nothing. It goes again (keepTrying).
+    if (r.hidden && !first) this.keepTrying(env, t.relay);
     if (opening) {
       const sent = this.describeSend(t, r, auto, "message");
       const where = String(sent.say).split("\n")[0]!.replace(/^\S+ Sent to /, "").replace(/^Sent to /, "");

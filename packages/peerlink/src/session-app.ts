@@ -3760,8 +3760,11 @@ export class SessionApp extends PeerApp {
     // A message of a sender with a strong row is done with no question: the owner finds each one in a file of this computer.
     if (env.kind === "peer" && out.meta.access === "allowed") this.noteAllowed(out);
     if (env.kind === "peer" || env.kind === "hook") this.noteAccess(env.id, out.meta);
-    // (A chat app has its own limits at the server, and its owner writes there by hand.)
-    if (((env.kind === "peer" && out.inbox) || env.kind === "hook") && !CHAT_CODE.test(env.from)) {
+    // (A chat app has its own limits at the server, and its owner writes there by hand.) No count for a sender whom the owner
+    // trusts here ("Always allow", "It's me"), nor for answers to the owner's own messages: two agents that build together
+    // send more than 20 an hour (BUILD-003 round 22 held a message of an "It's me" sender).
+    const trusted = env.kind === "peer" && (out.meta.access === "allowed" || out.meta.answers_own === "true");
+    if (((env.kind === "peer" && out.inbox && !trusted) || env.kind === "hook") && !CHAT_CODE.test(env.from)) {
       const key = env.kind === "hook" ? env.from : env.from;
       const name = out.meta.from_name ?? env.from;
       if (await this.overBudget(key, env, out, name)) return;
