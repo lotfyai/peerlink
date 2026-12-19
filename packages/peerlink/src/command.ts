@@ -864,6 +864,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     // A word that peerlink does not know, typed after the root ("/peer shar sara", "/peer endpoint returns 500"): never
     // "is not a contact". The nearest command word, with the rest of the line; else the line is for the agent.
     if (typed && !WORDS.includes(first) && !TERMINAL_WORDS.has(first)) return { status: "not_done", say: unknownLine(first, words.slice(1).join(" ")) };
+    // A word that peerlink knows, with words that none of its forms takes ("status xyz"): never "is not a contact".
+    if (typed && WORDS.includes(first)) return { status: "not_done", say: answer(failed(`peerlink ${first} takes no more words`), { next: step("do it", `peerlink ${first}`) }) };
     // Never an invite from a single unknown word: an invite needs the words "add", "invite" or "connect".
     return { say: notContact(name, Boolean(rest)) };
   }

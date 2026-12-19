@@ -31,9 +31,19 @@ async function keep(k: Kept): Promise<void> {
 
 /** The newest version of this version's kind, from npm (at most once a day), or null (off, no answer, not newer). */
 export async function newerVersion(now = Date.now(), fetcher: typeof fetch = fetch): Promise<string | null> {
-  if (off()) return null;
+  const newest = await npmNewest(now, fetcher);
+  return typeof newest === "string" && newest !== "unknown" && olderRelease(VERSION, newest) ? newest : null;
+}
+
+/**
+ * The newest peerlink of this version's kind on npm: a version, or "unknown" (off, or npm did not answer). `fresh`: ask now
+ * (setup's hand-over must not use a day-old answer).
+ */
+export async function npmNewest(now = Date.now(), fetcher: typeof fetch = fetch, fresh = false): Promise<string | "unknown"> {
+  if (off()) return "unknown";
   let k = await kept();
-  if (!k || now - k.checked_at > DAY) {
+  let answered = false;
+  if (!k || fresh || now - k.checked_at > DAY) {
     let newest: string | null = k?.newest ?? null;
     try {
       const r = await fetcher(REGISTRY, { signal: AbortSignal.timeout(3000), headers: { accept: "application/json" } });
@@ -42,13 +52,15 @@ export async function newerVersion(now = Date.now(), fetcher: typeof fetch = fet
       // (A test version also hears of the release of its own number or a newer one.)
       const release = tags.latest;
       newest = [tag, release].filter(isVersion).sort((a, b) => (olderRelease(a, b) ? 1 : -1))[0] ?? newest;
+      answered = r.ok;
     } catch {
       // No answer: ask again tomorrow; nothing is shown.
     }
     k = { checked_at: now, newest, ...(k?.told_at ? { told_at: k.told_at } : {}) };
     await keep(k);
+    if (fresh && !answered) return "unknown";
   }
-  return k.newest && olderRelease(VERSION, k.newest) ? k.newest : null;
+  return k.newest ?? "unknown";
 }
 
 /** The line for the person. */

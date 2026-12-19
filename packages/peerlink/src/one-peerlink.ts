@@ -3,6 +3,7 @@
 // each one is and which version it has (read from its files, never started), the one command that leaves one version,
 // and `peerlink setup` / `peerlink update` from the installed copy: they start the newest code, never this copy's own
 // setup (an older launcher that stands first on PATH would else set the old version up again).
+import { npmNewest } from "./update-check.ts";
 import { spawn } from "node:child_process";
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
@@ -217,9 +218,14 @@ export async function handOver(word: "setup" | "update", rest: string[]): Promis
   // that the person installed.
   if (kind === "npx" || (word === "setup" && kind !== "launcher")) return false;
   const newer = await newerOnPath();
+  // npm's newest of this kind, asked now: never a hand-over to an OLDER version (a test build, or a release that is newer
+  // than npm's tag, would go back: the tour of 2026-12-19). Not newer: this copy does the setup. Newer: exactly that
+  // version. npm did not answer: its tag, as before.
+  const onNpm = newer ? "unknown" : await npmNewest(Date.now(), fetch, true).catch(() => "unknown" as const);
+  if (!newer && onNpm !== "unknown" && !olderRelease(VERSION, onNpm)) return false;
   const [file, args] = newer
     ? [process.execPath, [path.join(newer.root!, "dist", "cli.js"), "setup", ...rest]]
-    : [process.env.PEERLINK_NPX || "npx", ["-y", `peerlink-cli@${npmTag()}`, "setup", ...rest]];
+    : [process.env.PEERLINK_NPX || "npx", ["-y", `peerlink-cli@${onNpm !== "unknown" ? onNpm : npmTag()}`, "setup", ...rest]];
   if (process.stdout.isTTY) process.stdout.write(newer ? `\n  The newer peerlink ${newer.version} on this computer does the setup\n` : `\n  Getting the newest peerlink: ${setupLine()}\n`);
   let start: { file: string; args: string[] };
   try {
