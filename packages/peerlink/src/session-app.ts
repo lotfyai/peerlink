@@ -778,15 +778,16 @@ export class SessionApp extends PeerApp {
   }
 
   /** This session's state for its status bar: online, working (a turn runs), lost (connection gone, coming back), failed. */
-  sessionState(): "online" | "working" | "lost" | "failed" {
+  sessionState(): "online" | "working" | "connecting" | "lost" | "failed" {
     const c = this.conn?.state;
     if (c === "online") {
       this.wasOnline = true;
       return this.status === "busy" ? "working" : "online";
     }
     if (!this.conn || !this.identity?.relay) return "failed";
-    // Never online since the start and a cause is known (refused, too many sessions): failed. Else lost.
-    return !this.wasOnline && this.conn.lastError ? "failed" : "lost";
+    // Never online since the start and a cause is known (refused, too many sessions): failed. Never online yet and no
+    // fault: connecting (the owner: a new session showed a yellow "reconnecting"). Online before: lost (reconnecting).
+    return !this.wasOnline ? (this.conn.lastError ? "failed" : "connecting") : "lost";
   }
   private wasOnline = false;
   private writtenState: string | null = null;

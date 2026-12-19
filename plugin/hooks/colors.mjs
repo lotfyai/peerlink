@@ -48,7 +48,7 @@ export const BAR_GOOD_MS = 10 * 60_000;
 export const BAR_WAIT_MS = 60 * 60_000;
 
 /** The sign and the word of a state. Online has no word. */
-const BAR_STATE = { online: ["●", ""], lost: ["○", "reconnecting"], failed: ["✗", "not connected"], off: ["–", "off"] };
+const BAR_STATE = { online: ["●", ""], connecting: ["○", "connecting"], lost: ["○", "reconnecting"], failed: ["✗", "not connected"], off: ["–", "off"] };
 
 const signs = (s) => [...s].length;
 /** A name as the bar shows it: one line, no sign of the mark, at most 12 signs. */
@@ -258,7 +258,8 @@ export function barParts(model, room = BAR_ROOM) {
 export const barText = (p) => `peer>${p.sign} ${[p.who, p.thing?.text].filter(Boolean).join(" · ")}<link`;
 
 /** The color of the dot, and of a thing that needs the person or waits (amber) or went wrong (red): names of STATUS_COLORS. */
-export const BAR_SIGN_COLOR = { online: "online", lost: "lost", failed: "failed", off: "closed" };
+// (A first connection is green, the color of what is good: only a connection that was lost is amber.)
+export const BAR_SIGN_COLOR = { online: "online", connecting: "online", lost: "lost", failed: "failed", off: "closed" };
 export const BAR_THING_COLOR = { need: "lost", wait: "lost", wrong: "failed" };
 
 /** The line as a terminal shows it. `palette`: STATUS_COLORS.light or .dark; null: no color (the same words). */

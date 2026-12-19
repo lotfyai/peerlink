@@ -807,8 +807,8 @@ async function codeEnds($, until) {
 function front(h, Box, Text, m, n, maxRows = 40) {
   const quiet = (t) => h(Text, { dimColor: true }, t);
   const shared = n?.me?.shared ?? [];
-  const mark = { online: ["●", "success"], working: ["◐", "suggestion"], lost: ["○", "warning"], failed: ["✗", "error"], closed: ["–", "inactive"] }[m.state] ?? ["●", AZURE];
-  const word = { lost: "reconnecting", failed: "not connected", closed: "closed", working: "working" }[m.state];
+  const mark = { online: ["●", "success"], working: ["◐", "suggestion"], connecting: ["○", "success"], lost: ["○", "warning"], failed: ["✗", "error"], closed: ["–", "inactive"] }[m.state] ?? ["●", AZURE];
+  const word = { connecting: "connecting", lost: "reconnecting", failed: "not connected", closed: "closed", working: "working" }[m.state];
   const top = h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color: mark[1] }, mark[0]), h(Text, { bold: true }, "<link"), ...(n?.me ? ["   ", h(Text, { bold: true }, n.me.name)] : []), ...(word ? [`   ${word}`] : []), "   ", ...(shared.length ? [quiet("shared with "), `${shared.slice(0, 3).join(", ")}${shared.length > 3 ? ` +${shared.length - 3}` : ""}`] : [quiet("not shared")]));
   const wide = Math.max(...m.rows.filter((x) => x.about).map((x) => x.text.length), 12) + 3;
   const from = [...new Set((n?.waits ?? []).filter(Boolean))];
