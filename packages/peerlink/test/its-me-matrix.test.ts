@@ -288,6 +288,51 @@ describe("It's me: two things lower the turn", () => {
     expect(r.data?.status, r.text).toBe("needs_confirmation");
   });
 
+  it("a reply with files in a turn that a webhook joined waits with its files: the person's yes sends both whole; a no sends nothing", async () => {
+    const { createHash } = await import("node:crypto");
+    const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+    const tok = Date.now().toString(36);
+    for (const n of ["one.md", "two.md"]) await fs.writeFile(path.join(shopDir(), n), `# ${n} ${tok}\n`);
+    const lowered = async (text: string) => {
+      const e = await lotfyTurn(text);
+      await hook("UserPromptSubmit", { prompt: `<channel source="plugin:peerlink:peerlink" kind="hook" hook_name="ci" from_name="ci" msg_id="01M9XZZZZZZZZZZZZZZZZZZZZY">x</channel>` });
+      return e;
+    };
+    // The yes: both files arrive at Lotfy's, whole.
+    const e = await lowered("the two files, please");
+    const held = await shop.call("reply", { msg_id: e.meta.msg_id, text: "here are both", files: ["one.md", "two.md"] });
+    expect(held.data?.status, held.text).toBe("needs_confirmation");
+    expect(String(held.data?.say)).toMatch(/With 2 files: one\.md, two\.md/);
+    await shop.signal({ event: "Stop", last: String(held.data.say) });
+    await shop.signal({ event: "UserPromptSubmit", user_typed: true, said: "yes", tells_last: true, exact: true, msg_ids: [] });
+    const ok = await shop.call("confirm_send", { confirm_id: held.data.confirm_id });
+    expect(ok.isError, ok.text).toBeFalsy();
+    const got = await phone.waitEvent((x) => x.meta.kind === "peer" && x.content.startsWith("here are both"), 20_000);
+    const ins = (st: Record<string, any>) => (st.files_in ?? []).filter((f: { msg_id: string; path?: string }) => f.msg_id === got.meta.msg_id && f.path) as Array<{ name: string; path: string }>;
+    const files = ins(await until(() => json(lotfy, "state.json"), (st) => ins(st).length === 2, 20_000));
+    for (const f of files) expect(sha(await fs.readFile(f.path)), f.name).toBe(sha(await fs.readFile(path.join(shopDir(), f.name))));
+    await hook("Stop", {});
+    // The no: nothing goes.
+    const e2 = await lowered("the two files again");
+    const held2 = await shop.call("reply", { msg_id: e2.meta.msg_id, text: "here they are again", files: ["one.md", "two.md"] });
+    expect(held2.data?.status, held2.text).toBe("needs_confirmation");
+    await shop.signal({ event: "Stop", last: String(held2.data.say) });
+    await shop.signal({ event: "UserPromptSubmit", user_typed: true, said: "no", tells_last: true, exact: true, msg_ids: [] });
+    expect((await shop.call("confirm_send", { confirm_id: held2.data.confirm_id })).isError).toBe(true);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(phone.events.some((x) => x.content.startsWith("here they are again"))).toBe(false);
+    await hook("Stop", {});
+    // A file from outside the project: this turn is still "It's me" (files from any place), so it waits too, named in the
+    // question. (In a turn that another person's text lowered, such a file is refused: files-in-messages.test.ts.)
+    const out = path.join(os.tmpdir(), `outside-${tok}.md`);
+    await fs.writeFile(out, "x\n");
+    const e3 = await lowered("a file from elsewhere");
+    const held3 = await shop.call("reply", { msg_id: e3.meta.msg_id, text: "from elsewhere", files: [out] });
+    expect([held3.data?.status, String(held3.data?.say)], held3.text).toEqual(["needs_confirmation", expect.stringContaining(`With outside-${tok}.md`)]);
+    await fs.rm(out, { force: true });
+    await hook("Stop", {});
+  });
+
   it("a webhook's event in the same turn: the reply waits, and a command is refused", async () => {
     // Omar's own webhook "ci" (made in his own turn).
     await hook("Stop", {});
