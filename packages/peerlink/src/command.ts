@@ -830,7 +830,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return { status: "not_done", say: answer(failed("Not done"), { notes: ['"hook send" runs in a script or a GitHub Actions step, not here.'], next: step("get its lines", "peerlink webhook start other") }) };
   if (TERMINAL_WORDS.has(first) && !(await isContact(app, first))) return { say: answer(`"${first}" works only in a terminal`, { next: step("run it there", `peerlink ${first}`) }) };
   if ((first === "status" || first === "doctor" || first === "requests") && !(await isContact(app, first)))
-    return { say: `Type: peerlink ${first}` };
+    return { status: "not_done", say: answer(failed(`peerlink ${first} takes no more words`), { next: step("do it", `peerlink ${first}`) }) };
 
   // "sara/payments hello": one of Sara's shared sessions.
   const slash = /^([^/\s]+)\/(.+)$/.exec(words[0]!);
@@ -1415,8 +1415,8 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   const contacts = await loadContacts();
   const nameOf = (code: string) => contacts.find((c) => isPerson(c, code))?.name ?? code;
   const ep = await endpointById(app.session);
-  // The terminal is not a session.
-  const label = ep?.name ?? (app.session === "terminal" ? "peerlink" : "This session");
+  // The terminal is not a session: its first line says what the person has (a bare "peerlink" said nothing).
+  const label = ep?.name ?? (app.session === "terminal" ? (contacts.some((c) => !c.blocked) ? `peerlink: ${count(contacts.filter((c) => !c.blocked).length, "contact")}` : "peerlink: no contact yet") : "This session");
   // Somebody else's message started this turn: the answer must not be able to tell them what else I have.
   if (app.outsideTurn) return { say: answer(sessionHead(label, conn.connected, null), { notes: [OUTSIDE] }) };
   const active = contacts.filter((c) => !c.blocked);

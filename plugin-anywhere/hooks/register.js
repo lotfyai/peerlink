@@ -5,7 +5,7 @@
 // older Claude Code, safe mode), the normal hooks of peerlink answer the long form "peerlink ...".
 import { SLASH, answers, complete, hereIn, homeRows, namesFrom, secret } from "./complete.mjs";
 import { AZURE, markOf, pieces } from "./paint.mjs";
-import { WORDS, shown } from "./root.mjs";
+import { WORDS, shown, unknownWord } from "./root.mjs";
 
 /** The root as a person can type it in the box: "/peer", and the long word, with a slash or not (root.mjs). */
 const R = "(?:\\/?peerlink|\\/peer)";
@@ -970,7 +970,8 @@ export const register = (on) => {
     // (a message is kept and goes when the turn ends). A line with no answer is a word that peerlink does not know.)
     // (A word that peerlink knows, with more words than it takes: "/peer status xyz", "/peer doctor now".)
     const w0 = (words.split(/\s/)[0] ?? "").toLowerCase().slice(0, 24);
-    const unknown = WORDS.includes(w0) ? `✗ peerlink ${w0} takes no more words\n\n  To do it: peerlink ${w0}` : `peerlink does not know "${w0}"\n\n  To see all commands: peerlink help`;
+    // (A typo: the nearest command, "Did you mean: peerlink status", as for every other agent: root.mjs unknownWord.)
+    const unknown = WORDS.includes(w0) ? `✗ peerlink ${w0} takes no more words\n\n  To do it: peerlink ${w0}` : unknownWord(w0, words.split(/\s/).slice(1).join(" "));
     return { text: text ?? shown(unknown, box().trim()), context: [DONE], isTextDisplayOnly: true };
   });
 

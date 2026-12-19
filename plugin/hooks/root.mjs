@@ -41,7 +41,12 @@ const OFFERED = () => WORDS.filter((w) => !["result", "not", "tell", "file", "fi
 function distance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j++) d[0][j] = j;
-  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      // (Two letters that changed places count as one: "hepl", "stauts".)
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
   return d[a.length][b.length];
 }
 
@@ -54,7 +59,7 @@ export function unknownWord(word, rest = "") {
   const w = String(word).toLowerCase().replace(/[^\p{L}\p{N}-]/gu, "").slice(0, 30);
   const near = w.length >= 3 ? OFFERED().map((x) => [x, distance(w, x)]).filter(([x, n]) => n <= (x.length > 5 ? 2 : 1)).sort((a, b) => a[1] - b[1])[0]?.[0] : undefined;
   const tail = String(rest).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
-  return `✗ peerlink does not know "${w}"\n\n  ${near ? `Did you mean: peerlink ${near}${tail ? ` ${tail}` : ""}` : "For your agent: start the line with another word."}`;
+  return `✗ peerlink does not know "${w}"\n\n  ${near ? `Did you mean: peerlink ${near}${tail ? ` ${tail}` : ""}` : "To see all commands: peerlink help"}`;
 }
 
 /** Is this the first word after the root of a command that peerlink knows (or a form that the helper reads itself)? */

@@ -336,11 +336,13 @@ export async function runDoctor(typed: string[]): Promise<void> {
     for (const c of checks) process.stdout.write(c.ok ? `ok    ${c.name}\n` : `FIX   ${c.name}: ${c.fix}\n`);
   } else {
     s.clear();
-    for (const c of checks) line(`${c.ok ? green("✓") : red("✗")} ${c.name}`);
-    line();
-    if (bad.length) {
-      for (const l of wrap(`${bad.length} problem${bad.length === 1 ? "" : "s"}. Fix: ${bad[0]!.fix}`)) line(l);
-    } else line(bold("Everything works."));
+    // Short (the owner's rule for every screen): all good is one line; else only the problems, and the first one's fix.
+    if (!bad.length) line(`${green("✓")} ${bold("Everything works")} (${checks.length} checks)`);
+    else {
+      for (const c of bad) line(`${red("✗")} ${c.name}`);
+      line();
+      for (const l of wrap(`To fix it: ${bad[0]!.fix}`)) line(l);
+    }
     line();
   }
   if (bad.length) process.exitCode = 1;
