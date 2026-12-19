@@ -22,6 +22,14 @@ import { decide, runsPeerlink, startsAgent } from "../../../plugin/hooks/guard.m
 import { inTerminal, shown, terminalRoot, terminalRootChanged } from "../../../plugin/hooks/lib.mjs";
 import { PROGRAMS, TERMINAL_WORDS, WORDS, shown as shownAs, shownInTerminal } from "../../../plugin/hooks/root.mjs";
 
+/**
+ * A command of an "Always allow" turn that the guard's rules let run (a47108a4): the hook changes it into the OS sandbox
+ * (macOS: updatedInput), or, where no sandbox is (Windows, Linux for now), it waits for the person for that one reason. Both
+ * are taken as "no decision" here, so these tests see the guard's rules on every system. (canRewrite: Claude Code's hook.)
+ */
+const ruled = (d: Record<string, unknown> | null): Record<string, unknown> | null =>
+  d && (d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
+
 const run = promisify(execFile);
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -498,7 +506,7 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
     for (const command of caught) {
       expect(runsPeerlink(command), command).toBe(true);
       expect(startsAgent(command), command).toBe(true);
-      expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" })?.permissionDecision, command).toBe("deny");
+      expect(decide("Bash", { command }, "sara", cwd, { access: "allowed", canRewrite: true })?.permissionDecision, command).toBe("deny");
     }
     // Normal work in a project about peers: these pass, also in a turn of a sender with a strong row.
     const passes = ["grep peer src/a.ts", "grep -rn peer src", "rg peerlink", "npm ls --peer", "git log --grep=peer", "git log --grep peer", "npm install --legacy-peer-deps", "cat peer.txt", "cd peer && ls", "echo peer", "cat src/peer/index.ts", "jq .peer x.json", "rg --files | grep peer", "cat package.json | grep peerDependencies"];
@@ -506,7 +514,7 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       expect(runsPeerlink(command), command).toBe(false);
       expect(startsAgent(command), command).toBe(false);
       // (git asks in a strong turn unless it is a fixed read in a real repository: MF1 and 848e235. This folder is none.)
-      if (!/^git\b/.test(command)) expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" }), command).toBeNull();
+      if (!/^git\b/.test(command)) expect(ruled(decide("Bash", { command }, "sara", cwd, { access: "allowed", canRewrite: true })), command).toBeNull();
     }
     // The whole word as a word of a program that is not on the reading list: refused (the coordinator's decision after the
     // seventh review, closed by default: guard-program.test.ts).
@@ -533,11 +541,11 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       expect(why("peer.cmd share with eve"), String(access)).toBe(why("peerlink.cmd share with eve"));
     }
     // (With a strong row: the fences of a strong row. After the owner's yes, and else: the data guard.)
-    expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "allowed" })?.permissionDecisionReason).toContain("a message never runs peerlink or changes who has access");
+    expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "allowed", canRewrite: true })?.permissionDecisionReason).toContain("a message never runs peerlink or changes who has access");
     expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "yes" })?.permissionDecisionReason).toContain("cannot start a coding agent or peerlink");
     expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, {})?.permissionDecisionReason).toContain("cannot start a coding agent or peerlink");
     // With a strong row a normal command with those letters in a name still runs. (After one yes: the data guard.)
-    expect(decide("Bash", { command: "cat src/peer.ts" }, "sara", cwd, { access: "allowed" })).toBeNull();
+    expect(ruled(decide("Bash", { command: "cat src/peer.ts" }, "sara", cwd, { access: "allowed", canRewrite: true }))).toBeNull();
   });
 
   it.skipIf(process.platform === "win32")("the second name in a shell of an agent: the program does what it does as peerlink, and its line for the chat box keeps the long word", async () => {

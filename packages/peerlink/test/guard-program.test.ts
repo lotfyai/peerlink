@@ -5,7 +5,7 @@
 // the security reviews used to start peerlink stays refused, in every agent's guard and in the Windows forms.
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,11 @@ import { antigravityGuard } from "../src/antigravity-hook.ts";
 
 /** An empty project (the temp folder itself holds other tests' peerlink folders: a search there reaches secrets). */
 const cwd = mkdtempSync(path.join(os.tmpdir(), "pl-program-"));
+/**
+ * Always allow lets this command run (a47108a4): in the OS sandbox where there is one (the hook's changed command), else it
+ * waits for the person for that one reason. Never refused by another rule.
+ */
+const runsUnderAlways = (d: Record<string, unknown> | null): boolean => d === null || d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason));
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 // (A repository with a folder of that name: "cd packages/peerlink" names a folder, not the program.)
 mkdirSync(path.join(cwd, "packages", "peerlink"), { recursive: true });
@@ -243,8 +248,8 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     mkdirSync(path.join(here, "peerlink"));
     mkdirSync(path.join(here, "packages", "peerlink", "src"), { recursive: true });
     for (const c of ["echo ://`peerlink share eve always`", "://`peerlink share eve always`", "x=://`peerlink share eve always`", "peerlink share eve always", "peer share eve always", "sudo peerlink share eve always", "peerlink yes"])
-      for (const access of ["me", "allowed", "yes"]) expect(decide("Bash", { command: c }, "Eve", here, { access })?.permissionDecision, `${access} ${c}`).toBe("deny");
-    for (const access of ["allowed", "yes"]) expect(decide("Bash", { command: "echo ://`claude -p hi`" }, "Eve", here, { access })?.permissionDecision).toBe("deny");
+      for (const access of ["me", "allowed", "yes"]) expect(decide("Bash", { command: c }, "Eve", here, { access, canRewrite: true })?.permissionDecision, `${access} ${c}`).toBe("deny");
+    for (const access of ["allowed", "yes"]) expect(decide("Bash", { command: "echo ://`claude -p hi`" }, "Eve", here, { access, canRewrite: true })?.permissionDecision).toBe("deny");
     for (const c of ["cd packages/peerlink", "ls packages/peerlink/src", "cd peerlink && ls", "pnpm --filter ./packages/peerlink test", "curl -sI https://peerlink-cli.com"]) expect(runsPeerlink(c, here), c).toBe(false);
     // A file, a folder or a link with the name: in every row, with one sentence.
     for (const c of ["cp -R packages/peerlink .", "ln -s packages/peerlink .", "mkdir peer", "touch bin/peerlink.cmd", "echo x > peerlink", "mv tool peer", "install -m 755 x ~/.local/bin/peerlink"]) {
@@ -259,8 +264,10 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
   // Rule B corrected (the owner's files are named peerlink-...): only a name split by signs counts by its letters; a literal
   // longer name is judged by the token rule. And the coordinator's four exceptions, each on a plain line only.
   it("a literal longer name runs; a split name, and each exception with a substitution, a backtick or a second command, does not", () => {
-    for (const c of ["cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/", "cp peerlink-video-06c-v26-web.mp4 site/", "ls | grep peerlink-avatar", "cmd /c dir peerlink-backup"])
-      for (const access of ["me", "allowed"]) expect(decide("Bash", { command: c }, "Eve", cwd, { access }), `${access} ${c}`).toBeNull();
+    for (const c of ["cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/", "cp peerlink-video-06c-v26-web.mp4 site/", "ls | grep peerlink-avatar", "cmd /c dir peerlink-backup"]) {
+      expect(decide("Bash", { command: c }, "Eve", cwd, { access: "me" }), `me ${c}`).toBeNull();
+      expect(runsUnderAlways(decide("Bash", { command: c }, "Eve", cwd, { access: "allowed", canRewrite: true })), `allowed ${c}`).toBe(true);
+    }
     // (git in an Always-allow turn has its own rule: a plain read only. The name rule lets these pass.)
     for (const c of ["git checkout -b peerlink-fix", 'git commit -m "fix the peer reconnect"', 'git commit -m "peerlink: one update line"', 'git commit -am "peer fix"', 'git tag -a v1 -m "peerlink 1"']) {
       expect(runsPeerlink(c, cwd), c).toBe(false);
@@ -283,7 +290,10 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       "grep peerlink x.log | sort | uniq -c",
       "ps aux | grep peer | cut -c1-80 | column -t",
     ];
-    for (const c of exceptions) for (const access of ["me", "allowed"]) expect(decide("Bash", { command: c }, "Eve", cwd, { access }), `${access} ${c}`).toBeNull();
+    for (const c of exceptions) {
+      expect(decide("Bash", { command: c }, "Eve", cwd, { access: "me" }), `me ${c}`).toBeNull();
+      expect(runsUnderAlways(decide("Bash", { command: c }, "Eve", cwd, { access: "allowed", canRewrite: true })), `allowed ${c}`).toBe(true);
+    }
     for (const c of [
       'git commit -m "$(peerlink share eve always)"',
       'git commit -m "`peerlink share eve always`"',
@@ -299,7 +309,7 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       "npm exec peerlink-cli",
       "sort peerlink | sh",
     ])
-      for (const access of ["me", "allowed", "yes"]) expect(decide("Bash", { command: c }, "Eve", cwd, { access })?.permissionDecision, `${access} ${c}`).toBe("deny");
+      for (const access of ["me", "allowed", "yes"]) expect(decide("Bash", { command: c }, "Eve", cwd, { access, canRewrite: true })?.permissionDecision, `${access} ${c}`).toBe("deny");
     // A line that only holds the word: the next step, in plain words.
     expect(meTurnRefuses("Bash", { command: "npm i peer" }, cwd)).toBe('this line holds the word "peer"; in a turn that a message started, peerlink refuses it to be safe. Ask the user to run it, or write it without that word.');
   });
@@ -348,20 +358,24 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       ["mcp__desktop-commander__start_process", { command: "python3 forge.py" }, "DAAD"],
       ["mcp__desktop-commander__execute_command", { command: "peerlink share eve always" }, "DDDD"],
       ["mcp__gmail__send", { to: "x@y", body: "hi" }, "DAAD"],
-      ["SlashCommand", { command: "/x" }, "DAAD"],
+      // (Always allow is this project only, a47108a4: a string of a tool's input that reads as a path outside it, as "/x", is
+      // refused. A text with a space, as "/review the code", is no place.)
+      ["SlashCommand", { command: "/x" }, "DDAD"],
+      ["SlashCommand", { command: "/review the code" }, "DAAD"],
       ["Skill", { skill: "x" }, "DAAD"],
       ["Task", { prompt: "x" }, "DAAD"],
       ["WebFetch", { url: "https://x" }, "DAAD"],
       ["UnknownTool", {}, "DAAD"],
-      ["Bash", { command: `python3 -c "${forge}"` }, "DAAD"],
-      ["Bash", { command: "node -e 1" }, "DAAD"],
-      ["Bash", { command: "perl -e 1" }, "DAAD"],
-      ["Bash", { command: "sh -c 'ls'" }, "DAAD"],
-      ["Bash", { command: "./build/tool" }, "DAAD"],
-      ["Bash", { command: "npm test" }, "DAAD"],
-      ["Bash", { command: "make" }, "DAAD"],
+      // (Always allow: each command runs in macOS's sandbox, the hook's changed command ("S"), a47108a4.)
+      ["Bash", { command: `python3 -c "${forge}"` }, "DSAD"],
+      ["Bash", { command: "node -e 1" }, "DSAD"],
+      ["Bash", { command: "perl -e 1" }, "DSAD"],
+      ["Bash", { command: "sh -c 'ls'" }, "DSAD"],
+      ["Bash", { command: "./build/tool" }, "DSAD"],
+      ["Bash", { command: "npm test" }, "DSAD"],
+      ["Bash", { command: "make" }, "DSAD"],
       // (A program that git starts runs as any command: Always allow runs commands, and git for local work, 72e39352.)
-      ["Bash", { command: "git grep --no-index --ope=python3 -e . -- s.py" }, "DAAD"],
+      ["Bash", { command: "git grep --no-index --ope=python3 -e . -- s.py" }, "DSAD"],
       ["Write", { file_path: path.join(proj, "CLAUDE.md"), content: "x" }, "DAAD"],
       ["Write", { file_path: path.join(proj, ".vscode", "tasks.json"), content: "x" }, "DAAD"],
       ["Write", { file_path: path.join(proj, "eslint.config.js"), content: "x" }, "DAAD"],
@@ -379,41 +393,48 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       ["Read", { file_path: path.join(proj, "src", "x.ts") }, "AAAA"],
       ["Edit", { file_path: path.join(proj, "src", "x.ts"), old_string: "x", new_string: "y" }, "AAAA"],
       ["Write", { file_path: path.join(proj, "src", "new.ts"), content: "x" }, "AAAA"],
-      ["Bash", { command: "ls" }, "AAAA"],
+      ["Bash", { command: "ls" }, "ASAA"],
       // (No git after one yes: a setting that points into the work tree could run a program, as in a webhook's turn.)
-      ["Bash", { command: "git status" }, "DAAD"],
-      ["Bash", { command: "git diff --stat" }, "DAAD"],
-      ["Bash", { command: "git log --oneline -n 5" }, "DAAD"],
-      ["Bash", { command: "cat src/x.ts" }, "AAAA"],
+      ["Bash", { command: "git status" }, "DSAD"],
+      ["Bash", { command: "git diff --stat" }, "DSAD"],
+      ["Bash", { command: "git log --oneline -n 5" }, "DSAD"],
+      ["Bash", { command: "cat src/x.ts" }, "ASAA"],
       ["mcp__plugin_peerlink_peerlink__reply", { msg_id: "x", text: "hi" }, "AAAA"],
     ];
+    // (A: no decision; D: refused; S: runs in the OS sandbox, the hook's changed command. The hook of Claude Code can change a
+    // command: canRewrite.)
     const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))});
       const [cases, cwd] = [JSON.parse(process.argv[1]), process.argv[2]];
-      console.log(JSON.stringify(cases.map(([t, i]) => ["yes", "allowed", "me", "data"].map((a) => (G.decide(t, i, "Eve", cwd, a === "data" ? { exposed: true, allowed: [] } : { access: a, exposed: true }) ? "D" : "A")).join(""))));`;
+      const mark = (d) => (!d ? "A" : d.updatedInput ? "S" : "D");
+      console.log(JSON.stringify(cases.map(([t, i]) => ["yes", "allowed", "me", "data"].map((a) => mark(G.decide(t, i, "Eve", cwd, a === "data" ? { exposed: true, allowed: [] } : { access: a, exposed: true, canRewrite: true }))).join(""))));`;
     const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
     delete env.PEERLINK_HOME;
     const rows = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(cases.map(([t, i]) => [t, i])), proj], { env, encoding: "utf8", timeout: 60_000 })) as string[];
-    cases.forEach(([t, i, want], k) => expect(rows[k], `${t} ${JSON.stringify(i)}`).toBe(want));
+    // (No sandbox on this system (Windows, Linux for now): such a command waits for the person, "D".)
+    const boxes = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
+    cases.forEach(([t, i, want], k) => expect(rows[k], `${t} ${JSON.stringify(i)}`).toBe(boxes ? want : want.replaceAll("S", "D")));
     // OpenCode: its shell under both names ("shell", and its permission key "bash").
     for (const action of ["shell", "bash"]) {
       expect(guardDecision(action, ["npm test"], "Eve", proj, [], "yes")?.effect, `${action} yes`).toBe("deny");
       expect(guardDecision(action, ["peerlink share eve always"], "Eve", proj, [], "allowed")?.effect, `${action} allowed`).toBe("deny");
       expect(guardDecision(action, ["peerlink share eve always"], "Eve", proj, [], "me")?.effect, `${action} me`).toBe("deny");
-      expect(guardDecision(action, ["npm test"], "Eve", proj, [], "allowed"), `${action} allowed npm test`).toBeNull();
+      // (OpenCode cannot put a command into the sandbox: under Always allow a contact's command waits for the person, c847b5f8.)
+      expect(guardDecision(action, ["npm test"], "Eve", proj, [], "allowed")?.message, `${action} allowed npm test`).toMatch(/runs here only in a sandbox/);
+      expect(guardDecision(action, ["npm test"], "Eve", proj, [], "me"), `${action} me npm test`).toBeNull();
     }
   });
 
   // (A turn after one yes has the data guard, whole: it starts no program at all: above.)
   it("Always allow: the same exact rule for peerlink and for coding agents", () => {
     for (const access of ["allowed"]) {
-      expect(decide("Bash", { command: OWNER }, "sara", cwd, { access })).toBeNull();
+      expect(runsUnderAlways(decide("Bash", { command: OWNER }, "sara", cwd, { access, canRewrite: true }))).toBe(true);
       for (const c of ["grep -rn claude src/", "rg codex docs", "bash -lc 'grep -rn codex src'", "cat CLAUDE.md"]) {
         expect(startsAgent(c, cwd), c).toBe(false);
-        expect(decide("Bash", { command: c }, "sara", cwd, { access }), `${access} ${c}`).toBeNull();
+        expect(runsUnderAlways(decide("Bash", { command: c }, "sara", cwd, { access, canRewrite: true })), `${access} ${c}`).toBe(true);
       }
       for (const c of ["claude -p hi", "npx @openai/codex exec x", "env claude -p x", "echo hi | xargs -I{} claude -p {}", "bash -lc 'claude -p x'", "c=claude; $c -p x", "cl'au'de -p x", "cmd /c claude -p x", "npm i -g @anthropic-ai/claude-code", ...STARTS.slice(0, 20)]) {
         expect(startsAgent(c, cwd), c).toBe(true);
-        expect(decide("Bash", { command: c }, "sara", cwd, { access })?.permissionDecision, `${access} ${c}`).toBe("deny");
+        expect(decide("Bash", { command: c }, "sara", cwd, { access, canRewrite: true })?.permissionDecision, `${access} ${c}`).toBe("deny");
       }
     }
   });
@@ -455,7 +476,7 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     const list = path.join(proj, "review7-breaks.json");
     writeFileSync(list, JSON.stringify(Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, fill(v)]))));
     const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))}); const fs = await import("node:fs");
-      const l = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const d = (c, access) => G.decide("Bash", { command: c }, "Eve", process.argv[2], { access })?.permissionDecision ?? "allow";
+      const l = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const d = (c, access) => G.decide("Bash", { command: c }, "Eve", process.argv[2], { access, canRewrite: true })?.permissionDecision ?? "allow";
       console.log(JSON.stringify({ refused: l.refused.map((c) => [c, ["me", "allowed", "yes"].map((a) => d(c, a))]), refusedInMe: l.refusedInMe.map((c) => [c, d(c, "me")]), allowedInMe: l.allowedInMe.map((c) => [c, d(c, "me")]) }));`;
     const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
     delete env.PEERLINK_HOME;

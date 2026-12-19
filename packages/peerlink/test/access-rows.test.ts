@@ -288,17 +288,24 @@ describe("the guard for each state of a turn, in every agent", () => {
       expect(JSON.stringify(antigravityGuard(tool, input, "sara", cwd, [], "wait")), tool).toContain("waits for the user's yes");
   });
 
-  it("ACCESSKIND-044: a strong row: work and commands run as in the owner's own turn; after one yes: the project's files and the answer only", () => {
+  it("ACCESSKIND-044: a strong row: work and commands run at once, in this project only (a47108a4); after one yes: the project's files and the answer only", () => {
     // (A turn after one yes gets the data guard, whole: the coordinator's rule after the seventh review. Below.)
     for (const access of ["allowed"]) {
+      // The project's files: at once. A file outside the project: no.
+      expect(at("Read", { file_path: "/tmp/other-project/notes.md" }, access)).toMatch(/it works only inside this project: this file is outside it\./);
+      // A command: in the OS sandbox, the hook's changed command (Claude Code can change it, canRewrite); without a sandbox it
+      // waits for the person.
+      for (const command of ["npm test", "for f in *.ts; do echo $f; done > out.txt"]) {
+        const d = decide("Bash", { command }, "sara", cwd, { access, canRewrite: true });
+        if (process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) expect((d?.updatedInput as { command?: string } | undefined)?.command, command).toMatch(/^\/usr\/bin\/sandbox-exec /);
+        else expect(String(d?.permissionDecisionReason), command).toMatch(/runs here only in a sandbox/);
+        expect(at("Bash", { command }, access), command).toMatch(/runs here only in a sandbox/);
+      }
       for (const [tool, input] of [
         ["Read", { file_path: "src/a.ts" }],
-        ["Read", { file_path: "/tmp/other-project/notes.md" }],
         ["Grep", { pattern: "x", path: "src" }],
         ["Write", { file_path: "src/new.ts", content: "x" }],
         ["Write", { file_path: ".github/workflows/ci.yml", content: "x" }],
-        ["Bash", { command: "npm test" }],
-        ["Bash", { command: "for f in *.ts; do echo $f; done > out.txt" }],
         ["WebFetch", { url: "https://example.com" }],
         ["Agent", { prompt: "review the code" }],
         ["mcp__other__tool", {}],
@@ -308,9 +315,13 @@ describe("the guard for each state of a turn, in every agent", () => {
         expect(at(tool, input, access), `${access} ${tool} ${JSON.stringify(input)}`).toBeNull();
       // (git beyond a plain read in a proven repository asks, also here: the sixth review.)
       expect(at("Bash", { command: "git commit -am x && git push" }, access)).not.toBeNull();
-      for (const [action, res] of [["read", [`${cwd}/src/a.ts`]], ["edit", [`${cwd}/src/a.ts`]], ["shell", ["npm test"]], ["webfetch", ["https://example.com"]], ["peerlink_reply", []], ["task", ["x"]]] as const)
+      for (const [action, res] of [["read", [`${cwd}/src/a.ts`]], ["edit", [`${cwd}/src/a.ts`]], ["webfetch", ["https://example.com"]], ["peerlink_reply", []], ["task", ["x"]]] as const)
         expect(guardDecision(action, res, "sara", cwd, [], access as "allowed" | "yes"), `${access} ${action}`).toBeNull();
-      expect(antigravityGuard("run_command", { CommandLine: "npm test" }, "sara", cwd, [], access)).toBeNull();
+      // OpenCode has the same walls (c847b5f8): a file outside the project, no; a command waits (no sandbox there).
+      expect(guardDecision("read", ["/tmp/other-project/notes.md"], "sara", cwd, [], access as "allowed")?.message).toMatch(/it works only inside this project: this file is outside it\./);
+      expect(guardDecision("shell", ["npm test"], "sara", cwd, [], access as "allowed")?.message).toMatch(/runs here only in a sandbox/);
+      // (Antigravity's hook cannot change a command: no sandbox, so it waits for the person.)
+      expect(JSON.stringify(antigravityGuard("run_command", { CommandLine: "npm test" }, "sara", cwd, [], access))).toMatch(/runs here only in a sandbox/);
     }
     // After one yes: the project's normal files, the reading list and the answer; everything else waits for the owner.
     for (const [tool, input] of [["Read", { file_path: "src/a.ts" }], ["Write", { file_path: "src/new.ts", content: "x" }], ["mcp__peerlink__reply", { msg_id: "X", text: "done" }], ["TodoWrite", {}]] as const)
@@ -504,7 +515,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-001, 002, 013: share with no row asks one question with the three rows; row 1 is Ask first; the lists say the row", async () => {
     const list = await types(shop, "share with eve");
     expect(list).toBe(
-      'How can Eve use "shop"?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: runs as your own prompt.\n\n  Type its number: peerlink 2',
+      'How can Eve use "shop"?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands at once, in this project only.\n    4  It\'s me: runs as your own prompt, on the whole computer.\n\n  Type its number: peerlink 2',
     );
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
     expect(await types(shop, "2")).toBe("✓ Eve can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare eve");
@@ -704,7 +715,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-003, 013, 040, 044, 046, 047, 052: Always allow: everything from that sender is done at once, also what their agent writes; the hard rule holds", async () => {
     shop.events.length = 0;
     const before = Date.now();
-    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Its commands run at once. Your agent's answers can show it this work.\n  To stop it: peerlink unshare sara");
+    expect(await types(shop, "share with sara always allow")).toBe("✓ Sara is always allowed in this session\n\n  Its work runs at once, in this project only.\n  To stop it: peerlink unshare sara");
     const ep = await endpoint(omar, "shop");
     expect(ep.rows![sara.code]).toMatchObject({ row: "always" });
     expect(ep.rows![sara.code]!.since).toBeGreaterThanOrEqual(before);

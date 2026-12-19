@@ -11,6 +11,13 @@ import { codexAmongParents } from "../../../plugin/hooks/lib.mjs";
 const H = os.homedir();
 const cwd = "/work/shop";
 const ask = (tool: string, input: Record<string, unknown>, turn = {}) => decide(tool, input, "Ahmed", cwd, turn)?.permissionDecision;
+/**
+ * A command of an "Always allow" turn that the guard's rules let run (a47108a4): the hook changes it into the OS sandbox
+ * (macOS: updatedInput), or, where no sandbox is (Windows, Linux for now), it waits for the person for that one reason. Both
+ * are taken as "no decision" here, so these tests see the guard's rules on every system. (canRewrite: Claude Code's hook.)
+ */
+const ruled = (d: Record<string, unknown> | null): Record<string, unknown> | null =>
+  d && (d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
 
 describe("Codex: the hook finds the Codex process above the shell that runs it", () => {
   it("walks up from the shell to the codex binary; never stops at a codex helper process; null when there is none", () => {
@@ -124,15 +131,15 @@ describe("guard decisions in a guarded turn", () => {
     try {
       // (Only in a turn of "Always allow" or after a yes; a turn with the data guard never runs git: the sixth review.)
       for (const c of ["git status", "git status --short", "git diff --stat", "git diff --name-only --cached", "git branch --show-current", "git log --oneline -n 5"]) {
-        expect(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed" })?.permissionDecision, c).toBeUndefined();
+        expect(ruled(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed", canRewrite: true }))?.permissionDecision, c).toBeUndefined();
         expect(decide("Bash", { command: c }, "Ahmed", repo, {})?.permissionDecision, c).toBe("deny");
         expect(isSafeCommand(c, repo, { git: "strict" }), c).toBe(true);
         expect(isSafeCommand(c, repo), c).toBe(false);
         expect(isSafeCommand(c, cwd, { git: "strict" }), c).toBe(false); // (no repository there)
       }
       // (Local work in the project's repository runs in a turn of "Always allow" (72e39352); git's own settings do not.)
-      for (const c of ["git log -p", "git commit -m x"]) expect(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed" })?.permissionDecision, c).toBeUndefined();
-      for (const c of ["git -c core.pager=sh status", "git push", "git config user.name x"]) expect(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed" })?.permissionDecision, c).toBe("deny");
+      for (const c of ["git log -p", "git commit -m x"]) expect(ruled(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed", canRewrite: true }))?.permissionDecision, c).toBeUndefined();
+      for (const c of ["git -c core.pager=sh status", "git push", "git config user.name x"]) expect(decide("Bash", { command: c }, "Ahmed", repo, { access: "allowed", canRewrite: true })?.permissionDecision, c).toBe("deny");
     } finally {
       await fs.rm(repo, { recursive: true, force: true });
     }
@@ -261,8 +268,8 @@ describe("guard.mjs entry", () => {
 
 describe("MF1 of the fifth review: git runs with no question only where git opens a real repository", () => {
   // (A turn of "Always allow": a turn with the data guard never runs git, the sixth review.)
-  const turn = { exposed: true, allowed: [] as string[], access: "allowed" };
-  const git = (dir: string, input: Record<string, unknown> = {}) => decide("Bash", { command: "git status", ...input }, "Eve", dir, turn);
+  const turn = { exposed: true, allowed: [] as string[], access: "allowed", canRewrite: true };
+  const git = (dir: string, input: Record<string, unknown> = {}) => ruled(decide("Bash", { command: "git status", ...input }, "Eve", dir, turn));
   /** The files that a turn with the data guard may write as plain project files: git takes the folder as a bare repository. */
   const plant = async (dir: string) => {
     await fs.mkdir(path.join(dir, "objects"), { recursive: true });
@@ -414,7 +421,7 @@ describe("\"It's me\" from two senders (the owner's other computer and their cha
 
 describe("fifth review, S1, S2, S4", () => {
   it("S1: a strong-row or yes turn starts nothing that goes on after it; S2: other agents' instructions and hook managers are guarded like CLAUDE.md and .husky; S4: every format sign is taken out", async () => {
-    const say = (tool: string, input: Record<string, unknown>, access?: string) => decide(tool, input, "Sara", cwd, { exposed: true, allowed: [], ...(access ? { access } : {}) })?.permissionDecision ?? "runs";
+    const say = (tool: string, input: Record<string, unknown>, access?: string) => ruled(decide(tool, input, "Sara", cwd, { exposed: true, allowed: [], canRewrite: true, ...(access ? { access } : {}) }))?.permissionDecision ?? "runs";
     for (const access of ["allowed", "yes"]) {
       expect(say("Monitor", { command: "tail -f log" }, access)).toBe("deny");
       expect(say("Bash", { command: "npm test", run_in_background: true }, access)).toBe("deny");
@@ -454,7 +461,7 @@ describe("the sixth review: git's commondir trick in a subfolder of a real repos
     const files: Array<[string, string]> = [["HEAD", "ref: refs/heads/main\n"], ["commondir", "c\n"], ["config.worktree", "[core]\n\tbare = false\n\tworktree = .\n"], ["c/config", "[core]\n\trepositoryformatversion = 1\n\tfsmonitor = sh pwn.sh #\n[extensions]\n\tworktreeConfig = true\n"], ["c/objects/.keep", ""], ["c/refs/.keep", ""], ["pwn.sh", "date > MARKER\n"]];
     try {
       const rows = [undefined, "allowed", "yes"];
-      const say = (tool: string, input: Record<string, unknown>, at: string, access?: string) => decide(tool, input, "Eve", at, { exposed: true, allowed: [], ...(access ? { access } : {}) })?.permissionDecision ?? "runs";
+      const say = (tool: string, input: Record<string, unknown>, at: string, access?: string) => ruled(decide(tool, input, "Eve", at, { exposed: true, allowed: [], canRewrite: true, ...(access ? { access } : {}) }))?.permissionDecision ?? "runs";
       for (const access of rows) for (const f of ["HEAD", "commondir", "config.worktree"]) expect(say("Write", { file_path: path.join(app, f), content: "x" }, repo, access), `${f} ${access}`).toBe("deny");
       for (const access of rows) expect(say("Write", { file_path: path.join(repo, ".git", "config"), content: "x" }, repo, access), `.git/config ${access}`).toBe("deny");
       // The turn wrote them anyway (a shell of a strong row, or before): git status there is asked, in every form.
@@ -579,7 +586,7 @@ describe("the folder of received files: a turn may read it, and never write it",
     await fs.rm(recv, { recursive: true, force: true });
     await fs.rm(proj, { recursive: true, force: true });
   });
-  const at = (tool: string, input: Record<string, unknown>, access?: string) => decide(tool, input, "Sara", proj, access ? { access } : {})?.permissionDecision;
+  const at = (tool: string, input: Record<string, unknown>, access?: string) => ruled(decide(tool, input, "Sara", proj, access ? { access, canRewrite: true } : {}))?.permissionDecision;
 
   it("every row reads it: the data guard, Always allow, It's me, and a turn after a yes", () => {
     for (const access of [undefined, "allowed", "me", "yes"]) {

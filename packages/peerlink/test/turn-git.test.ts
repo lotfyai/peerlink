@@ -10,7 +10,14 @@ import { decide } from "../../../plugin/hooks/guard.mjs";
 
 let repo = "";
 const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "init.defaultBranch=main", ...a], { cwd: repo, stdio: "ignore" });
-const says = (command: string, access: "allowed" | "me") => decide("Bash", { command }, "Sara", repo, { access }) as { permissionDecision?: string; permissionDecisionReason?: string } | null;
+/**
+ * A command of an "Always allow" turn that the guard's rules let run (a47108a4): the hook changes it into the OS sandbox
+ * (macOS: updatedInput), or, where no sandbox is (Windows, Linux for now), it waits for the person for that one reason. Both
+ * are taken as "no decision" here, so these tests see the guard's rules on every system. (canRewrite: Claude Code's hook.)
+ */
+const ruled = (d: Record<string, unknown> | null): Record<string, unknown> | null =>
+  d && (d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
+const says = (command: string, access: "allowed" | "me") => ruled(decide("Bash", { command }, "Sara", repo, { access, canRewrite: true })) as { permissionDecision?: string; permissionDecisionReason?: string } | null;
 const FOR_USER = "push, pull, fetch, remote and config are for the user.";
 
 beforeAll(() => {
