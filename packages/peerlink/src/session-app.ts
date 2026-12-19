@@ -3914,7 +3914,11 @@ export class SessionApp extends PeerApp {
         if (now - b.noticed_at >= 3600_000) {
           b.noticed_at = now;
           const n = s.held.filter((h) => h.key === key).length;
-          notice = `${name} sent more messages than the limit (${BUDGET.perHour} an hour, ${BUDGET.perDay} a day). ${n} message${n === 1 ? " is" : "s are"} kept; ask me to read them when you want.`;
+          // (Messages that ask first wait for the person's yes in the inbox: the agent cannot read them.)
+          notice =
+            out.meta.access === "wait"
+              ? `${name} sent more messages than the limit (${BUDGET.perHour} an hour, ${BUDGET.perDay} a day). ${n} wait${n === 1 ? "s" : ""} for your yes: peerlink inbox.`
+              : `${name} sent more messages than the limit (${BUDGET.perHour} an hour, ${BUDGET.perDay} a day). ${n} message${n === 1 ? " is" : "s are"} kept; ask me to read them when you want.`;
         }
       } else times.push(now);
       s.budgets[key]!.times = times;
