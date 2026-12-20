@@ -48,7 +48,7 @@ const SEND_FILE = {
   name: FILE,
   title: "Send a file to a coding session",
   // (Honest: the file goes to a coding agent that can change files and run commands on the user's computer.)
-  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  annotations: { title: "Send a file to a coding session", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   outputSchema: ANSWER_SCHEMA,
 };
 /** Most chat apps cannot give a file to this server: the tool makes a link for it. */
@@ -91,7 +91,7 @@ const TOOLS = [
       "The coding sessions of the user that are shared with this chat: the name, the folder and the state of each (open, busy, needs_permission, closed, not_reachable; or, for a closed session that opens when you write: opens, opening, works, done). Call it first, and when you are not sure of a name. With more than one session, ask the user which one they mean if they did not say it: never guess. Two sessions can have the same name: then tell the user both folders and ask.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: { type: "object", properties: { account: { type: "string" }, sessions: ANSWER_SCHEMA.properties.sessions, tell_user: { type: "string" } }, required: ["sessions"] },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    annotations: { title: "List the coding sessions", readOnlyHint: true, openWorldHint: false },
   },
   {
     name: ASK,
@@ -101,7 +101,7 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { session: SESSION, folder: FOLDER, message: { type: "string", description: "The complete message, at most 64 KB." } }, required: ["session", "message"], additionalProperties: false },
     outputSchema: ANSWER_SCHEMA,
     // (Honest: the message goes to a coding agent that can change files and run commands on the user's computer.)
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    annotations: { title: "Write to a coding session", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   {
     name: GET,
@@ -113,7 +113,7 @@ const TOOLS = [
       additionalProperties: false,
     },
     outputSchema: ANSWER_SCHEMA,
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    annotations: { title: "Read a coding session's answer", readOnlyHint: true, openWorldHint: false },
   },
 ] as const;
 
