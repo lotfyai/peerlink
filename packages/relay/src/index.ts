@@ -69,7 +69,7 @@ export { Mailbox, Directory };
 // For the chat Worker (packages/chat), through a service binding only.
 export { ChatDoor } from "./chat-entry.ts";
 
-const VERSION = "0.3.3";
+const VERSION = "0.3.4";
 
 /**
  * Which build runs: the protocol number that a helper needs, the commit (the deploy's tag: `wrangler deploy --tag <commit>`,

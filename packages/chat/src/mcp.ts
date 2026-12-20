@@ -6,7 +6,7 @@ import type { Env, Props } from "./door.ts";
 
 export const MODERN = "2026-07-28";
 const LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26"];
-const VERSION = "0.3.3";
+const VERSION = "0.3.4";
 const V_KEY = "io.modelcontextprotocol/protocolVersion";
 const MAX_BODY = 400_000;
 

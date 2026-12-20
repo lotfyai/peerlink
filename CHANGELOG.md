@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4
+
+(0.3.3 was tagged, but its release build failed on a race in a test of the wake service, so it was never published. 0.3.4 is 0.3.3 with that race fixed.)
+
+- **A line typed when a window opens waits for the window to take its session back.** Before, `unshare` in that first moment could answer "could not write anyway" while the share came back a moment later.
+
 ## 0.3.3
 
 - **A chat app connects with a one-time code.** `/peer mcp start` shows a code (8 signs, one time, 10 minutes). In the chat app, add `https://chat.peerlink-cli.com/mcp` (the same address for everyone, also for the connector directories) and type the code at the sign-in. Your own address still works in its place.

@@ -2344,6 +2344,10 @@ export class SessionApp extends PeerApp {
     // (signal.mjs; Claude Code: "continue": false "ends its turn". Note n3 of the third review.)
     const mid = !opts.queued && (this.turnRuns() || (this.turn.tainted && this.turn.access !== "wait" && opts.proof !== true));
     try {
+      // A window that opens takes its session back first (a held one, a keeper restart: WAKE). A line that the person types
+      // in that moment waits for it: "unshare alice" then ends the share that the window just took back, and never answers
+      // "could not write anyway" while the share comes back a moment later.
+      await this.moving;
       // (The tests' own build: a slow command, to see what the person reads then. FORM-007.)
       const slow = testNumber("PEERLINK_TEST_SLOW_MS", 0);
       if (slow > 0 && !opts.queued && !/^(?:peerlink\s+)?status$/i.test(raw.trim())) await new Promise((x) => setTimeout(x, slow));

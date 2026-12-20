@@ -1,7 +1,7 @@
 {
   "name": "@peerlink/chat",
   "description": "peerlink chat door: a Cloudflare Worker (private workspace package). A remote MCP server: a chat app connects one time and reaches the coding sessions that its person shares with it.",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "license": "MIT",
