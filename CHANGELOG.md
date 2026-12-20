@@ -5,6 +5,7 @@
 (0.3.3 was tagged, but its release build failed on a race in a test of the wake service, so it was never published. 0.3.4 is 0.3.3 with that race fixed.)
 
 - **A line typed when a window opens waits for the window to take its session back.** Before, `unshare` in that first moment could answer "could not write anyway" while the share came back a moment later.
+- **A list stays open when a line that waited for the end of a turn goes out.** Before, its answer closed the list that you had opened meanwhile, and the number you typed then found "No list is open".
 
 ## 0.3.3
 

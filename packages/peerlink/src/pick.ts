@@ -103,7 +103,7 @@ function withNotNow(rows: Option[], keep: boolean): Option[] {
 }
 
 /** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
-export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false, show: string | null = null): Promise<{ say: string; listed: boolean }> {
+export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false, show: string | null = null, kept = false): Promise<{ say: string; listed: boolean }> {
   // (One order for every list: the row that changes nothing first. access.ts safeFirst)
   const listed = safeFirst(((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string"));
   // (An agent's list is never chosen by number nor offered as a list: it keeps its own rows.)
@@ -117,7 +117,8 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
     // A question with yes or no: its rows are the list now (yesno.ts), and the list before it closes.
     const asked = await withAnswers(app, r, say, byAgent);
     if (asked !== null) return { say: asked, listed: false };
-    if (!byAgent) await closePicks(app.session);
+    // (`kept`: the answer of a line that waited for the end of a turn. The person can have opened a list meanwhile: it stays.)
+    if (!byAgent && !kept) await closePicks(app.session);
     return { say, listed: false };
   }
   // A text that the person typed already ("Who gets "hi"?"): the list keeps it, and the number alone sends it.

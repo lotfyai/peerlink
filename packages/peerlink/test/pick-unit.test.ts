@@ -61,6 +61,17 @@ describe("a list of the helper", () => {
     expect((await picks())["ep-unit"]).toMatchObject({ words: true, then: ["no", "yes"], labels: ["No: Eve is not me. Nothing changes", "Yes: Eve is me (It's me)"] });
   });
 
+  it("the answer of a line that waited for the end of a turn keeps the list that the person opened meanwhile", async () => {
+    const { withNumbers, fromNumber } = await import("../src/pick.ts");
+    await withNumbers(app, { choose: { options: rows(2) } }, "Which one?");
+    // The kept line goes out at the end of the turn, and its answer is no list: the open list stays.
+    await withNumbers(app, {}, "✓ Sent to sara", false, null, true);
+    expect(await fromNumber(app, "2")).toBe("files on c1");
+    // A line typed now, with no list in its answer, closes it as before.
+    await withNumbers(app, {}, "✓ Done");
+    await expect(fromNumber(app, "2")).rejects.toThrow("No list is open in this session");
+  });
+
   it("one order for every list: the row that changes nothing comes first, also when its maker put it last (access.ts safeFirst)", async () => {
     const { withNumbers } = await import("../src/pick.ts");
     const r = await withNumbers(app, { choose: { options: [{ label: "Keep both", then: "save a as a-2" }, { label: "Replace a", then: "save a over a" }, { label: "Not now", then: "not now save a" }] } }, "a is here already");
