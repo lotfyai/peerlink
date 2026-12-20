@@ -50,7 +50,7 @@ const ICON = {
 const LOCKUP =
   '<a class="lockup" href="https://peerlink-cli.com" aria-label="peerlink">peer<svg width="34" height="25" viewBox="10 30 100 60" aria-hidden="true"><path d="M22 38 L44 60 L22 82" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><path d="M98 38 L76 60 L98 82" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><circle cx="60" cy="60" r="7" fill="#1D7CF2"/></svg>link</a>';
 const FOOTER =
-  '<footer><a href="https://peerlink-cli.com">peerlink-cli.com</a><a href="https://peerlink-cli.com/privacy">Privacy</a><a href="https://github.com/lotfyai/peerlink/blob/main/docs/GUIDE.md#chat-apps-peer-mcp">Help</a></footer>';
+  '<footer><a href="https://peerlink-cli.com">peerlink-cli.com</a><a href="https://peerlink-cli.com/privacy">Privacy</a><a href="https://peerlink-cli.com/terms">Terms</a><a href="https://github.com/lotfyai/peerlink/blob/main/docs/GUIDE.md#chat-apps-peer-mcp">Help</a></footer>';
 
 /** One page: the logo, one card with `body`, and the footer. `extraStyle`: more rules for this page. */
 const shell = (title: string, body: string, opts: { head?: string; extraStyle?: string; tail?: string } = {}): string =>
