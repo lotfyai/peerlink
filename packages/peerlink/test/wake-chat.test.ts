@@ -18,7 +18,7 @@ import { WakeService } from "../src/service-core.ts";
 import { WAKE_PROMPT } from "../src/wake.ts";
 import { loadWake } from "../src/wake-store.ts";
 import { CHATGPT, CLAUDE, ChatApp, askSession, getAnswer, listSessions } from "./fixtures/chat-app.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, lastChatUrl, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -136,7 +136,8 @@ beforeAll(async () => {
   if (/To answer: peerlink yes/.test(await typed(bob, "username wcbob"))) await typed(bob, "yes");
   // 1. Connect Claude one time, and share this session with it: "It's me".
   const started = await typed(bob, "mcp start");
-  const url = /https?:\/\/\S+\/m\/[A-Za-z0-9_-]{22}/.exec(started)![0];
+  expect(started).toContain("Add peerlink in your chat app");
+  const url = await lastChatUrl(home);
   claude = new ChatApp(url, CLAUDE);
   expect(await claude.connect()).toBe(true);
   claudeId = (await until(() => chatIds()[0] ?? ""))!;
@@ -189,7 +190,8 @@ describe("wake meets the chat app (the join of nd-chat and wake)", () => {
   it("5. an app that is asked first gets no run: the closed session is closed for it", async () => {
     // A second chat app, connected in a new window of the same conversation and shared "Ask first"; then the window closes.
     bob = await startPeer(home, "", env({ CLAUDE_CODE_SESSION_ID: conv }));
-    const url = /https?:\/\/\S+\/m\/[A-Za-z0-9_-]{22}/.exec(await typed(bob, "mcp start"))![0];
+    await typed(bob, "mcp start");
+    const url = await lastChatUrl(home);
     const gpt = new ChatApp(url, CHATGPT);
     expect(await gpt.connect()).toBe(true);
     await until(() => chatIds().length === 2);

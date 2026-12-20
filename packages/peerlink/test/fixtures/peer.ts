@@ -22,6 +22,15 @@ export const ChannelEvent = z.object({
 });
 export type Event = { content: string; meta: Record<string, string> };
 
+/**
+ * The person's own chat address of the last "mcp start" in this home: the screen shows the one-time code of the shared
+ * address, and chat.json keeps the address itself.
+ */
+export async function lastChatUrl(home: string): Promise<string> {
+  const f = JSON.parse(await fs.readFile(path.join(home, "chat.json"), "utf8")) as { apps: Record<string, { url: string; until: number }> };
+  return Object.values(f.apps).sort((a, b) => b.until - a.until)[0]!.url;
+}
+
 export async function newHome(label: string): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), `pl-${label}-`));
 }

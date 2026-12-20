@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChatApp } from "./fixtures/chat-app.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, lastChatUrl, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("0000000049454e44ae426082", "hex")]);
@@ -48,7 +48,8 @@ const chatFile = async (): Promise<{ apps: Record<string, { key: string; name: s
 /** "peerlink mcp start", then Connect on the page; the name of the new chat app. */
 async function connect(): Promise<{ app: ChatApp; name: string }> {
   const before = Object.values((await chatFile()).apps).filter((a) => a.key).length;
-  const app = new ChatApp(/https?:\/\/\S+\/m\/[A-Za-z0-9_-]{22}/.exec(await typed("mcp start"))![0]);
+  await typed("mcp start");
+  const app = new ChatApp(await lastChatUrl(home));
   expect(await app.connect()).toBe(true);
   const name = await until(async () => Object.values((await chatFile()).apps).filter((a) => a.key).at(before)?.name);
   return { app, name };
