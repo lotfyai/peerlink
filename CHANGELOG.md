@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+- **A chat app connects with a one-time code.** `/peer mcp start` shows a code (8 signs, one time, 10 minutes). In the chat app, add `https://chat.peerlink-cli.com/mcp` (the same address for everyone, also for the connector directories) and type the code at the sign-in. Your own address still works in its place.
+- The status line keeps your own line when your status line command does not read its input.
+
 ## 0.3.2
 
 The release of 0.3.1, with one change: npm does not have version 0.3 yet, so every line that sets up or repairs peerlink takes it from its website. Install: `npx -y https://peerlink-cli.com setup`.

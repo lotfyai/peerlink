@@ -130,7 +130,9 @@ describe("connect one time, share a session of each agent", () => {
       sessions.set(name, p);
     }
     // ONE connection, made in the Claude Code session.
-    const url = /https?:\/\/\S+\/m\/[A-Za-z0-9_-]{22}/.exec(await typed(sessions.get("Claude Code")!, "mcp start"))![0];
+    // (The screen shows the one-time code; chat.json keeps the person's own address.)
+    await typed(sessions.get("Claude Code")!, "mcp start");
+    const url = Object.values((JSON.parse(await fs.readFile(path.join(home, "chat.json"), "utf8")) as { apps: Record<string, { url: string; until: number }> }).apps).sort((a, b) => b.until - a.until)[0]!.url;
     claude = new ChatApp(url);
     expect(await claude.connect()).toBe(true);
     for (let i = 0; i < 200 && !(await connectedApps()).length; i++) await new Promise((r) => setTimeout(r, 50));

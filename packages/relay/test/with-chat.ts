@@ -12,7 +12,7 @@ export default {
   async fetch(req: Request<unknown, IncomingRequestCfProperties>, env: Env & { OAUTH_KV: KVNamespace }, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     // (The relay's own file addresses begin with a code, "/f/pl-...".)
-    if (!/^\/(?:m\/|s\/|f\/[A-Za-z0-9_-]{22}(?:\/|$)|authorize|oauth\/|\.well-known\/oauth)/.test(url.pathname)) return relay.fetch(req, env, ctx);
+    if (!/^\/(?:m\/|s\/|mcp$|code$|f\/[A-Za-z0-9_-]{22}(?:\/|$)|authorize|oauth\/|\.well-known\/oauth)/.test(url.pathname)) return relay.fetch(req, env, ctx);
     const chatEnv = { OAUTH_KV: env.OAUTH_KV, ISSUER: url.origin, RELAY: new ChatDoor(ctx, env), WAIT_MS: (env as unknown as { CHAT_WAIT_MS?: string }).CHAT_WAIT_MS } as unknown as ChatEnv;
     return chat.fetch(req, chatEnv, ctx);
   },

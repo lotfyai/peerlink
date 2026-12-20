@@ -172,21 +172,44 @@ async function start(app: SessionApp, row: ChatRow | null): Promise<Record<strin
   await changeChat((f) => {
     if (f.apps[id]) f.apps[id]!.url = url;
   });
-  const copied = await copyToClipboard(url);
+  // The one-time code of the shared address (the directory listings of Claude and ChatGPT): the person types it at the
+  // sign-in. A chat server that does not answer: the person's own address, as before.
+  const code = await codeFor(chat, addr);
+  const shared = `${chat}/mcp`;
+  const copied = await copyToClipboard(code ?? url);
   // (The name in Claude's dialog is the account, never a session: one connector reaches every session that is shared with it.)
   const account = (await loadState()).username ?? "";
   // Somebody else can have been faster with the address of the last start: who connected a short time ago?
   const recent = apps.filter((a) => Date.now() - (a.connected ?? 0) < JUST_NOW_MS).sort((x, y) => (y.connected ?? 0) - (x.connected ?? 0))[0];
   // The facts as rows; the one line under them is the security fact (no end-to-end encryption).
   const rows: Row[] = [
-    ["Address", url],
-    ["In Claude", claudeLink(url, account)],
-    ["In ChatGPT", "chatgpt.com/plugins > + > Add custom MCP server"],
+    ...(code
+      ? ([
+          ["Code", code],
+          ["In Claude", claudeLink(shared, account)],
+          ["In ChatGPT", `chatgpt.com/plugins > + > Add custom MCP server: ${shared}`],
+        ] as Row[])
+      : ([
+          ["Address", url],
+          ["In Claude", claudeLink(url, account)],
+          ["In ChatGPT", "chatgpt.com/plugins > + > Add custom MCP server"],
+        ] as Row[])),
     ["It lets in", "one chat app, one time, in the next 10 minutes"],
     row ? ["It gets", `"${app.sessionLabel}" (${rowLabel(row)})`] : ["It reaches", "no session until you share one with it"],
     ["Last sign-in", recent ? `${recent.name}, ${Math.max(1, Math.round((Date.now() - (recent.connected ?? 0)) / 60_000))} min ago. Not you? ${cmd(`mcp stop ${recent.name}`)}` : null],
   ];
-  return { say: answer(`Add peerlink in your chat app${copied ? `   ${done("address copied")}` : ""}`, { facts: rows, notes: [NO_ENCRYPTION] }) };
+  return { say: answer(`Add peerlink in your chat app${copied ? `   ${done(code ? "code copied" : "address copied")}` : ""}`, { facts: rows, notes: [NO_ENCRYPTION] }) };
+}
+
+/** The chat server's one-time code for a new address (8 signs, XXXX-XXXX), or null when it does not give one. */
+async function codeFor(chat: string, addr: string): Promise<string | null> {
+  try {
+    const r = await fetch(`${chat}/code`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ addr }), signal: AbortSignal.timeout(8000) });
+    const j = (await r.json().catch(() => null)) as { code?: unknown } | null;
+    return r.ok && typeof j?.code === "string" && /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(j.code) ? j.code : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Tell the chat server to delete the sign-in records of an address that was stopped. false: it did not answer (the address waits for the next try). */

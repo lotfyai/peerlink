@@ -31,7 +31,8 @@ const prompt = (p: Peer, said: string) => p.signal({ event: "UserPromptSubmit", 
 /** The turn that a message of a chat app starts. */
 const turn = (p: Peer, e: { meta: Record<string, string> }) => p.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, exact: true, from: e.meta.from_name, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
 const ends = (p: Peer, last = "ok") => p.signal({ event: "Stop", last });
-const urlIn = (say: string): string => /https?:\/\/\S+\/m\/[A-Za-z0-9_-]{22}/.exec(say)![0];
+/** The person's own address of the last start: the screen shows the one-time code, and chat.json keeps the address. */
+const lastUrl = async (): Promise<string> => Object.values((await chatFile()).apps).sort((a, b) => b.until - a.until)[0]!.url;
 const json = async <T>(name: string, empty: T): Promise<T> => JSON.parse(await fs.readFile(path.join(home, name), "utf8").catch(() => JSON.stringify(empty))) as T;
 type App = { url: string; name: string; host: string; key: string; until: number; connected?: number; first?: { session: string; row: string } };
 const chatFile = () => json<{ apps: Record<string, App> }>("chat.json", { apps: {} });
@@ -49,7 +50,8 @@ async function until<T>(get: () => Promise<T | undefined | false | null>, what =
 /** "peerlink mcp start [row]" typed in a session; a chat app signs in; Connect is pressed. Returns the app and its name here. */
 async function connect(p: Peer, redirect = CLAUDE, row = ""): Promise<{ app: ChatApp; name: string; url: string }> {
   const before = (await connected()).map((a) => a.id);
-  const url = urlIn(await typed(p, `mcp start${row ? ` ${row}` : ""}`));
+  await typed(p, `mcp start${row ? ` ${row}` : ""}`);
+  const url = await lastUrl();
   const app = new ChatApp(url, redirect);
   expect(await app.connect()).toBe(true);
   const a = await until(async () => (await connected()).find((x) => !before.includes(x.id)), "the notice with the key");
@@ -122,16 +124,22 @@ describe("connect one time", () => {
   it("start: a fresh address, no session", async () => {
     expect(await typed(shop, "mcp")).toBe("No chat app is connected\n\n  To connect one: peerlink mcp start");
     const say = await typed(shop, "mcp start");
-    url = urlIn(say);
+    url = await lastUrl();
     // 128 random bits, made on this computer.
     expect(/\/m\/([A-Za-z0-9_-]+)$/.exec(url)![1]).toHaveLength(22);
-    // "no clipboard": the address is on the screen without "address copied".
-    expect(say.split("\n").slice(0, 3)).toEqual(["Add peerlink in your chat app", "", `  Address:      ${url}`]);
+    // "no clipboard": the one-time code is on the screen without "code copied"; the shared address is in the two links.
+    const shared = `${new URL(url).origin}/mcp`;
+    const lines = say.split("\n");
+    expect(lines.slice(0, 2)).toEqual(["Add peerlink in your chat app", ""]);
+    expect(lines[2]).toMatch(/^ {2}Code: +[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+    expect(say).not.toContain(url);
     expect(say).toMatch(/\n {2}It lets in: +one chat app, one time, in the next 10 minutes\n {2}It reaches: +no session until you share one with it\n\n {2}Not end-to-end encrypted: our server and the chat company can read it\.$/);
-    expect(say).toMatch(/\n {2}In ChatGPT: +chatgpt\.com\/plugins > \+ > Add custom MCP server\n/);
-    // "the link names the account": never a session.
+    expect(say).toContain(`\n  In ChatGPT:   chatgpt.com/plugins > + > Add custom MCP server: ${shared}\n`);
+    // "the link names the account": never a session. It names the shared address: the code says whose it is.
     const link = new URL(/https:\/\/claude\.ai\/\S+/.exec(say)![0]);
-    expect([link.pathname, link.searchParams.get("modal"), link.searchParams.get("connectorName"), link.searchParams.get("connectorUrl")]).toEqual(["/customize/connectors", "add-custom-connector", "peerlink omar", url]);
+    expect([link.pathname, link.searchParams.get("modal"), link.searchParams.get("connectorName"), link.searchParams.get("connectorUrl")]).toEqual(["/customize/connectors", "add-custom-connector", "peerlink omar", shared]);
+    // The shared address asks for that code at its sign-in (the whole flow: packages/chat/test/shared-address.test.ts).
+    expect((await new ChatApp(shared, CLAUDE).begin()).html).toContain('<label for="code">Code or address</label>');
     expect(say).not.toMatch(/shop/);
     // No session is shared, and no key is here yet.
     expect((await endpoint("shop")).chats).toBeUndefined();
@@ -140,7 +148,8 @@ describe("connect one time", () => {
   });
 
   it("start two times", async () => {
-    const second = urlIn(await typed(shop, "mcp start"));
+    await typed(shop, "mcp start");
+    const second = await lastUrl();
     expect(second).not.toBe(url);
     // One fresh address waits at a time: the first one is closed at once.
     const late = await new ChatApp(url).begin();
@@ -679,7 +688,7 @@ describe("more than one chat app, and the end", () => {
     const say = await typed(payments, "mcp start it's me");
     expect(say).toMatch(/\n {2}It gets: +"payments" \(It's me\)\n/);
     expect(say).not.toContain("reaches no session until");
-    const url = urlIn(say);
+    const url = await lastUrl();
     const app = new ChatApp(url, CHATGPT);
     const page = await app.begin();
     // The page says what the app gets, and not "It reaches no coding session now".

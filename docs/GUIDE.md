@@ -121,8 +121,8 @@ What the official pages of the chat companies say (read 2026-12-18; peerlink did
 
 **You connect a chat app one time. After that you share sessions with it, like with a person.**
 
-1. In any session, type `/peer mcp start`. You get an address, and a link for Claude.
-2. Claude: open the link, then press **Add** and **Connect**. ChatGPT: open [chatgpt.com/plugins](https://chatgpt.com/plugins), press **+** and **Add custom MCP server**, paste the address, and press **Connect** on our page.
+1. In any session, type `/peer mcp start`. You get a one-time code (it works once, for 10 minutes), and a link for Claude.
+2. Claude: open the link, then press **Add** and **Connect**, and type the code on our page. ChatGPT: open [chatgpt.com/plugins](https://chatgpt.com/plugins), press **+** and **Add custom MCP server**, add `https://chat.peerlink-cli.com/mcp`, press **Connect**, and type the code on our page. (Your own address, `https://chat.peerlink-cli.com/m/...`, works in place of the code: paste it there, or add it as the server address.)
 3. The session says in one line that `claude chat` is connected, and the bar shows `new: claude chat` for 10 minutes. Was it not you? Type `/peer mcp stop claude chat`.
 4. In each session that the chat app must reach, type `/peer share claude chat`, and choose one of the three rows: **Ask first** (you see each message and say yes or no), **Always allow** (the chat app may give work), **It's me** (your own chat app). In one line: `peerlink share with claude chat it's me`.
 
@@ -180,7 +180,7 @@ steps:
       PEERLINK_HOOK_KEY: <your public key>
       PEERLINK_HOOK_STATUS: ${{ job.status }}
     # One fixed version of peerlink. To update it, change the number.
-    run: npx -y peerlink-cli@0.3.2 hook send --wait 60
+    run: npx -y peerlink-cli@0.3.3 hook send --wait 60
 ```
 
 The step runs peerlink's own sender. It seals the event for your public key on GitHub's computer, so the peerlink server cannot read it. GitHub signs an identity token for each run ([OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)), and your helper checks that it comes from your repository and was made for this URL and this one event. Nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send a status (`PEERLINK_HOOK_STATUS`) and a short text (`PEERLINK_HOOK_TEXT`); a pull request from a fork gets no token from GitHub, so nothing arrives for it. To send a file too, for example a test report, add `--file report.xml` to the last line. `continue-on-error` keeps your job green when the session is closed.
