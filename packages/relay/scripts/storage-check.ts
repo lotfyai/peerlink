@@ -104,6 +104,7 @@ export const MAY_STAY: Record<string, Record<string, string>> = {
   "directory.left_codes": { code: "code", keys: "hash|short" },
   "directory.ip_codes": { k: "hash|short", n: N, day: S },
   "directory.usage": { day: S, data: "plain-json", alerted: N },
+  "directory.people": { k: S, n: N, since: S },
   "directory.emails": { exact: "hash", base: "hash", person: "code", key_version: N, state: S, at: N, until: N, prev: "hash" },
   "directory.mails_to": { base: "hash", at: N },
   "directory.email_key": { id: N, check_hash: "hash" },

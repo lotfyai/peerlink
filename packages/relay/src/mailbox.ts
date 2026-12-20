@@ -582,7 +582,8 @@ export class MailboxBase extends DurableObject<Env> {
     this.setMeta("box_pk", box_pk);
     this.setMeta("created", String(Date.now()));
     this.keyCache = undefined;
-    this.count("sign_ups", 1, 10);
+    // (Every sign-up is told, weight 1: /stats shows the exact number of people, never who.)
+    this.count("sign_ups", 1, 1);
     return { code, created: true, since: this.since() };
   }
 
@@ -1118,6 +1119,8 @@ export class MailboxBase extends DurableObject<Env> {
    */
   private async unregister(forget = false): Promise<{ deleted: true }> {
     const me = this.requireKeys();
+    // (Told while this account is still open: /stats counts the people who left, a number only.)
+    this.count("left", 1, 1);
     await this.onLeaving().catch((e) => console.warn("share entries not taken back", (e as Error).message));
     for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) await this.forgetHooks(h.hash, h.prev_hash);
     for (const { hash } of this.sql.exec<{ hash: string }>("SELECT hash FROM invites UNION SELECT hash FROM invites_used").toArray()) await again(async () => addresses(this.env, hash).deleteInvite(hash));

@@ -4,7 +4,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { fromB64, fromUtf8, openSealBox, registerMessage, toB64, utcDayForTest, type SystemPlain } from "./abuse-helpers.ts";
 import type { Mailbox } from "../src/presence.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedGet, solvePow } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedGet, signedPost, solvePow } from "./helpers.ts";
 import { OP_BOX_SK, OP_CODE, OP_SIGN_SK } from "./operator.ts";
 import { errorResponse, ipHash, limitsFromEnv } from "../src/util.ts";
 import { DEFAULT_LIMITS, type Limits } from "@peerlink/protocol";
@@ -177,6 +177,39 @@ describe("/stats", () => {
     expect(s.budget).toMatchObject({ step: 0, per: "month", usd: 0 });
     // OPERATOR_CODE names a code that never signed up: nobody is told, and the Directory learns it (it writes a log line).
     expect(await env.MAILBOX.getByName(newClient().code).operatorNotice("usage_alert", "x", {})).toBe(false);
+  });
+
+  it("people: every sign-up and every deleted account is counted exactly, a number only, today and in all", async () => {
+    const op = newClient({ signSk: OP_SIGN_SK, boxSk: OP_BOX_SK });
+    await register(op);
+    type People = { sign_ups_today: number; left_today: number; sign_ups_total: number; left_total: number; counted_since: string | null };
+    const people = async (): Promise<People> => ((await (await signedGet(op, "/stats")).json()) as { people: People }).people;
+    const until = async (ok: (p: People) => boolean): Promise<People> => {
+      for (let i = 0; i < 100; i++) {
+        const p = await people();
+        if (ok(p)) return p;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return people();
+    };
+    const before = await until((p) => p.sign_ups_total > 0);
+    const a = newClient();
+    const b = newClient();
+    await register(a);
+    await register(b);
+    const after = await until((p) => p.sign_ups_total >= before.sign_ups_total + 2);
+    expect(after.sign_ups_total).toBe(before.sign_ups_total + 2);
+    expect(after.sign_ups_today).toBeGreaterThanOrEqual(2);
+    expect(after.counted_since).toBe(utcDayForTest());
+    // The same sign-up again (the same keys) is no new person.
+    await register(a);
+    expect((await people()).sign_ups_total).toBe(after.sign_ups_total);
+    expect((await signedPost(b, "/op", { op: "unregister", args: {} })).status).toBe(200);
+    const gone = await until((p) => p.left_total >= before.left_total + 1);
+    expect(gone.left_total).toBe(before.left_total + 1);
+    expect(gone.left_today).toBeGreaterThanOrEqual(1);
+    // Numbers only: nothing in the report names a person.
+    expect(JSON.stringify(await people())).not.toContain(a.code);
   });
 
   it("S8: an alert while the operator is offline waits as numbers and short words only (no text, nothing in envelopes) and comes at the login", async () => {

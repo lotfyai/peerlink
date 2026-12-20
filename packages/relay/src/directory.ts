@@ -30,6 +30,8 @@ const POW_SLACK_CODES = 1;
 
 export interface Stats {
   day: string;
+  /** Exact: every sign-up and every deleted account (peerlink uninstall), today and since counted_since. Numbers only. */
+  people: { sign_ups_today: number; left_today: number; sign_ups_total: number; left_total: number; counted_since: string | null };
   counters: Counters;
   plan: Plan;
   /** Of one day: the Free plan's hard limits, or a day's share of what the Paid plan includes. */
@@ -129,7 +131,10 @@ export class Directory extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS left_codes (code TEXT PRIMARY KEY, keys TEXT NOT NULL) WITHOUT ROWID;`);
     // (A day's counts: the first count of a new day deletes the old ones.)
     if (of("i-", "st")) this.sql.exec(`CREATE TABLE IF NOT EXISTS ip_codes (k TEXT PRIMARY KEY, n INTEGER NOT NULL, day TEXT NOT NULL) WITHOUT ROWID;`);
-    if (of("st")) this.sql.exec(`CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, data TEXT NOT NULL, alerted INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;`);
+    if (of("st"))
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, data TEXT NOT NULL, alerted INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS people (k TEXT PRIMARY KEY, n INTEGER NOT NULL, since TEXT NOT NULL) WITHOUT ROWID;`);
     if (this.shard === GLOBAL)
       this.sql.exec(`
         CREATE INDEX IF NOT EXISTS usernames_code ON usernames (code);
@@ -685,6 +690,10 @@ export class Directory extends DurableObject<Env> {
     const crossed = DAY_ALERTS.filter((l) => max >= l && alerted < l).pop();
     if (crossed) alerted = crossed;
     this.sql.exec("INSERT INTO usage (day, data, alerted) VALUES (?, ?, ?) ON CONFLICT(day) DO UPDATE SET data = excluded.data, alerted = excluded.alerted", day, JSON.stringify(data), alerted);
+    // The people, in all: two numbers that no day deletes (every sign-up and every deleted account is told, one by one).
+    // A number only, never who.
+    for (const k of ["sign_ups", "left"] as const)
+      if (deltas[k]) this.sql.exec("INSERT INTO people (k, n, since) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = n + excluded.n", k, deltas[k], day);
     // (The sum of the month needs 31 days.)
     if (!row) this.sql.exec("DELETE FROM usage WHERE day < ?", utcDay(Date.now() - 62 * DAY_MS));
     if (crossed) {
@@ -729,13 +738,23 @@ export class Directory extends DurableObject<Env> {
   stats(day: string): Stats {
     const row = this.sql.exec<{ data: string }>("SELECT data FROM usage WHERE day = ?", day).toArray()[0];
     const counters: Counters = row ? (JSON.parse(row.data) as Counters) : {};
+    const all = new Map(this.sql.exec<{ k: string; n: number; since: string }>("SELECT k, n, since FROM people").toArray().map((r) => [r.k, r]));
+    const signUps = all.get("sign_ups")?.n ?? 0;
+    const left = all.get("left")?.n ?? 0;
     return {
       day,
+      people: {
+        sign_ups_today: counters.sign_ups ?? 0,
+        left_today: counters.left ?? 0,
+        sign_ups_total: signUps,
+        left_total: left,
+        counted_since: all.get("sign_ups")?.since ?? all.get("left")?.since ?? null,
+      },
       counters,
       plan: planOf(this.env),
       percent_of_plan: percentages(counters, planOf(this.env)),
       budget: this.level(),
-      note: "Approximate: the Durable Objects report only a sample of what they do (1 of STATS_EVERY), and so does the Worker.",
+      note: "Approximate counters: the Durable Objects report only a sample of what they do (1 of STATS_EVERY), and so does the Worker. people is exact.",
     };
   }
 }
