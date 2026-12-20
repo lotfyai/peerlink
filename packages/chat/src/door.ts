@@ -103,6 +103,8 @@ export interface Env {
   ISSUER: string;
   /** Tests only: how long a call waits for an answer, in milliseconds (the real time is 45 seconds). */
   WAIT_MS?: string;
+  /** The sign-in code of the review account (review.ts), a Worker secret. Not set: there is no review account. */
+  REVIEW_CODE?: string;
 }
 
 /**
@@ -117,6 +119,8 @@ export interface Props {
   key: string;
   /** The owner's public key (base64): a message is sealed to it. New keys of the owner end every connection, so it never changes under a token. */
   pk: string;
+  /** The review account (review.ts): sample sessions of this Worker, never the relay. */
+  review?: true;
 }
 
 export const ADDR = CHAT_ADDR_RE;

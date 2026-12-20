@@ -134,10 +134,10 @@ export const codePage = (w: Who, handle: string, headers: Headers, wrong = false
   );
 
 /** The app is in. The page goes back to the app by itself after a few seconds: the next step stays readable until then. */
-export const connectedPage = (w: Who, first: { session: string; row: "ask" | "always" | "me" } | null, next: string, headers: Headers): Response =>
+export const connectedPage = (w: Who, first: { session: string; row: "ask" | "always" | "me" } | null, next: string, headers: Headers, review = false): Response =>
   page(
     `${shownName(w)} is connected`,
-    `<div class="badge ok">${ICON.checkBig}</div><h1>${esc(shownName(w))} is connected</h1><p>${gets(first, true)}</p><p>The coding session shows it too, with the name <strong>${esc(w.sender)}</strong>.</p>${first ? "" : `<div class="next"><p>To let it write to a session, type in that session:</p><code class="cmd">/peer share ${esc(w.sender)}</code></div>`}<a class="btn" href="${esc(next)}">Back to ${esc(shownName(w))}</a><p class="hint" style="text-align:center;margin-bottom:0">${esc(shownName(w))} opens again by itself in a moment.</p>`,
+    `<div class="badge ok">${ICON.checkBig}</div><h1>${esc(shownName(w))} is connected</h1>${review ? `<p>This is the peerlink review account. Its three sample sessions are shared with ${esc(shownName(w))} already. They change no files.</p>` : `<p>${gets(first, true)}</p><p>The coding session shows it too, with the name <strong>${esc(w.sender)}</strong>.</p>`}${first || review ? "" : `<div class="next"><p>To let it write to a session, type in that session:</p><code class="cmd">/peer share ${esc(w.sender)}</code></div>`}<a class="btn" href="${esc(next)}">Back to ${esc(shownName(w))}</a><p class="hint" style="text-align:center;margin-bottom:0">${esc(shownName(w))} opens again by itself in a moment.</p>`,
     headers,
     200,
     next,

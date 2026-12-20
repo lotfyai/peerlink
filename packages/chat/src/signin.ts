@@ -6,6 +6,7 @@ import { AuthorizationError, CimdFetchError, OAuthAuthorizationServer } from "@c
 import { chatAppName, knownChatHost, openChatFirst, type ChatFirst } from "@peerlink/protocol";
 import { ADDR, addrOf, addrUrl, hashOf, newApp, sharedUrl, type AddrInfo, type Env, type Props } from "./door.ts";
 import { addrOfTyped } from "./code.ts";
+import { REVIEW_ADDR, isReviewCode } from "./review.ts";
 import { askPage, codePage, connectedPage, endPage, type Who } from "./page.ts";
 
 export const SCOPE = "session";
@@ -150,8 +151,17 @@ async function start(req: Request, env: Env): Promise<Response> {
   let addr = shared ? null : addrOf(env, ok.request.resource ?? null);
   let use = async (): Promise<void> => {};
   if (shared) {
+    const said = String(form.get("code") ?? "").slice(0, 200);
+    // The review account (review.ts): only the sample sessions of this Worker. No relay, no person's account.
+    if (isReviewCode(env, said)) {
+      const oauth = server(env, null).getOAuthApi(env);
+      const who = whoIs(await oauth.describeConsent(ok.request));
+      const props: Props = { addr: REVIEW_ADDR, app: "review", key: "", pk: "", review: true };
+      const { redirectTo } = await oauth.completeAuthorization({ request: ok.request, userId: hashOf(REVIEW_ADDR), metadata: { app: "review" }, scope: ok.request.scope, props, revokeExistingGrants: false });
+      return connectedPage(who, null, redirectTo, ok.headers, true);
+    }
     // The code or the address that the person typed. Nothing: the page again, with a new handle (the old one is used).
-    const typed = await addrOfTyped(env, String(form.get("code") ?? "").slice(0, 200));
+    const typed = await addrOfTyped(env, said);
     if (!typed) {
       const oauth = server(env, null).getOAuthApi(env);
       const again = await oauth.beginConsent(ok.request);

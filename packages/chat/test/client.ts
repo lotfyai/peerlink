@@ -17,6 +17,8 @@ export class ChatApp {
   rl?: RateLimit;
   /** How long a call waits for an answer here (the real time is 45 seconds). */
   waitMs = 400;
+  /** More of the Worker's settings (a test sets REVIEW_CODE). */
+  more: Partial<Env> = {};
   constructor(
     readonly url: string,
     private relay: Relay,
@@ -25,7 +27,7 @@ export class ChatApp {
   ) {}
 
   env(): Env {
-    return { OAUTH_KV: (testEnv as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV, RELAY: this.relay, ISSUER, WAIT_MS: String(this.waitMs), ...(this.rl ? { RL: this.rl } : {}) };
+    return { OAUTH_KV: (testEnv as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV, RELAY: this.relay, ISSUER, WAIT_MS: String(this.waitMs), ...(this.rl ? { RL: this.rl } : {}), ...this.more };
   }
 
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {

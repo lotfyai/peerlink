@@ -8,6 +8,7 @@
 import { CHAT_TOOLS, FILE_KINDS_TEXT, chatMessageId, equalName, chatProof, fromB64, fromB64url, lockForPage, outsideFileName, sealCheckedFile, splitChatMessageId, toB64, ulid, unlockCheckedFile, type ChatPlain } from "@peerlink/protocol";
 import { fetchFromChat, linkRefusal } from "./files.ts";
 import { authOf, cleanFolder, cleanName, hashOf, nameOf, newLink, openAnswer, sameHolds, sealFor, tagOf, type Env, type Props, type ReadAnswer, type SendAnswer, type SessionState, type SharedSession } from "./door.ts";
+import { NEWEST, REVIEW_ACCOUNT, SAMPLE_NOTE, SAMPLE_SESSIONS, kindOf, reviewId, sampleAnswer, splitReviewId, type Kind, type SampleSession } from "./review.ts";
 
 /** Chat apps cut a call that takes too long (one measured 60 seconds): the answer comes before that. */
 export const WAIT_MS = 45_000;
@@ -94,7 +95,7 @@ const TOOLS = [
       "The user's coding sessions that are shared with this chat: the name, the folder and the state of each (open, busy, needs_permission, closed, not_reachable; for a closed session that opens on a message: opens, opening, works, done). Two sessions can have the same name; their folders differ.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: { type: "object", properties: { account: { type: "string" }, sessions: ANSWER_SCHEMA.properties.sessions, tell_user: { type: "string" } }, required: ["sessions"] },
-    annotations: { title: "List the coding sessions", readOnlyHint: true, openWorldHint: false },
+    annotations: { title: "List the coding sessions", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
     name: ASK,
@@ -116,7 +117,7 @@ const TOOLS = [
       additionalProperties: false,
     },
     outputSchema: ANSWER_SCHEMA,
-    annotations: { title: "Read a coding session's answer", readOnlyHint: true, openWorldHint: false },
+    annotations: { title: "Read a coding session's answer", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
 ] as const;
 
@@ -344,6 +345,7 @@ const tooLong = (text: string): boolean => new TextEncoder().encode(text).length
 
 /** `ms`: how long to wait (tests take less). Throws what the relay says. A file that the session gave goes in as content. */
 export async function callTool(env: Env, p: Props, name: string, args: Record<string, unknown>, gone: AbortSignal, ms = WAIT_MS): Promise<ToolResult | null> {
+  if (p.review) return reviewAnswer(name, args);
   const out = await answerOf(env, p, name, args, gone, ms);
   return out && !out.isError ? withFiles(env, out) : out;
 }
@@ -449,6 +451,68 @@ async function sendFile(env: Env, p: Props, args: Record<string, unknown>, ms: n
     if (no) return failed(`${no.text} Nothing was sent.`);
     throw e;
   }
+}
+
+// ---------------------------------------------------------------- the review account (review.ts): sample sessions, no relay
+
+const sampleRows = (): Listed[] => SAMPLE_SESSIONS.map((s) => ({ session: s.session, folder: s.folder, state: s.open ? "open" : "closed" }));
+const sampleText = (): string => SAMPLE_SESSIONS.map((s) => `${s.session} in ${s.folder} (${s.open ? "open" : "closed"})`).join(", ");
+const SAMPLES_NOTE = "These are the sample sessions of the peerlink review account: they change no files.";
+
+function sampleNotShared(said: string): ToolResult {
+  const what = said ? `No coding session with the name "${said}" is shared with this chat app.` : "No coding session was named.";
+  const text = `Nothing was sent. ${what} Shared: ${sampleText()}.`;
+  return { content: [{ type: "text", text }], structuredContent: { state: "not_shared", account: REVIEW_ACCOUNT, tell_user: text, sessions: sampleRows() } };
+}
+/** The sample session that a call names; or the result for a name that is not shared, or for the closed one. */
+function sampleOf(args: Record<string, unknown>, closedSay: string): SampleSession | ToolResult {
+  const n = target(args);
+  const s = n ? SAMPLE_SESSIONS.find((x) => equalName(x.session) === equalName(n.name)) : undefined;
+  if (!s) return sampleNotShared(n?.name ?? "");
+  if (!s.open) return says({ name: s.session, folder: s.folder }, REVIEW_ACCOUNT, "closed", undefined, closedSay);
+  return s;
+}
+const sampled = (s: SampleSession, kind: Kind, answer: string, more = ""): ToolResult =>
+  result({ ...about({ name: s.session, folder: s.folder }, REVIEW_ACCOUNT, "answered", reviewId(s.session, kind)), answer, tell_user: `${SAMPLE_NOTE}${more}` });
+
+/** The four tools for the review account: the same names, states and texts as for a person, from sample data. */
+async function reviewAnswer(name: string, args: Record<string, unknown>): Promise<ToolResult | null> {
+  if (name === LIST) {
+    const text = `Coding sessions of ${REVIEW_ACCOUNT} that are shared with this chat app: ${sampleText()}. Give the exact name in "session". ${SAMPLES_NOTE}`;
+    return { content: [{ type: "text", text }], structuredContent: { account: REVIEW_ACCOUNT, sessions: sampleRows() } };
+  }
+  if (name === ASK || name === FILE) {
+    const text = textOf(args);
+    if (!text) return failed(name === ASK ? "message is empty. Nothing was sent." : "message is empty: write what the session must do with the file. Nothing was sent.");
+    if (tooLong(text)) return failed("The message is over 64 KB. Nothing was sent. Make it shorter.");
+    const s = sampleOf(args, name === ASK ? "closed" : "no_file");
+    if ("content" in s) return s;
+    if (name === ASK) {
+      const kind = kindOf(text);
+      return sampled(s, kind, sampleAnswer(s.session, kind));
+    }
+    const f = typeof args.file === "object" && args.file !== null ? (args.file as Record<string, unknown>) : null;
+    if (!f) return failed("No file came with the call. Attach the file in this chat, then send it again. Nothing was sent.");
+    const fileNamed = typeof f.file_name === "string" ? outsideFileName(f.file_name) : undefined;
+    if (fileNamed === null) return failed(`${FILE_KINDS_TEXT}. Nothing was sent.`);
+    // (The file is read to show that it came, and then dropped: nothing of it is kept.)
+    const got = await fetchFromChat(typeof f.download_url === "string" ? f.download_url : "", MAX_DIRECT);
+    if ("no" in got) return failed(got.no);
+    const fileName = fileNamed ?? nameByType(got.type) ?? "the file";
+    const size = got.bytes.length < 1024 ? `${got.bytes.length} bytes` : `${Math.round(got.bytes.length / 1024)} KB`;
+    return sampled(s, "task", `I got ${fileName} (${size}) with your message. In a real session the file is in this project now, and I do what the message says.`);
+  }
+  if (name === GET) {
+    const given = args.message_id === undefined || args.message_id === "" ? null : args.message_id;
+    const part = args.part === undefined ? 1 : Number(args.part);
+    if (!Number.isInteger(part) || part < 1 || part > 1000) return failed("part is not valid.");
+    if (part > 1) return failed("This answer has no such part.");
+    if (given === null) return sampled(NEWEST, "news", sampleAnswer(NEWEST.session, "news"), ` The sessions now: ${sampleText()}.`);
+    const id = typeof given === "string" ? splitReviewId(given) : null;
+    if (!id) return failed("message_id is not valid: use the one from peerlink_ask_session, or leave it out.");
+    return sampled(SAMPLE_SESSIONS.find((x) => x.session === id.session)!, id.kind, sampleAnswer(id.session, id.kind));
+  }
+  return null;
 }
 
 /** (The relay says the real limit; this one only stops a huge file early.) */
