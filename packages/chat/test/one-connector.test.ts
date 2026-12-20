@@ -47,7 +47,7 @@ describe("connect one time", () => {
     // Nothing happens before the button.
     expect(relay.apps.size).toBe(0);
     const p = await app.press(first);
-    expect(p.html).toContain("✓ Claude is connected");
+    expect(p.html).toContain("<h1>Claude is connected</h1>");
     expect(p.html).toContain("It reaches no coding session yet.");
     expect(p.html).toContain("<strong>claude chat</strong>");
     await app.finish(p.next);
@@ -77,13 +77,13 @@ describe("connect one time", () => {
     // The second one presses its button: the same page, and nobody is in.
     const late = await b.press(pb);
     expect([late.status, late.next]).toEqual([403, ""]);
-    for (const t of USED) expect(late.html).toContain(t);
+    for (const t of USED) expect(late.html.replace(/<[^>]+>/g, "")).toContain(t); // (a command in the text is code)
     // Later, another app, the same app again, a second member of a team: one page for all of them.
     for (const again of [new ChatApp(url, relay), new ChatApp(url, relay, "ChatGPT", "https://chatgpt.com/connector/oauth/abc")]) {
       const r = await again.begin();
       const html = await r.text();
       expect(r.status).toBe(403);
-      for (const t of USED) expect(html).toContain(t);
+      for (const t of USED) expect(html.replace(/<[^>]+>/g, "")).toContain(t);
       expect(html).not.toContain("<button");
     }
     expect(relay.apps.size).toBe(1);

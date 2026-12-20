@@ -127,7 +127,7 @@ describe("connect one time", () => {
     await h.close();
     // Another session of the person is open: it is not the one that typed the start, so it gets no key.
     expect(await page(addr)).toMatchObject({ status: 409, title: "The coding session is closed" });
-    expect((await page(addr)).html).toContain("Open it and type there: peerlink mcp start");
+    expect((await page(addr)).html.replace(/<[^>]+>/g, "")).toContain("Open it and type there: peerlink mcp start");
     expect((await rows(a, "chat_apps"))[0]).toMatchObject({ key_hash: "" });
     await other.close();
   });

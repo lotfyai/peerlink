@@ -188,7 +188,7 @@ describe("connect one time", () => {
     // "somebody else was faster": a second app with the same address gets the one page, before and after its button.
     expect(await eve.connect(open)).toBe(false);
     const again = await new ChatApp(url, CHATGPT).begin();
-    expect([again.status, again.html.includes("This address was used already"), again.html.includes("peerlink mcp. It shows who is connected")]).toEqual([403, true, true]);
+    expect([again.status, again.html.includes("This address was used already"), again.html.replace(/<[^>]+>/g, "").includes("peerlink mcp. It shows who is connected")]).toEqual([403, true, true]);
     expect(await connected()).toHaveLength(1);
     // It reaches no session.
     const list = await listSessions(claude);

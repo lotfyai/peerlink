@@ -33,7 +33,7 @@ describe("the shared address", () => {
     const meta = (await (await app.fetch("/.well-known/oauth-protected-resource/mcp")).json()) as { resource: string; authorization_servers: string[] };
     expect(meta).toMatchObject({ resource: SHARED, authorization_servers: [ISSUER] });
     const page = await app.fetch("/mcp", { headers: { accept: "text/html" } });
-    expect(await page.text()).toContain(`<code>${SHARED}</code>`);
+    expect(await page.text()).toContain(`<code class="cmd">${SHARED}</code>`);
   });
 
   it("with the code of mcp start: the page asks for it, names no account, and the app is in; the code works one time", async () => {
@@ -49,7 +49,7 @@ describe("the shared address", () => {
     expect(relay.apps.size).toBe(0);
     // Typed as a person types it: small letters, a space, O for 0.
     const p = await app.press(first, ` ${c.toLowerCase().replace("-", " ").replace(/0/g, "o")} `);
-    expect(p.html).toContain("✓ Claude is connected");
+    expect(p.html).toContain("<h1>Claude is connected</h1>");
     await app.finish(p.next);
     expect(relay.addrs.get(chatHash(addr))!.used).toBe(true);
     const r = await app.tool("peerlink_list_sessions");
@@ -69,7 +69,7 @@ describe("the shared address", () => {
     expect(wrong.html).toContain('aria-invalid="true"');
     expect(relay.apps.size).toBe(0);
     const ok = await app.press(wrong.page, c);
-    expect(ok.html).toContain("✓ Claude is connected");
+    expect(ok.html).toContain("<h1>Claude is connected</h1>");
     await app.finish(ok.next);
     expect((await app.tool("peerlink_list_sessions")).structuredContent).toMatchObject({ account: "omar" });
   });

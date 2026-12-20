@@ -1,15 +1,63 @@
-// The pages of the sign-in (plain HTML) and of the links for one file.
+// The pages of the sign-in (plain HTML) and of the links for one file. One look for all of them: the tokens of the website
+// (peerlink-cli.com, site/i/index.html), system fonts only (the pages load nothing from anywhere), light and dark.
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+const MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
 const STYLE =
-  "body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#fff;color:#111}main{max-width:26rem;margin:12vh auto;padding:0 1.25rem}h1{font-size:1.35rem;line-height:1.3;margin:1.5rem 0 .5rem}" +
-  ".m{font-weight:700;font-family:ui-monospace,monospace}.m i{color:#1d7cf2;font-style:normal}" +
-  "button{font:inherit;font-weight:600;padding:.6rem 1.2rem;border:0;border-radius:.5rem;background:#1d7cf2;color:#fff;cursor:pointer}small,.s{color:#555}code{font-family:ui-monospace,monospace;background:#f2f4f7;padding:.1rem .35rem;border-radius:.3rem}" +
-  "label{display:block;font-weight:600;margin:1rem 0 .35rem}input{font:inherit;font-family:ui-monospace,monospace;font-size:1.1rem;letter-spacing:.06em;width:100%;box-sizing:border-box;padding:.55rem .7rem;border:1px solid #c9ced6;border-radius:.5rem;margin:0 0 .9rem;background:#fff;color:#111}.e{color:#b42318;font-weight:600}" +
-  "@media(prefers-color-scheme:dark){body{background:#111;color:#eee}small,.s{color:#aaa}code{background:#222}input{background:#1b1f24;color:#eee;border-color:#3a414b}.e{color:#ff8a80}}";
+  ":root{--bg:#F6F6F3;--card:#FFFFFF;--sunk:#EDEDE8;--line:#E1E1DB;--line-strong:#CFCFC7;--field:#8A9099;--ink:#111418;--body:#3A3F47;--muted:#5B616B;--action:#1565D8;--action-hover:#0F4FA8;--on-action:#FFFFFF;--focus:#1565D8;--ok:#0F7F3D;--ok-bg:#E7F4EC;--warn:#B45309;--warn-bg:#FCF1E4;--bad:#B42318;--bad-bg:#FCEBEA;--t-bg:#111418;--t-text:#E8EAED;color-scheme:light dark}" +
+  "@media (prefers-color-scheme:dark){:root{--bg:#0E1114;--card:#151A1F;--sunk:#101418;--line:#262C33;--line-strong:#353C45;--field:#6B727C;--ink:#F3F3F0;--body:#C9CDD3;--muted:#9AA0A8;--action:#5AA2F7;--action-hover:#86BBFA;--on-action:#0B0D10;--focus:#86BBFA;--ok:#3CCB7F;--ok-bg:#10261A;--warn:#F5A524;--warn-bg:#2A1F0B;--bad:#FF8A80;--bad-bg:#2C1515;--t-bg:#0A0C0F;--t-text:#E8EAED}}" +
+  "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--body);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;-webkit-font-smoothing:antialiased}" +
+  "main{max-width:30rem;margin:0 auto;padding:40px 20px 32px}" +
+  ".lockup{display:inline-flex;align-items:center;gap:1px;color:var(--ink);font-weight:700;font-size:20px;letter-spacing:-.03em;min-height:44px;text-decoration:none}" +
+  ".card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px;margin-top:16px}" +
+  "@media (max-width:480px){main{padding:24px 16px 24px}.card{padding:22px 18px}}" +
+  `.label{font:500 12px/1.4 ${MONO};letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}` +
+  "h1{color:var(--ink);font-size:24px;line-height:1.25;letter-spacing:-.02em;margin:0 0 12px;font-weight:700}" +
+  "p{margin:0 0 14px}strong{color:var(--ink);font-weight:600}a{color:var(--action);text-underline-offset:3px}" +
+  `code{font:500 .9em ${MONO};color:var(--ink);background:var(--sunk);border:1px solid var(--line);border-radius:6px;padding:.05em .35em;overflow-wrap:anywhere}code.nw{white-space:nowrap}` +
+  `.cmd{display:block;margin:8px 0 0;font:500 15px/1.5 ${MONO};background:var(--t-bg);color:var(--t-text);border:0;border-radius:10px;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}` +
+  ".app{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--sunk);margin:0 0 22px;font-size:15px;line-height:1.5}.app p{margin:0}" +
+  ".app svg{flex:none;margin-top:2px;color:var(--ok)}.app.unknown{border-color:var(--warn);background:var(--warn-bg)}.app.unknown svg{color:var(--warn)}" +
+  ".steps{list-style:none;margin:0;padding:0;counter-reset:s}.steps>li{position:relative;padding-left:38px;margin:0 0 22px}.steps>li:last-child{margin-bottom:0}" +
+  ".steps>li::before{counter-increment:s;content:counter(s);position:absolute;left:0;top:0;width:26px;height:26px;border-radius:50%;background:var(--ink);color:var(--card);font:700 13px/26px ui-sans-serif,system-ui,sans-serif;text-align:center}" +
+  ".step{color:var(--ink);font-weight:600;margin:0 0 4px}" +
+  "label{display:block;color:var(--ink);font-weight:600;margin:0 0 8px}" +
+  `input.code{display:block;width:100%;height:56px;border:1.5px solid var(--field);border-radius:10px;background:var(--card);color:var(--ink);font:600 22px/1 ${MONO};letter-spacing:.1em;text-align:center;padding:0 12px}` +
+  "input.code::placeholder{color:var(--muted);opacity:1}input.code:focus{outline:3px solid var(--focus);outline-offset:2px;border-color:var(--focus)}input[aria-invalid=true]{border-color:var(--bad)}" +
+  ".hint{font-size:14px;color:var(--muted);margin:8px 0 16px}" +
+  "button,.btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;border:0;border-radius:10px;background:var(--action);color:var(--on-action);font:600 16px/1.2 ui-sans-serif,system-ui,sans-serif;cursor:pointer;text-decoration:none;padding:0 16px}" +
+  "button:hover,.btn:hover{background:var(--action-hover);color:var(--on-action)}:focus-visible{outline:3px solid var(--focus);outline-offset:3px}" +
+  ".err{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--bad);background:var(--bad-bg);color:var(--ink);border-radius:10px;padding:12px 14px;margin:0 0 22px;font-size:15px;line-height:1.5}.err p{margin:0}.err svg{flex:none;margin-top:2px;color:var(--bad)}" +
+  ".badge{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;margin:0 0 16px}.badge.ok{background:var(--ok-bg);color:var(--ok)}.badge.warn{background:var(--warn-bg);color:var(--warn)}.badge.info{background:var(--sunk);color:var(--ink)}" +
+  ".facts{border-top:1px solid var(--line);margin-top:24px;padding-top:18px}.fact{display:flex;gap:10px;font-size:14px;color:var(--muted);line-height:1.55;margin:0 0 10px}.fact:last-child{margin:0}.fact svg{flex:none;margin-top:3px}" +
+  ".next{margin:20px 0 22px;padding:14px 16px;border-radius:10px;background:var(--sunk);border:1px solid var(--line)}.next p{margin:0;color:var(--ink);font-weight:600}" +
+  "footer{display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:center;margin:20px 0 0;font-size:13px}footer a{color:var(--muted)}[hidden]{display:none}";
 
-/** `next`: the page goes on to this address. `script`: a small one, with its own nonce. */
-function page(title: string, body: string, headers: Headers, status = 200, next?: string, script?: string): Response {
+/** Small line icons (one style, 18 px, the colour of their text). */
+const ICON = {
+  check: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+  checkBig: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+  warn: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  warnBig: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  info: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
+  share: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
+  open: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>',
+  lock: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+  clock: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  upload: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg>',
+};
+
+const LOCKUP =
+  '<a class="lockup" href="https://peerlink-cli.com" aria-label="peerlink">peer<svg width="34" height="25" viewBox="10 30 100 60" aria-hidden="true"><path d="M22 38 L44 60 L22 82" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><path d="M98 38 L76 60 L98 82" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><circle cx="60" cy="60" r="7" fill="#1D7CF2"/></svg>link</a>';
+const FOOTER =
+  '<footer><a href="https://peerlink-cli.com">peerlink-cli.com</a><a href="https://peerlink-cli.com/privacy">Privacy</a><a href="https://github.com/lotfyai/peerlink/blob/main/docs/GUIDE.md#chat-apps-peer-mcp">Help</a></footer>';
+
+/** One page: the logo, one card with `body`, and the footer. `extraStyle`: more rules for this page. */
+const shell = (title: string, body: string, opts: { head?: string; extraStyle?: string; tail?: string } = {}): string =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="light dark">${opts.head ?? ""}<title>${esc(title)}</title><style>${STYLE}${opts.extraStyle ?? ""}</style></head><body><main>${LOCKUP}<div class="card">${body}</div>${FOOTER}</main>${opts.tail ?? ""}</body></html>`;
+
+/** `next`: the page goes on to this address (after `wait` seconds). `script`: a small one, with its own nonce. */
+function page(title: string, body: string, headers: Headers, status = 200, next?: string, script?: string, wait = 1): Response {
   const nonce = script ? crypto.randomUUID() : "";
   headers.set("content-type", "text/html; charset=utf-8");
   headers.set("cache-control", "no-store");
@@ -18,7 +66,7 @@ function page(title: string, body: string, headers: Headers, status = 200, next?
   headers.set("x-frame-options", "DENY");
   headers.set("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; ${script ? `script-src 'nonce-${nonce}'; ` : ""}form-action 'self'; frame-ancestors 'none'; base-uri 'none'`);
   return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">${next ? `<meta http-equiv="refresh" content="1;url=${esc(next)}">` : ""}<title>${esc(title)}</title><style>${STYLE}</style></head><body><main><div class="m">peer&gt;<i>●</i>&lt;link</div>${body}</main>${script ? `<script nonce="${nonce}">${script}</script>` : ""}</body></html>`,
+    shell(title, body, { head: next ? `<meta http-equiv="refresh" content="${wait};url=${esc(next)}">` : "", tail: script ? `<script nonce="${nonce}">${script}</script>` : "" }),
     { status, headers },
   );
 }
@@ -36,10 +84,11 @@ export interface Who {
 const SHOWN: Record<string, string> = { "claude chat": "Claude", "chatgpt chat": "ChatGPT", "gemini chat": "Gemini", "grok chat": "Grok", "mistral chat": "Mistral" };
 export const shownName = (w: Who): string => (w.loopback ? "an app on this computer" : (SHOWN[w.sender] ?? w.host));
 
+/** Which app asks: only the host that the sign-in checked. A host that peerlink does not know, or an app on this computer, is a warning. */
 const from = (w: Who): string =>
   w.loopback
-    ? `<p><strong>This connects an app on this computer.</strong> Continue only if you just started it yourself.</p>`
-    : `<p class="s">The app is at <strong>${esc(w.host)}</strong>.${w.known ? "" : " peerlink does not know this app. Continue only if you trust it."}</p>`;
+    ? `<div class="app unknown">${ICON.warn}<p><strong>This connects an app on this computer.</strong> Continue only if you just started it yourself.</p></div>`
+    : `<div class="app${w.known ? "" : " unknown"}">${w.known ? ICON.check : ICON.warn}<p>The app is at <strong>${esc(w.host)}</strong>.${w.known ? "" : " peerlink does not know this app. Continue only if you trust it."}</p></div>`;
 
 /** What the app gets by this sign-in: no session, or (for "peerlink mcp start <row>") the one session where the person typed it. */
 const gets = (first: { session: string; row: "ask" | "always" | "me" } | null, done = false): string =>
@@ -54,16 +103,20 @@ const gets = (first: { session: string; row: "ask" | "always" | "me" } | null, d
         : `It can write to "${esc(first.session)}", and you are asked first.`;
 
 const SEES = "Not end-to-end encrypted: the peerlink server sees its messages for a moment, and the company of the chat app keeps them as part of your chat.";
+/** The facts under a sign-in: what the app reaches (when the page does not say it above), and who can read its messages. */
+const facts = (reach?: string): string => `<div class="facts">${reach ? `<p class="fact">${ICON.share}<span>${reach}</span></p>` : ""}<p class="fact">${ICON.open}<span>${SEES}</span></p></div>`;
+
+const ONCE = 'let sent=false;document.forms[0].onsubmit=e=>{if(sent)e.preventDefault();sent=true};addEventListener("pageshow",()=>{sent=false})';
 
 /** Nothing happens before the person presses the button. (Pressed two times, it counts one time.) */
 export const askPage = (w: Who, account: string | null, first: { session: string; row: "ask" | "always" | "me" } | null, handle: string, headers: Headers): Response =>
   page(
     `Connect ${shownName(w)}`,
-    `<h1>Connect ${esc(shownName(w))} to ${account ? `peerlink of ${esc(account)}` : "your peerlink"}?</h1>${from(w)}<p>${gets(first)}</p><p class="s">${SEES}</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><button name="do" value="connect">Connect</button></form>`,
+    `<h1>Connect ${esc(shownName(w))} to ${account ? `peerlink of ${esc(account)}` : "your peerlink"}?</h1>${from(w)}<p>${gets(first)}</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><button name="do" value="connect">Connect ${esc(shownName(w))}</button></form>${facts()}`,
     headers,
     200,
     undefined,
-    'let sent=false;document.forms[0].onsubmit=e=>{if(sent)e.preventDefault();sent=true};addEventListener("pageshow",()=>{sent=false})',
+    ONCE,
   );
 
 /**
@@ -73,23 +126,37 @@ export const askPage = (w: Who, account: string | null, first: { session: string
 export const codePage = (w: Who, handle: string, headers: Headers, wrong = false): Response =>
   page(
     `Connect ${shownName(w)}`,
-    `<h1>Connect ${esc(shownName(w))} to your peerlink</h1>${from(w)}<p>In a coding session with peerlink, type <code>/peer mcp start</code>. Type the code that it shows here, or paste the whole address.</p>${wrong ? `<p class="e" role="alert">This code or address opens nothing. It works for 10 minutes, one time. Type <code>/peer mcp start</code> again for a new one.</p>` : ""}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><label for="code">Code or address</label><input id="code" name="code" required maxlength="200" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX"${wrong ? ' aria-invalid="true"' : ""} autofocus><button name="do" value="connect">Connect</button></form><p class="s">It reaches no coding session at first. You share each session with it yourself, in that session.</p><p class="s">${SEES}</p>`,
+    `<h1>Connect ${esc(shownName(w))} to your peerlink</h1>${from(w)}${wrong ? `<div class="err" role="alert">${ICON.warn}<p>This code or address opens nothing. A code works one time, for 10 minutes. Type <code>/peer mcp start</code> again for a new one.</p></div>` : ""}<ol class="steps"><li><p class="step">In a coding session with peerlink, type</p><code class="cmd">/peer mcp start</code></li><li><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><label for="code">Code or address</label><input class="code" id="code" name="code" required maxlength="200" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX" aria-describedby="code-hint"${wrong ? ' aria-invalid="true"' : ""} autofocus><p class="hint" id="code-hint">The code that it shows, or your whole peerlink address.</p><button name="do" value="connect">Connect ${esc(shownName(w))}</button></form></li></ol>${facts("It reaches no coding session at first. You share each session with it yourself, in that session.")}`,
     headers,
     wrong ? 400 : 200,
     undefined,
-    'let sent=false;document.forms[0].onsubmit=e=>{if(sent)e.preventDefault();sent=true};addEventListener("pageshow",()=>{sent=false})',
+    ONCE,
   );
 
+/** The app is in. The page goes back to the app by itself after a few seconds: the next step stays readable until then. */
 export const connectedPage = (w: Who, first: { session: string; row: "ask" | "always" | "me" } | null, next: string, headers: Headers): Response =>
-  page(`${shownName(w)} is connected`, `<h1>✓ ${esc(shownName(w))} is connected</h1><p>${gets(first, true)}</p><p>The coding session shows it too, with the name <strong>${esc(w.sender)}</strong>.</p><p><a href="${esc(next)}">Back to ${esc(shownName(w))}</a></p>`, headers, 200, next);
+  page(
+    `${shownName(w)} is connected`,
+    `<div class="badge ok">${ICON.checkBig}</div><h1>${esc(shownName(w))} is connected</h1><p>${gets(first, true)}</p><p>The coding session shows it too, with the name <strong>${esc(w.sender)}</strong>.</p>${first ? "" : `<div class="next"><p>To let it write to a session, type in that session:</p><code class="cmd">/peer share ${esc(w.sender)}</code></div>`}<a class="btn" href="${esc(next)}">Back to ${esc(shownName(w))}</a><p class="hint" style="text-align:center;margin-bottom:0">${esc(shownName(w))} opens again by itself in a moment.</p>`,
+    headers,
+    200,
+    next,
+    undefined,
+    3,
+  );
 
-export const endPage = (title: string, text: string, status: number, headers = new Headers()): Response => page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`, headers, status);
+/** A command in a sentence ("type: peerlink mcp start") as code. */
+const withCode = (text: string): string => esc(text).replace(/\b(peerlink (?:mcp start|mcp|share|unshare))\b/g, "<code class=\"nw\">$1</code>");
+
+/** A page that ends here: a refusal (warning) or a plain fact (info). */
+export const endPage = (title: string, text: string, status: number, headers = new Headers()): Response =>
+  page(title, `<div class="badge ${status >= 400 ? "warn" : "info"}">${status >= 400 ? ICON.warnBig : ICON.info}</div><h1>${esc(title)}</h1><p style="margin:0">${withCode(text)}</p>`, headers, status);
 
 /** Somebody opens the shared address in a browser. */
 export const sharedPage = (url: string): Response =>
   page(
     "peerlink for chat apps",
-    `<h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to your coding sessions. After that you share each session with it.</p><p>Add peerlink from the connectors of your chat app, or add this address as a custom connector:</p><p><code>${esc(url)}</code></p><p>At the sign-in, type the code of <code>/peer mcp start</code> in a coding session with peerlink.</p>`,
+    `<p class="label">peerlink for chat apps</p><h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to your coding sessions. After that you share each session with it.</p><ol class="steps"><li><p class="step">Add peerlink to your chat app</p><p class="hint" style="margin-top:0">From its connectors, or as a custom connector with this address:</p><code class="cmd">${esc(url)}</code></li><li><p class="step">At the sign-in, type the code of</p><code class="cmd">/peer mcp start</code><p class="hint" style="margin-bottom:0">Type it in a coding session with peerlink.</p></li></ol>`,
     new Headers(),
   );
 
@@ -97,7 +164,7 @@ export const sharedPage = (url: string): Response =>
 export const addressPage = (url: string): Response =>
   page(
     "The address of peerlink for a chat app",
-    `<h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to peerlink, one time. After that you share coding sessions with it.</p><p>In Claude: Settings, Connectors, Add custom connector.<br>In ChatGPT: Plugins, Add custom MCP server.</p><p>Paste this address there:</p><p><code>${esc(url)}</code></p>`,
+    `<p class="label">peerlink for chat apps</p><h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to peerlink, one time. After that you share coding sessions with it.</p><ol class="steps"><li><p class="step">Add a custom connector</p><p class="hint" style="margin:0">In Claude: Settings, Connectors, Add custom connector. In ChatGPT: Plugins, Add custom MCP server.</p></li><li><p class="step">Paste this address there</p><code class="cmd">${esc(url)}</code></li></ol>`,
     new Headers(),
   );
 
@@ -107,7 +174,11 @@ export const oldAddressPage = (): Response => endPage("This address is from an o
 // ---------------------------------------------------------------- one file (files.ts)
 
 const FILE_STYLE =
-  ".d{display:block;border:2px dashed #9aa4b2;border-radius:.75rem;padding:2rem 1rem;text-align:center;cursor:pointer;margin:1.25rem 0}.d.on,.d:focus-within{border-color:#1d7cf2}.d input{position:absolute;width:1px;height:1px;opacity:0}.d b{color:#1d7cf2}#s{min-height:3rem;font-weight:600}[hidden]{display:none}";
+  ".d{display:flex;flex-direction:column;align-items:center;gap:6px;border:2px dashed var(--field);border-radius:12px;background:var(--sunk);padding:28px 16px;text-align:center;cursor:pointer;margin:18px 0 0;color:var(--muted);font-size:14px;transition:border-color .15s,background .15s}" +
+  ".d:hover,.d.on,.d:focus-within{border-color:var(--action);background:var(--card)}.d input{position:absolute;width:1px;height:1px;opacity:0}.d svg{color:var(--action)}" +
+  ".d b{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;margin-top:4px;border-radius:8px;background:var(--action);color:var(--on-action);font-size:15px}" +
+  "#s{min-height:0;margin:14px 0 0;font-weight:600;color:var(--ink)}#s:empty{display:none}#s.busy{color:var(--muted)}" +
+  "#s.ok{display:flex;gap:10px;padding:12px 14px;border-radius:10px;background:var(--ok-bg);border:1px solid var(--ok)}#s.bad{padding:12px 14px;border-radius:10px;background:var(--bad-bg);border:1px solid var(--bad)}";
 
 /** The two checked forms of packages/protocol/src/outside-file.ts (3 and 4: with the SHA-256 of the file inside), with the browser's own cryptography. */
 const FORMS = `
@@ -138,23 +209,23 @@ export const PAGE_FORMS = FORMS;
 
 const SEND = `
 const C=JSON.parse(document.getElementById("c").textContent),$=i=>document.getElementById(i),d=$("d"),s=$("s");let busy=false;
-const tell=t=>{s.textContent=t};
+const tell=(t,k="bad")=>{s.textContent=t;s.className=k};
 async function go(f){
   if(!f||busy)return;
   const kind=(/\\.([a-z0-9]+)$/i.exec(f.name)||["",""])[1].toLowerCase();
   if(!C.kinds.includes(kind))return tell("peerlink takes pictures (PNG, JPEG, WebP, GIF), PDFs, and text and code files. Choose another file.");
   if(f.size>C.max)return tell("This file is too big. The most is "+Math.round(C.max/1e6)+" MB.");
   if(!f.size)return tell("This file is empty. Choose another file.");
-  busy=true;tell("Encrypting "+f.name+" …");
+  busy=true;tell("Encrypting "+f.name+" …","busy");
   try{
     const bytes=new Uint8Array(await f.arrayBuffer());let body=null;
     try{body=await seal(f.name,bytes,C.pk,C.id)}catch{}
-    tell("Sending "+f.name+" …");
+    tell("Sending "+f.name+" …","busy");
     const r=await fetch(location.pathname+(body?"":"/"+encodeURIComponent(f.name)),{method:"PUT",headers:body?{"x-peerlink-sealed":"1"}:{},body:body||bytes});
     const t=(await r.text()).trim();
     if(!r.ok){busy=false;return tell(t||"It did not work. Try again.")}
     d.hidden=true;$("p").hidden=true;
-    tell("✓ "+f.name+" is sent. Go back to the chat and write: done"+(body?"":" (This browser cannot encrypt: the peerlink server saw the file for a moment. It stored nothing.)"));
+    tell("✓ "+f.name+" is sent. Go back to the chat and write: done"+(body?"":" (This browser cannot encrypt: the peerlink server saw the file for a moment. It stored nothing.)"),"ok");
   }catch{busy=false;tell("The connection broke. Choose the file again.")}
 }
 $("f").onchange=e=>go(e.target.files[0]);
@@ -177,16 +248,13 @@ function filePage(title: string, body: string, script: string, data?: object): R
   });
   // ("<" can not end the data block.)
   const c = data ? `<script type="application/json" id="c">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>` : "";
-  return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>${STYLE}${FILE_STYLE}</style></head><body><main><div class="m">peer&gt;<i>●</i>&lt;link</div><h1>${esc(title)}</h1>${body}<noscript><p>This page needs JavaScript.</p></noscript></main>${c}<script nonce="${nonce}">${FORMS}${script}</script></body></html>`,
-    { headers },
-  );
+  return new Response(shell(title, `${body}<noscript><p>This page needs JavaScript.</p></noscript>`, { extraStyle: FILE_STYLE, tail: `${c}<script nonce="${nonce}">${FORMS}${script}</script>` }), { headers });
 }
 
 export const sendPage = (c: { id: string; pk: string; max: number; kinds: string[] }, session: string | null): Response =>
   filePage(
     session ? `Send a file to "${session}"` : "Send a file to your coding session",
-    `<label class="d" id="d"><input type="file" id="f" accept="${c.kinds.map((k) => `.${k}`).join(",")}"><b>Choose a file</b><br>or drop it here</label><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Pictures, PDFs, text and code, at most ${Math.round(c.max / 1_000_000)} MB. Your browser encrypts the file for the computer of the session: the peerlink server cannot read it, and stores nothing of it.</p><p class="s"><strong>Use this page only when your own chat gave you the link.</strong> The file goes to this one session of the person who made the link.</p><small>The link works one time, for 30 minutes.</small></div>`,
+    `<h1>${esc(session ? `Send a file to "${session}"` : "Send a file to your coding session")}</h1><p>Only use this page when your own chat gave you the link. The file goes to this one coding session.</p><label class="d" id="d"><input type="file" id="f" accept="${c.kinds.map((k) => `.${k}`).join(",")}">${ICON.upload}<b>Choose a file</b><span>or drop it here</span></label><p id="s" role="status" aria-live="polite"></p><div id="p" class="facts"><p class="fact">${ICON.lock}<span>Your browser encrypts the file for the computer of the session. The peerlink server cannot read it, and stores nothing of it.</span></p><p class="fact">${ICON.clock}<span>Pictures, PDFs, text and code, at most ${Math.round(c.max / 1_000_000)} MB. The link works one time, for 30 minutes.</span></p></div>`,
     SEND,
     c,
   );

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The pages of the chat server have one clear design** (chat.peerlink-cli.com: the sign-in with the one-time code, the yes page, "connected", the error pages, the address pages and the page that sends a file). The look of peerlink-cli.com, light and dark, for a phone first: numbered steps, one big field for the code, one button, and the next step after the sign-in (`/peer share claude chat`). The texts did not change. The pages still load nothing from other servers.
+
 ## 0.3.4
 
 (0.3.3 was tagged, but its release build failed on a race in a test of the wake service, so it was never published. 0.3.4 is 0.3.3 with that race fixed.)
