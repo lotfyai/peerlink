@@ -5,7 +5,8 @@ const STYLE =
   "body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#fff;color:#111}main{max-width:26rem;margin:12vh auto;padding:0 1.25rem}h1{font-size:1.35rem;line-height:1.3;margin:1.5rem 0 .5rem}" +
   ".m{font-weight:700;font-family:ui-monospace,monospace}.m i{color:#1d7cf2;font-style:normal}" +
   "button{font:inherit;font-weight:600;padding:.6rem 1.2rem;border:0;border-radius:.5rem;background:#1d7cf2;color:#fff;cursor:pointer}small,.s{color:#555}code{font-family:ui-monospace,monospace;background:#f2f4f7;padding:.1rem .35rem;border-radius:.3rem}" +
-  "@media(prefers-color-scheme:dark){body{background:#111;color:#eee}small,.s{color:#aaa}code{background:#222}}";
+  "label{display:block;font-weight:600;margin:1rem 0 .35rem}input{font:inherit;font-family:ui-monospace,monospace;font-size:1.1rem;letter-spacing:.06em;width:100%;box-sizing:border-box;padding:.55rem .7rem;border:1px solid #c9ced6;border-radius:.5rem;margin:0 0 .9rem;background:#fff;color:#111}.e{color:#b42318;font-weight:600}" +
+  "@media(prefers-color-scheme:dark){body{background:#111;color:#eee}small,.s{color:#aaa}code{background:#222}input{background:#1b1f24;color:#eee;border-color:#3a414b}.e{color:#ff8a80}}";
 
 /** `next`: the page goes on to this address. `script`: a small one, with its own nonce. */
 function page(title: string, body: string, headers: Headers, status = 200, next?: string, script?: string): Response {
@@ -65,10 +66,32 @@ export const askPage = (w: Who, account: string | null, first: { session: string
     'let sent=false;document.forms[0].onsubmit=e=>{if(sent)e.preventDefault();sent=true};addEventListener("pageshow",()=>{sent=false})',
   );
 
+/**
+ * The sign-in at the shared address (the directory listings of Claude and ChatGPT): the person types the one-time code of
+ * "peerlink mcp start", or pastes the whole address. `wrong`: the last try found no open address.
+ */
+export const codePage = (w: Who, handle: string, headers: Headers, wrong = false): Response =>
+  page(
+    `Connect ${shownName(w)}`,
+    `<h1>Connect ${esc(shownName(w))} to your peerlink</h1>${from(w)}<p>In a coding session with peerlink, type <code>/peer mcp start</code>. Type the code that it shows here, or paste the whole address.</p>${wrong ? `<p class="e" role="alert">This code or address opens nothing. It works for 10 minutes, one time. Type <code>/peer mcp start</code> again for a new one.</p>` : ""}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><label for="code">Code or address</label><input id="code" name="code" required maxlength="200" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX"${wrong ? ' aria-invalid="true"' : ""} autofocus><button name="do" value="connect">Connect</button></form><p class="s">It reaches no coding session at first. You share each session with it yourself, in that session.</p><p class="s">${SEES}</p>`,
+    headers,
+    wrong ? 400 : 200,
+    undefined,
+    'let sent=false;document.forms[0].onsubmit=e=>{if(sent)e.preventDefault();sent=true};addEventListener("pageshow",()=>{sent=false})',
+  );
+
 export const connectedPage = (w: Who, first: { session: string; row: "ask" | "always" | "me" } | null, next: string, headers: Headers): Response =>
   page(`${shownName(w)} is connected`, `<h1>✓ ${esc(shownName(w))} is connected</h1><p>${gets(first, true)}</p><p>The coding session shows it too, with the name <strong>${esc(w.sender)}</strong>.</p><p><a href="${esc(next)}">Back to ${esc(shownName(w))}</a></p>`, headers, 200, next);
 
 export const endPage = (title: string, text: string, status: number, headers = new Headers()): Response => page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`, headers, status);
+
+/** Somebody opens the shared address in a browser. */
+export const sharedPage = (url: string): Response =>
+  page(
+    "peerlink for chat apps",
+    `<h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to your coding sessions. After that you share each session with it.</p><p>Add peerlink from the connectors of your chat app, or add this address as a custom connector:</p><p><code>${esc(url)}</code></p><p>At the sign-in, type the code of <code>/peer mcp start</code> in a coding session with peerlink.</p>`,
+    new Headers(),
+  );
 
 /** Somebody opens the address in a browser. */
 export const addressPage = (url: string): Response =>

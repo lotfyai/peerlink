@@ -67,14 +67,14 @@ export class ChatApp {
   }
 
   /** Press "Connect": the page that goes back to the chat app. */
-  async press(first: Response): Promise<{ next: string; html: string; status: number }> {
+  async press(first: Response, code?: string): Promise<{ next: string; html: string; status: number; page: Response }> {
     const html1 = await first.text();
     const handle = /name="handle" value="([^"]+)"/.exec(html1)?.[1];
-    if (!handle) return { next: "", html: html1, status: first.status };
-    const r = await this.browse("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, do: "connect" }) });
+    if (!handle) return { next: "", html: html1, status: first.status, page: new Response(html1, { status: first.status }) };
+    const r = await this.browse("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, do: "connect", ...(code === undefined ? {} : { code }) }) });
     const html = await r.text();
     const next = (/http-equiv="refresh" content="\d;url=([^"]+)"/.exec(html)?.[1] ?? "").replace(/&#(\d+);/g, (_m, c: string) => String.fromCharCode(Number(c)));
-    return { next, html, status: r.status };
+    return { next, html, status: r.status, page: new Response(html, { status: r.status }) };
   }
 
   /** Back in the chat app, with the code: it gets its tokens. */

@@ -121,6 +121,11 @@ export interface Props {
 
 export const ADDR = CHAT_ADDR_RE;
 export const addrUrl = (env: Env, id: string): string => `${env.ISSUER}/m/${id}`;
+/**
+ * The one address for every person: the directory listings of Claude and ChatGPT. Its sign-in asks for the one-time code
+ * of "peerlink mcp start" (code.ts) or the person's own address, and its token holds that address as /m/<id> does.
+ */
+export const sharedUrl = (env: Env): string => `${env.ISSUER}/mcp`;
 
 /** The address id inside one of our addresses, or null. */
 export function addrOf(env: Env, url: string | null | undefined): string | null {

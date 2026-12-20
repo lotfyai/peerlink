@@ -1,6 +1,8 @@
 // peerlink's door for chat apps: a remote MCP server. A person connects a chat app ONE time, with one address, and then
 // shares coding sessions with it ("peerlink share with claude chat"). The chat app names the session in each call.
 //
+//   POST /mcp                     MCP at the shared address (the directory listings): its sign-in asks for the code
+//   POST /code                    the one-time code for an address that "peerlink mcp start" made (code.ts)
 //   POST /m/<address id>          MCP, only with a token of the sign-in (mcp.ts, tools.ts)
 //   POST /m/<address id>/end      deletes the sign-in records of an address that its owner stopped (signin.ts)
 //   /.well-known/..., /oauth/...  the sign-in protocol (signin.ts, workers-oauth-provider)
@@ -11,10 +13,11 @@
 // Texts are here in memory for the time of one request: a question is sealed to the owner's key at once, and an answer
 // opens only with the key inside the app's token. Nothing readable is stored or logged. The relay gets only the hash of
 // an address and of a link.
-import { ADDR, addrUrl, hashOf, type Env, type Props } from "./door.ts";
+import { ADDR, addrUrl, hashOf, sharedUrl, type Env, type Props } from "./door.ts";
+import { makeCode } from "./code.ts";
 import { LINK, fileRoute } from "./files.ts";
 import { handleMcp } from "./mcp.ts";
-import { addressPage, endPage, oldAddressPage } from "./page.ts";
+import { addressPage, endPage, oldAddressPage, sharedPage } from "./page.ts";
 import { authorize, challenge, endAddress, endGrant, isKnown, protocolRoutes, resourceMetadata, server } from "./signin.ts";
 
 const json = (body: unknown, status: number, headers: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -90,6 +93,27 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     }
     return handleMcp(req, env, t.props, () => ctx.waitUntil(endGrant(env, t.props).catch(() => {})), Number(env.WAIT_MS) || undefined);
   }
+
+  // The shared address: the same MCP, with a token whose sign-in named the person's own address (code.ts).
+  if (p === "/mcp") {
+    if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) return sharedPage(sharedUrl(env));
+    if (foreignOrigin(req, env)) return json({ error: "forbidden_origin" }, 403);
+    const token = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+    if (!token) return challenge(env, null, false);
+    // A token names the hash of its address first: the limit of one address, before the store is read.
+    const user = token.split(":")[0] ?? "";
+    if (!/^[0-9a-f]{64}$/.test(user)) return challenge(env, null, true);
+    if (await limited(env, `addr:${user}`)) return tooMany();
+    if (isOver("token", ip)) return tooMany();
+    const t = await server(env, null).validateToken<Props>(sharedUrl(env), token, env);
+    if (!t || hashOf(t.props.addr) !== user) {
+      await count(env, "token", ip);
+      return challenge(env, null, true);
+    }
+    return handleMcp(req, env, t.props, () => ctx.waitUntil(endGrant(env, t.props).catch(() => {})), Number(env.WAIT_MS) || undefined);
+  }
+  if (p === "/code") return (isOver("miss", ip) || (await limited(env, `page:${ip}`))) ? tooMany() : counted(env, ip, await makeCode(req, env));
+  if (p === "/.well-known/oauth-protected-resource/mcp") return req.method === "GET" ? resourceMetadata(env, null) : new Response(null, { status: 404 });
 
   // One address for each session was the version before. Its tokens open nothing.
   if (/^\/s\/[^/]+\/?$/.test(p)) return req.method === "GET" || req.method === "HEAD" ? oldAddressPage() : json({ error: "gone", message: "This address is from an older peerlink. In a coding session, type: peerlink mcp start" }, 410);

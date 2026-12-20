@@ -4,8 +4,9 @@
 // reaches no session by the sign-in: the person shares each session with it, in that session.
 import { AuthorizationError, CimdFetchError, OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import { chatAppName, knownChatHost, openChatFirst, type ChatFirst } from "@peerlink/protocol";
-import { ADDR, addrOf, addrUrl, hashOf, newApp, type AddrInfo, type Env, type Props } from "./door.ts";
-import { askPage, connectedPage, endPage, type Who } from "./page.ts";
+import { ADDR, addrOf, addrUrl, hashOf, newApp, sharedUrl, type AddrInfo, type Env, type Props } from "./door.ts";
+import { addrOfTyped } from "./code.ts";
+import { askPage, codePage, connectedPage, endPage, type Who } from "./page.ts";
 
 export const SCOPE = "session";
 const SCOPES = [SCOPE, "offline_access"];
@@ -13,11 +14,14 @@ const DAY_S = 24 * 3600;
 
 export const isKnown = knownChatHost;
 
-/** The sign-in server for one address: its tokens are good for this address only. */
-export function server(env: Env, addr: string): OAuthAuthorizationServer<Env> {
+/**
+ * The sign-in server for one address: its tokens are good for this address only. `null`: the shared address (door.ts
+ * sharedUrl), whose tokens are good there only, each for the address of its sign-in.
+ */
+export function server(env: Env, addr: string | null): OAuthAuthorizationServer<Env> {
   return new OAuthAuthorizationServer<Env>({
     issuer: env.ISSUER,
-    resources: [addrUrl(env, addr)],
+    resources: [addr === null ? sharedUrl(env) : addrUrl(env, addr)],
     scopesSupported: SCOPES,
     clientIdMetadataDocumentEnabled: true,
     clientRegistrationEndpoint: "/oauth/register",
@@ -38,13 +42,15 @@ const ANY_ADDR = "A".repeat(22);
  * Which address a token request is for: its "resource". A request that names none: the grant of its code or refresh token
  * says it (the sign-in records are kept under the HASH of the address, so the code itself does not hold the address).
  */
-async function addrOfForm(req: Request, env: Env): Promise<string> {
+async function addrOfForm(req: Request, env: Env): Promise<string | null> {
   const f = new URLSearchParams(await req.clone().text());
+  if (f.get("resource") === sharedUrl(env)) return null;
   const named = addrOf(env, f.get("resource"));
   if (named) return named;
   const [user, grant] = (f.get("code") ?? f.get("refresh_token") ?? f.get("token") ?? "").split(":");
   if (!user || !grant || !/^[0-9a-f]{64}$/.test(user) || !/^[A-Za-z0-9_-]{1,64}$/.test(grant)) return ANY_ADDR;
   const g = (await env.OAUTH_KV.get(`grant:${user}:${grant}`, { type: "json" }).catch(() => null)) as { resource?: unknown } | null;
+  if (g?.resource === sharedUrl(env)) return null;
   return addrOf(env, typeof g?.resource === "string" ? g.resource : null) ?? ANY_ADDR;
 }
 
@@ -53,16 +59,16 @@ export async function protocolRoutes(req: Request, env: Env, ctx: ExecutionConte
   return server(env, addr).fetch(req, env, ctx);
 }
 
-/** RFC 9728: where the sign-in for this address is. It does not say whether the address is open. */
-export const resourceMetadata = (env: Env, addr: string): Response =>
-  new Response(JSON.stringify({ resource: addrUrl(env, addr), authorization_servers: [env.ISSUER], scopes_supported: [SCOPE], bearer_methods_supported: ["header"], resource_name: "peerlink: your coding sessions" }), {
+/** RFC 9728: where the sign-in for this address (null: the shared one) is. It does not say whether the address is open. */
+export const resourceMetadata = (env: Env, addr: string | null): Response =>
+  new Response(JSON.stringify({ resource: addr === null ? sharedUrl(env) : addrUrl(env, addr), authorization_servers: [env.ISSUER], scopes_supported: [SCOPE], bearer_methods_supported: ["header"], resource_name: "peerlink: your coding sessions" }), {
     headers: { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "max-age=3600" },
   });
 
-export const challenge = (env: Env, addr: string, bad: boolean): Response =>
+export const challenge = (env: Env, addr: string | null, bad: boolean): Response =>
   new Response(JSON.stringify({ error: bad ? "invalid_token" : "unauthorized" }), {
     status: 401,
-    headers: { "content-type": "application/json", "cache-control": "no-store", "www-authenticate": `Bearer resource_metadata="${env.ISSUER}/.well-known/oauth-protected-resource/m/${addr}", scope="${SCOPE}"${bad ? ', error="invalid_token"' : ""}` },
+    headers: { "content-type": "application/json", "cache-control": "no-store", "www-authenticate": `Bearer resource_metadata="${env.ISSUER}/.well-known/oauth-protected-resource/${addr === null ? "mcp" : `m/${addr}`}", scope="${SCOPE}"${bad ? ', error="invalid_token"' : ""}` },
   });
 
 // ---------------------------------------------------------------- the pages
@@ -112,6 +118,14 @@ async function look(env: Env, addr: string): Promise<AddrInfo | Response> {
 }
 
 async function ask(req: Request, env: Env, url: URL): Promise<Response> {
+  // The shared address: the person names their address at the next step, with the code or the address itself.
+  if (url.searchParams.get("resource") === sharedUrl(env)) {
+    const oauth = server(env, null).getOAuthApi(env);
+    const request = await oauth.parseAuthRequest(req);
+    const who = whoIs(await oauth.describeConsent(request));
+    const consent = await oauth.beginConsent(request);
+    return codePage(who, consent.handle, consent.headers);
+  }
   const addr = addrOf(env, url.searchParams.get("resource"));
   if (!addr) return endPage("This address is not complete", "Copy the whole address again from your coding session (peerlink mcp start).", 400);
   const oauth = server(env, addr).getOAuthApi(env);
@@ -132,9 +146,24 @@ async function start(req: Request, env: Env): Promise<Response> {
   const handle = String(form.get("handle") ?? "");
   const any = server(env, ANY_ADDR).getOAuthApi(env);
   const ok = await any.approveConsent(req, handle, { scope: SCOPES });
-  const addr = addrOf(env, ok.request.resource ?? null);
+  const shared = ok.request.resource === sharedUrl(env);
+  let addr = shared ? null : addrOf(env, ok.request.resource ?? null);
+  let use = async (): Promise<void> => {};
+  if (shared) {
+    // The code or the address that the person typed. Nothing: the page again, with a new handle (the old one is used).
+    const typed = await addrOfTyped(env, String(form.get("code") ?? "").slice(0, 200));
+    if (!typed) {
+      const oauth = server(env, null).getOAuthApi(env);
+      const again = await oauth.beginConsent(ok.request);
+      const headers = new Headers(again.headers);
+      for (const c of ok.headers.getSetCookie()) headers.append("set-cookie", c);
+      return codePage(whoIs(await oauth.describeConsent(ok.request)), again.handle, headers, true);
+    }
+    addr = typed.addr;
+    use = typed.use;
+  }
   if (!addr) return endPage("This address is not complete", "Start again in the chat app.", 400);
-  const oauth = server(env, addr).getOAuthApi(env);
+  const oauth = server(env, shared ? null : addr).getOAuthApi(env);
   const who = whoIs(await oauth.describeConsent(ok.request));
   const info = await look(env, addr);
   if (info instanceof Response) return info;
@@ -167,6 +196,8 @@ async function start(req: Request, env: Env): Promise<Response> {
     }
   }
   const props: Props = { addr, app, key, pk };
+  // (A code is used once: the app is in now.)
+  await use().catch(() => {});
   // The sign-in records are kept under the hash of the address.
   const { redirectTo } = await oauth.completeAuthorization({ request: ok.request, userId: hash, metadata: { app }, scope: ok.request.scope, props, revokeExistingGrants: false });
   // (A page that goes on by itself: a form that redirects to another site is stopped by its own "form-action 'self'".)
