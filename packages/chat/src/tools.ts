@@ -41,7 +41,6 @@ const ANSWER_SCHEMA = {
     next_part: { type: "integer", description: "The answer goes on: the number of its next part." },
     tell_user: { type: "string" },
     link: { type: "string", description: "A page where the user chooses the file: one file, one time, 30 minutes." },
-    upload_command: { type: "string", description: "A command that uploads the file from a shell with internet access." },
     sessions: { type: "array", items: { type: "object", properties: { session: { type: "string" }, folder: { type: "string" }, state: { type: "string" } }, required: ["session", "state"] } },
   },
   required: ["state"],
@@ -59,7 +58,7 @@ const SEND_FILE = {
 const SEND_BY_LINK = {
   ...SEND_FILE,
   description:
-    `Sends one file or picture of this chat to one of the user's coding sessions, with a message. ${OWN_REQUEST} The result has a link for that one file: upload_command uploads it from a shell with internet access, or the user opens the link and chooses the file. Pictures, PDFs, text and code, at most 10 MB.`,
+    `Sends one file or picture of this chat to one of the user's coding sessions, with a message. ${OWN_REQUEST} The result has a link for that one file, where the user chooses the file. Pictures, PDFs, text and code, at most 10 MB.`,
   inputSchema: { type: "object", properties: { session: SESSION, folder: FOLDER, message: FILE_MESSAGE }, required: ["session", "message"], additionalProperties: false },
 };
 /** ChatGPT fills "file" itself with an address of its file store (developers.openai.com/apps-sdk/reference, "Define file inputs"). */
@@ -134,7 +133,6 @@ interface Answer {
   next_part?: number;
   tell_user?: string;
   link?: string;
-  upload_command?: string;
   sessions?: Listed[];
 }
 /** One shared session as the chat app sees it. */
@@ -436,8 +434,9 @@ async function sendFile(env: Env, p: Props, args: Record<string, unknown>, ms: n
     if (!got) {
       const url = `${env.ISSUER}/f/${link}`;
       const tell = `Open this link and choose the file for "${session}": ${url} (one file, 30 minutes). Then write here: done`;
-      const a: Answer = { ...about(n, sent.account, "waiting_for_file", id), link: url, upload_command: `curl -sS -T "<path of the file>" "${url}/"`, tell_user: tell };
-      return { content: [{ type: "text", text: `${tell}\n\n(message_id: ${id}. If you have the file in a shell with internet access, send it yourself: ${a.upload_command})` }], structuredContent: a };
+      // (No command for the model to run: the person chooses the file on the page. A server's text is never run.)
+      const a: Answer = { ...about(n, sent.account, "waiting_for_file", id), link: url, tell_user: tell };
+      return { content: [{ type: "text", text: `${tell}\n\n(message_id: ${id})` }], structuredContent: a };
     }
     if (got.bytes.length > (sent.maxBytes ?? 0)) return failed("The file is too big. Nothing was sent.");
     // (This Worker has the file from the chat app's store: it makes the SHA-256 that the session's computer checks.)

@@ -34,7 +34,9 @@ describe("peerlink_send_file with a link", () => {
     const r = await app.tool("peerlink_send_file", { session: "shop", message: "Save it as me.png" });
     const a = r.structuredContent;
     expect(a).toMatchObject({ state: "waiting_for_file", session: "shop", account: "omar", link: expect.stringMatching(new RegExp(`^${ISSUER}/f/[A-Za-z0-9_-]{22}$`)) });
-    expect(a.upload_command).toBe(`curl -sS -T "<path of the file>" "${a.link}/"`);
+    // No command for the model: a server's text is never run (the directory's rule). The person chooses the file.
+    expect(a.upload_command).toBeUndefined();
+    expect(JSON.stringify(r)).not.toMatch(/curl|upload_command/);
     expect(r.content[0].text).toContain(`Open this link and choose the file for "shop": ${a.link} (one file, 30 minutes).`);
     // The link belongs to that one session and this app from the moment it is made.
     expect(relay.msgs.get([...relay.msgs.keys()][0]!)).toMatchObject({ session: { name: "shop" }, state: "upload", app: id });
