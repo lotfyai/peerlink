@@ -782,7 +782,7 @@ export class MailboxBase extends DurableObject<Env> {
       const rid = typeof f.rid === "string" ? f.rid.slice(0, 64) : "";
       try {
         this.spend("frames", 1, this.limits.framesPerDay);
-        const data = await this.op(String(f.op), (f.args as Record<string, unknown>) ?? {}, att);
+        const data = await this.op(String(f.op), (f.args as Record<string, unknown>) ?? {}, att).catch((e: unknown) => this.oldClient(e));
         ws.send(JSON.stringify({ t: "res", rid, ok: true, data }));
       } catch (e) {
         const { code, message: msg } = parseRelayError(e);
@@ -995,7 +995,22 @@ export class MailboxBase extends DurableObject<Env> {
     this.sql.exec("DELETE FROM seen_sigs WHERE exp < ?", now);
     if (this.sql.exec("SELECT 1 FROM seen_sigs WHERE h = ?", h).toArray().length) throw new RelayError(401, "unauthorized", "replayed request");
     this.sql.exec("INSERT INTO seen_sigs (h, exp) VALUES (?, ?)", h, now + REQUEST_MAX_SKEW_MS * 2);
-    return this.op(op, args, null);
+    return this.op(op, args, null).catch((e: unknown) => this.oldClient(e));
+  }
+
+  /**
+   * An old peerlink (for example npm's 0.2.x) met an answer "update peerlink": /stats counts it (each time, approximate) and
+   * the account once (exact), and a deleted account says it too. Numbers only, never who. Throws the error again.
+   */
+  private oldClient(e: unknown): never {
+    if (e instanceof RelayError && e.code === "old_helper" && this.open) {
+      this.count("old_client_refused", 1);
+      if (!this.getMeta("old_client")) {
+        this.setMeta("old_client", "1");
+        this.count("old_client_accounts", 1, 1);
+      }
+    }
+    throw e;
   }
 
   /** Operations for the authenticated owner of this mailbox. `att` is null for signed HTTP requests. */
@@ -1119,8 +1134,10 @@ export class MailboxBase extends DurableObject<Env> {
    */
   private async unregister(forget = false): Promise<{ deleted: true }> {
     const me = this.requireKeys();
-    // (Told while this account is still open: /stats counts the people who left, a number only.)
+    // (Told while this account is still open: /stats counts the people who left, numbers only: also how long the account
+    // lived and what it used, each as one of a few kinds. Never who.)
     this.count("left", 1, 1);
+    for (const k of this.leftKinds()) this.count(k, 1, 1);
     await this.onLeaving().catch((e) => console.warn("share entries not taken back", (e as Error).message));
     for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) await this.forgetHooks(h.hash, h.prev_hash);
     for (const { hash } of this.sql.exec<{ hash: string }>("SELECT hash FROM invites UNION SELECT hash FROM invites_used").toArray()) await again(async () => addresses(this.env, hash).deleteInvite(hash));
@@ -1146,6 +1163,25 @@ export class MailboxBase extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     this.alarmAt = null;
     return { deleted: true };
+  }
+
+  /** How long this account lived, the most that it used (contacts, a chat app, a webhook, only sessions, nothing), and an old peerlink. */
+  private leftKinds(): string[] {
+    const created = Number(this.getMeta("created") ?? 0);
+    const age = created > 0 ? Date.now() - created : -1;
+    const when =
+      age < 0 ? "left_age_unknown" : age < 10 * 60_000 ? "left_in_10_min" : age < HOUR_MS ? "left_in_1_hour" : age < DAY_MS ? "left_in_1_day" : age < 7 * DAY_MS ? "left_in_7_days" : "left_later";
+    const n = (q: string): number => Number(this.sql.exec<{ n: number }>(q).toArray()[0]?.n ?? 0);
+    const used = n("SELECT COUNT(*) AS n FROM contacts WHERE state = 'allowed'")
+      ? "left_with_contacts"
+      : this.chatUsed() && n("SELECT COUNT(*) AS n FROM chat_apps")
+        ? "left_with_chat_app"
+        : n("SELECT COUNT(*) AS n FROM hooks")
+          ? "left_with_webhook"
+          : n("SELECT COUNT(*) AS n FROM sessions")
+            ? "left_with_sessions_only"
+            : "left_used_nothing";
+    return this.getMeta("old_client") ? [when, used, "left_old_client"] : [when, used];
   }
 
   // ---------------------------------------------------------------- files

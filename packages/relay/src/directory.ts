@@ -17,6 +17,10 @@ import type { EmailPlace, EmailState } from "./email.ts";
 import { OrgBook, type OrgAsk } from "./org-book.ts";
 import { OrgMail, orgMailTables, type OrgMailAnswer } from "./org-mail.ts";
 
+/** The exact numbers of people (weight 1, never sampled): sign-ups, deleted accounts, and the kinds of a deleted account. */
+const PEOPLE_KEY = /^(?:sign_ups|left|left_(?:in_10_min|in_1_hour|in_1_day|in_7_days|later|age_unknown|with_contacts|with_chat_app|with_webhook|with_sessions_only|used_nothing|old_client)|old_client_accounts)$/;
+const LEFT_AGE = ["10_min", "1_hour", "1_day", "7_days", "later", "unknown"] as const;
+const LEFT_USE = ["contacts", "chat_app", "webhook", "sessions_only", "nothing"] as const;
 export type Counters = Record<string, number>;
 
 /** Extra proof-of-work bits for the next new code from a network that made `today` codes today. */
@@ -31,7 +35,21 @@ const POW_SLACK_CODES = 1;
 export interface Stats {
   day: string;
   /** Exact: every sign-up and every deleted account (peerlink uninstall), today and since counted_since. Numbers only. */
-  people: { sign_ups_today: number; left_today: number; sign_ups_total: number; left_total: number; counted_since: string | null };
+  people: {
+    sign_ups_today: number;
+    left_today: number;
+    sign_ups_total: number;
+    left_total: number;
+    counted_since: string | null;
+    /** Of the accounts that were deleted since `details_since`: how long each one lived. */
+    left_by_age: Record<(typeof LEFT_AGE)[number], number>;
+    /** The same accounts: the most that each one used before it left. */
+    left_by_use: Record<(typeof LEFT_USE)[number], number>;
+    details_since: string | null;
+    /** Accounts that met an answer "update peerlink" (an old peerlink, for example npm's 0.2.x), and of the deleted accounts, those. */
+    old_client_accounts: number;
+    left_old_client: number;
+  };
   counters: Counters;
   plan: Plan;
   /** Of one day: the Free plan's hard limits, or a day's share of what the Paid plan includes. */
@@ -690,10 +708,11 @@ export class Directory extends DurableObject<Env> {
     const crossed = DAY_ALERTS.filter((l) => max >= l && alerted < l).pop();
     if (crossed) alerted = crossed;
     this.sql.exec("INSERT INTO usage (day, data, alerted) VALUES (?, ?, ?) ON CONFLICT(day) DO UPDATE SET data = excluded.data, alerted = excluded.alerted", day, JSON.stringify(data), alerted);
-    // The people, in all: two numbers that no day deletes (every sign-up and every deleted account is told, one by one).
+    // The people, in all: numbers that no day deletes (every sign-up and every deleted account is told, one by one, and a
+    // deleted account also as one kind of age and one kind of use).
     // A number only, never who.
-    for (const k of ["sign_ups", "left"] as const)
-      if (deltas[k]) this.sql.exec("INSERT INTO people (k, n, since) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = n + excluded.n", k, deltas[k], day);
+    for (const k of Object.keys(deltas))
+      if (PEOPLE_KEY.test(k) && deltas[k]) this.sql.exec("INSERT INTO people (k, n, since) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = n + excluded.n", k, deltas[k], day);
     // (The sum of the month needs 31 days.)
     if (!row) this.sql.exec("DELETE FROM usage WHERE day < ?", utcDay(Date.now() - 62 * DAY_MS));
     if (crossed) {
@@ -741,6 +760,8 @@ export class Directory extends DurableObject<Env> {
     const all = new Map(this.sql.exec<{ k: string; n: number; since: string }>("SELECT k, n, since FROM people").toArray().map((r) => [r.k, r]));
     const signUps = all.get("sign_ups")?.n ?? 0;
     const left = all.get("left")?.n ?? 0;
+    const n = (k: string): number => all.get(k)?.n ?? 0;
+    const details = [...all.values()].filter((r) => r.k.startsWith("left_")).map((r) => r.since).sort()[0] ?? null;
     return {
       day,
       people: {
@@ -749,6 +770,11 @@ export class Directory extends DurableObject<Env> {
         sign_ups_total: signUps,
         left_total: left,
         counted_since: all.get("sign_ups")?.since ?? all.get("left")?.since ?? null,
+        left_by_age: Object.fromEntries(LEFT_AGE.map((k) => [k, n(`left_${k === "unknown" ? "age_unknown" : k === "later" ? "later" : `in_${k}`}`)])) as Stats["people"]["left_by_age"],
+        left_by_use: Object.fromEntries(LEFT_USE.map((k) => [k, n(k === "nothing" ? "left_used_nothing" : `left_with_${k}`)])) as Stats["people"]["left_by_use"],
+        details_since: details,
+        old_client_accounts: n("old_client_accounts"),
+        left_old_client: n("left_old_client"),
       },
       counters,
       plan: planOf(this.env),

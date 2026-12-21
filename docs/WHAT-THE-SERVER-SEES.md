@@ -69,7 +69,7 @@ your session: the relay counts that waiting time as object time of the month.
 
 | What | Table | For how long |
 | --- | --- | --- |
-| Your two public keys, and settings of your code | `meta` | until `peerlink uninstall` |
+| Your two public keys, and settings of your code (also one mark when an old peerlink of yours met an answer "update peerlink": for `peerlink stats`, a total only) | `meta` | until `peerlink uninstall` |
 | A hash of the last keys of a code that left, so nobody else becomes that code | `left_codes` | for ever |
 | Your contact list: codes, "allowed" or "blocked" | `contacts` | until you remove one, or uninstall |
 | Who may reach which session: a session id and codes; for each code the session's name and the row, sealed for that person (at most 400 characters, the server cannot open it) | `shares` | until unshare, or uninstall |
@@ -80,7 +80,7 @@ your session: the relay counts that waiting time as object time of the month.
 | A hash of each signed request of the last minutes, against a replay | `seen_sigs` | about 10 minutes |
 | Counts for one network address: a hash of the address that is keyed with the day | `ip_codes` | until the next day |
 | Sums of requests and rows for the whole server, for its monthly guard (it slows the server down in steps, so that it spends no dollar above the operator's plan: [CAPACITY.md](CAPACITY.md)) | `usage` | 62 days |
-| Two numbers for the whole server: how many people signed up, and how many deleted their account, with the day when counting began. Never who. Only the operator reads them (`peerlink stats`) | `people` | for ever |
+| Numbers for the whole server: how many people signed up, and how many deleted their account, with the day when counting began. For a deleted account also one of six ages (10 minutes, 1 hour, 1 day, 7 days, later, not known) and the most it used (contacts, a chat app, a webhook, only sessions, nothing), each as one more in a total. How many accounts met an answer "update peerlink" (an old peerlink), and how many of them deleted their account. Never who. Only the operator reads them (`peerlink stats`) | `people` | for ever |
 | Usage alerts for the operator that came while no helper of the operator was online: numbers and short words only (which limit, which percent, which day), never a text, at most 20. (Any other alert, for example a paused org, is not kept: an open helper of the operator hears it, or nobody.) | `meta` (key `alerts`, in the operator's own object) | until the operator's next login |
 | Where a webhook address, the address of a chat app, a link for a file of a chat, or an invite belongs: its hash and a code | `hooks`, `mcp`, `invites` (directory) | as long as the thing itself |
 | A webhook: its name, a hash of its address, the session id, the kind of the service, on or off (off and not told yet: its session hears it at its next login; no notice waits anywhere), two times | `hooks` (in your own object) | until `peerlink webhook stop <name>`, or uninstall |

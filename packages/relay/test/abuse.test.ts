@@ -182,7 +182,7 @@ describe("/stats", () => {
   it("people: every sign-up and every deleted account is counted exactly, a number only, today and in all", async () => {
     const op = newClient({ signSk: OP_SIGN_SK, boxSk: OP_BOX_SK });
     await register(op);
-    type People = { sign_ups_today: number; left_today: number; sign_ups_total: number; left_total: number; counted_since: string | null };
+    type People = { sign_ups_today: number; left_today: number; sign_ups_total: number; left_total: number; counted_since: string | null; left_by_age: Record<string, number>; left_by_use: Record<string, number>; details_since: string | null; old_client_accounts: number; left_old_client: number };
     const people = async (): Promise<People> => ((await (await signedGet(op, "/stats")).json()) as { people: People }).people;
     const until = async (ok: (p: People) => boolean): Promise<People> => {
       for (let i = 0; i < 100; i++) {
@@ -204,10 +204,23 @@ describe("/stats", () => {
     // The same sign-up again (the same keys) is no new person.
     await register(a);
     expect((await people()).sign_ups_total).toBe(after.sign_ups_total);
+    // b is an old peerlink: a file for a person the way of 0.2.x. The account is marked once, also when it asks again.
+    const bs = await connect(b, "web", { auto: true });
+    for (let i = 0; i < 2; i++) expect(await bs.req("file_put_start", { to: a.code, to_session: "web", size: 100 })).toMatchObject({ ok: false, error: "old_helper" });
+    bs.close();
+    const old = await until((p) => p.old_client_accounts >= before.old_client_accounts + 1);
+    expect(old.old_client_accounts).toBe(before.old_client_accounts + 1);
     expect((await signedPost(b, "/op", { op: "unregister", args: {} })).status).toBe(200);
     const gone = await until((p) => p.left_total >= before.left_total + 1);
     expect(gone.left_total).toBe(before.left_total + 1);
     expect(gone.left_today).toBeGreaterThanOrEqual(1);
+    // How long it lived (a moment) and what it used (one session, no contact): one kind of each, exact.
+    expect(gone.left_by_age["10_min"]).toBe((before.left_by_age["10_min"] ?? 0) + 1);
+    expect(gone.left_by_use.sessions_only).toBe((before.left_by_use.sessions_only ?? 0) + 1);
+    expect(Object.values(gone.left_by_age).reduce((x, y) => x + y, 0) - Object.values(before.left_by_age).reduce((x, y) => x + y, 0)).toBe(1);
+    expect(Object.values(gone.left_by_use).reduce((x, y) => x + y, 0) - Object.values(before.left_by_use).reduce((x, y) => x + y, 0)).toBe(1);
+    expect(gone.details_since).toBe(utcDayForTest());
+    expect(gone.left_old_client).toBe(before.left_old_client + 1);
     // Numbers only: nothing in the report names a person.
     expect(JSON.stringify(await people())).not.toContain(a.code);
   });

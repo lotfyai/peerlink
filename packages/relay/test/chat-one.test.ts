@@ -716,8 +716,10 @@ describe("attacks", () => {
     expect(await h.op("mcp_answer", { id: ulid(), box: "AAAA" })).toMatchObject({ ok: false, error: "not_found" });
     // A share list with no chat apps in it (an older helper says only people): the chat apps of the session stay.
     expect((await h.op("set_shares", { session: "e-one", codes: [] })).data).toEqual({ ok: true });
-    // Nothing changed in the new tables.
-    expect((await dump(a)).replace(/"last":\d+/g, "")).toBe(before.replace(/"last":\d+/g, ""));
+    // Nothing changed in the new tables. The one new row: the mark of an old peerlink, for the totals of peerlink stats.
+    const after = (await dump(a)).replace(/"last":\d+/g, "");
+    expect(after).toContain(',{"k":"old_client","v":"1"}');
+    expect(after.replace(',{"k":"old_client","v":"1"}', "")).toBe(before.replace(/"last":\d+/g, ""));
     expect(await list(app)).toContain("one (open).");
     await h.close();
   });
