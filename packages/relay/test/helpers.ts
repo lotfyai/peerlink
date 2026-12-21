@@ -70,14 +70,14 @@ export function randomIp(): string {
   return `10.${b[0]}.${b[1]}.${b[2]}`;
 }
 
-export async function register(c: Client, opts: { ip?: string; skipPow?: boolean; pass?: string } = {}): Promise<Response> {
+export async function register(c: Client, opts: { ip?: string; skipPow?: boolean; pass?: string; test?: boolean } = {}): Promise<Response> {
   const ip = opts.ip ?? randomIp();
   const mine: Record<string, string> = opts.pass ? { "x-peerlink-pass": opts.pass, [HDR_CODE]: c.code } : {};
   const r1 = await postJson("/register", { sign_pk: toB64(c.signPk), box_pk: toB64(c.boxPk) }, { "cf-connecting-ip": ip, ...mine });
   const j1 = (await r1.json()) as { code: string; challenge: string; pow: number };
   if (r1.status !== 200) throw new Error(`register ${r1.status} ${JSON.stringify(j1)}`);
   const nonce = opts.skipPow ? "" : solvePow(j1.challenge, j1.pow);
-  const r2 = await postJson("/register/verify", { code: c.code, challenge: j1.challenge, nonce, sig: sig(c, registerMessage(ORIGIN, c.code, j1.challenge)) }, { "cf-connecting-ip": ip });
+  const r2 = await postJson("/register/verify", { code: c.code, challenge: j1.challenge, nonce, sig: sig(c, registerMessage(ORIGIN, c.code, j1.challenge)), ...(opts.test ? { test: true } : {}) }, { "cf-connecting-ip": ip });
   if (r2.status !== 200 && !opts.ip && !opts.skipPow) throw new Error(`verify ${r2.status} ${await r2.clone().text()}`);
   return r2;
 }

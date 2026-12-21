@@ -101,7 +101,7 @@ describe("a file between two sessions, live", () => {
 });
 
 describe("a helper before 0.3.0", () => {
-  it("is refused at the login with the one sentence that it shows, and no object is woken", async () => {
+  it("is refused at the login with the one sentence that it shows (its account only learns it, for the totals)", async () => {
     const [ali] = [newClient()];
     await register(ali);
     const q = new URLSearchParams({ code: ali.code, session: "main", instance: "i-old-helper-0001", folder: "f", machine: "m" });

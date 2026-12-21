@@ -28,6 +28,9 @@ import { RelayError, countHash, errorResponse, goodPass, ipHash, json, limitsFro
 import { fileRequest, hookHeaders, limitAnswer, type HookAnswer } from "./hooks.ts";
 import { HookGate, sourceOf, type Source, withBodyId } from "./hook-gate.ts";
 
+/** Codes of an old peerlink that this copy of the Worker told its account about already (one call for each). */
+const oldSeen = new Set<string>();
+
 let limiterWarned = false;
 
 /** Fails open (the exact limits live in the Durable Objects), but the operator's log says it, once per isolate. */
@@ -69,7 +72,7 @@ export { Mailbox, Directory };
 // For the chat Worker (packages/chat), through a service binding only.
 export { ChatDoor } from "./chat-entry.ts";
 
-const VERSION = "0.3.4";
+const VERSION = "0.3.5";
 
 /**
  * Which build runs: the protocol number that a helper needs, the commit (the deploy's tag: `wrangler deploy --tag <commit>`,
@@ -253,7 +256,7 @@ export default {
         if (!(await verifyEd25519(c.sign_pk, data.sig, registerMessage(originOf(url), c.code, data.challenge)))) throw new RelayError(401, "unauthorized", "bad signature");
         const work = leadingZeroBits(new Uint8Array(await crypto.subtle.digest("SHA-256", powInput(data.challenge, nonce))));
         if (work < c.pow) throw new RelayError(401, "unauthorized", "proof of work missing or too weak");
-        const r = await mailbox(env, c.code).registerFinish(c.code, c.sign_pk, c.box_pk, await ipHash(env, ip), work);
+        const r = await mailbox(env, c.code).registerFinish(c.code, c.sign_pk, c.box_pk, await ipHash(env, ip), work, data.test === true);
         const { since, ...answer } = r;
         return json({ ok: true, ...answer, pass: await passFor(env, c.code, since) });
       }
@@ -261,9 +264,18 @@ export default {
       if (req.method === "GET" && p === "/ws") {
         const code = normalizeCode(url.searchParams.get("code") ?? "");
         if (!code) return json({ ok: false, error: "bad_request", message: "need ?code=" }, 400);
-        // A helper before 0.3.0 (no protocol number): refused here, at no cost of an object, with the one sentence that it
-        // shows. Nothing of it is taken: it believes that the server keeps messages, and this one keeps none.
-        if (!(Number(url.searchParams.get("p") ?? 0) >= CLIENT_PROTOCOL)) return refuseSocket(OLD_CLIENT_REASON);
+        // A helper before 0.3.0 (no protocol number): refused here, with the one sentence that it shows. Nothing of it is
+        // taken: it believes that the server keeps messages, and this one keeps none. (Its account hears it once for each copy
+        // of this Worker, a mark for the totals of old peerlinks: one call of an object, not one for each try.)
+        if (!(Number(url.searchParams.get("p") ?? 0) >= CLIENT_PROTOCOL)) {
+          // (Its account learns it once for each copy of this Worker: the totals of old peerlinks in peerlink stats.)
+          if (!oldSeen.has(code)) {
+            if (oldSeen.size > 10_000) oldSeen.clear();
+            oldSeen.add(code);
+            ctx.waitUntil(mailbox(env, code).oldClientSeen().catch(() => {}));
+          }
+          return refuseSocket(OLD_CLIENT_REASON);
+        }
         // The mailbox learns the network as a daily hash (for contact requests) and gives the pass at the login.
         const headers = new Headers(req.headers);
         headers.set("x-relay-net", await ipHash(env, ip).catch(() => ""));

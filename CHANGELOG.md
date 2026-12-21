@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.5
 
+- **`peerlink uninstall` asks why, with rows only.** In your own terminal, after you say yes, one optional question: "Why do you remove peerlink?" Skip is the first row; the others are "It did not work for me", "I only wanted to try it", "I do not need it now", "It was hard to set up or use" and "I worry about privacy or security". No text field. The server adds one to the total of that row and keeps nothing else. `--yes` and `--local` ask nothing.
+- A test account of peerlink itself (`PEERLINK_TEST_ACCOUNT=1`) is counted apart in `peerlink stats`, so the totals of people stay true.
 - **The pages of the chat server have one clear design** (chat.peerlink-cli.com: the sign-in with the one-time code, the yes page, "connected", the error pages, the address pages and the page that sends a file). The look of peerlink-cli.com, light and dark, for a phone first: numbered steps, one big field for the code, one button, and the next step after the sign-in (`/peer share claude chat`). The texts did not change. The pages still load nothing from other servers.
 - **A review account for directory reviewers.** A fixed review code (a secret of the chat server) signs in to three sample sessions that the chat server answers. It reaches no person's account and never the relay. OpenAI's plugin review needs a sign-in that works without a one-time code.
 - The two reading tools now say all three hints (read-only, not destructive, closed world).

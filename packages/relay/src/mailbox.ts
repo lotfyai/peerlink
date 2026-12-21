@@ -7,6 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   CONTROL_SESSION,
+  LEAVE_REASONS,
   FILE_PIECE_BYTES,
   ULID_RE,
   OUTSIDE_FILE_EXTRA,
@@ -553,7 +554,7 @@ export class MailboxBase extends DurableObject<Env> {
    * The last step of the sign-up. The Worker checked the challenge, the signature and that the work fits the challenge;
    * `work` is the number of bits that were really done. Only now a new code gets its tables.
    */
-  async registerFinish(code: string, sign_pk: string, box_pk: string, nets: string, work: number): Promise<{ code: string; created: boolean; since: number }> {
+  async registerFinish(code: string, sign_pk: string, box_pk: string, nets: string, work: number, test = false): Promise<{ code: string; created: boolean; since: number }> {
     this.req();
     if (deriveCode(keysFromB64({ sign_pk, box_pk })) !== code) throw new RelayError(400, "bad_request", "code does not match keys");
     const same = (): { code: string; created: boolean; since: number } | null => {
@@ -581,9 +582,11 @@ export class MailboxBase extends DurableObject<Env> {
     this.setMeta("sign_pk", sign_pk);
     this.setMeta("box_pk", box_pk);
     this.setMeta("created", String(Date.now()));
+    // (A test of peerlink's own (PEERLINK_TEST_ACCOUNT=1) is counted apart, so that the totals of people stay true.)
+    if (test) this.setMeta("test", "1");
     this.keyCache = undefined;
     // (Every sign-up is told, weight 1: /stats shows the exact number of people, never who.)
-    this.count("sign_ups", 1, 1);
+    this.count(test ? "sign_ups_test" : "sign_ups", 1, 1);
     return { code, created: true, since: this.since() };
   }
 
@@ -1003,14 +1006,21 @@ export class MailboxBase extends DurableObject<Env> {
    * the account once (exact), and a deleted account says it too. Numbers only, never who. Throws the error again.
    */
   private oldClient(e: unknown): never {
-    if (e instanceof RelayError && e.code === "old_helper" && this.open) {
-      this.count("old_client_refused", 1);
-      if (!this.getMeta("old_client")) {
-        this.setMeta("old_client", "1");
-        this.count("old_client_accounts", 1, 1);
-      }
-    }
+    if (e instanceof RelayError && e.code === "old_helper") this.markOld();
     throw e;
+  }
+
+  /** The Worker refused the connection of an old peerlink (a helper before 0.3.0) for this code. */
+  async oldClientSeen(): Promise<void> {
+    this.markOld();
+  }
+
+  private markOld(): void {
+    if (!this.open) return;
+    this.count("old_client_refused", 1);
+    if (this.getMeta("old_client") || this.getMeta("test")) return;
+    this.setMeta("old_client", "1");
+    this.count("old_client_accounts", 1, 1);
   }
 
   /** Operations for the authenticated owner of this mailbox. `att` is null for signed HTTP requests. */
@@ -1117,7 +1127,7 @@ export class MailboxBase extends DurableObject<Env> {
       case "email_off":
         return this.emailMeta(await this.desk.off(this.requireKeys().code, args));
       case "unregister":
-        return this.unregister(args.forget === true);
+        return this.unregister(args.forget === true, typeof args.reason === "string" ? args.reason : "");
       case "stats": {
         const me = this.requireKeys();
         if (!this.env.OPERATOR_CODE || me.code !== this.env.OPERATOR_CODE) throw new RelayError(403, "forbidden", "only the relay operator can read /stats");
@@ -1132,12 +1142,17 @@ export class MailboxBase extends DurableObject<Env> {
    * The owner deletes this identity (`peerlink uninstall`): webhooks and invites leave the directory,
    * open sessions close, and every row of this mailbox is deleted. Afterwards the code is unknown.
    */
-  private async unregister(forget = false): Promise<{ deleted: true }> {
+  private async unregister(forget = false, reason = ""): Promise<{ deleted: true }> {
     const me = this.requireKeys();
     // (Told while this account is still open: /stats counts the people who left, numbers only: also how long the account
-    // lived and what it used, each as one of a few kinds. Never who.)
-    this.count("left", 1, 1);
-    for (const k of this.leftKinds()) this.count(k, 1, 1);
+    // lived, what it used, and the row that the person chose for why (or none), each as one more in a total. Never who.
+    // A test account is one more test, nothing else.)
+    if (this.getMeta("test")) this.count("left_test", 1, 1);
+    else {
+      this.count("left", 1, 1);
+      for (const k of this.leftKinds()) this.count(k, 1, 1);
+      this.count(`left_reason_${(LEAVE_REASONS as readonly string[]).includes(reason) ? reason : "none"}`, 1, 1);
+    }
     await this.onLeaving().catch((e) => console.warn("share entries not taken back", (e as Error).message));
     for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) await this.forgetHooks(h.hash, h.prev_hash);
     for (const { hash } of this.sql.exec<{ hash: string }>("SELECT hash FROM invites UNION SELECT hash FROM invites_used").toArray()) await again(async () => addresses(this.env, hash).deleteInvite(hash));

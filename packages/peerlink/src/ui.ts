@@ -7,6 +7,7 @@ import readline from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 import { markOf, pieces } from "../../../plugin-anywhere/hooks/paint.mjs";
 import { azure } from "./style.ts";
+import type { LeaveReason } from "@peerlink/protocol";
 
 export const interactive = (): boolean =>
   Boolean(process.stdout.isTTY && process.stdin.isTTY) && process.env.TERM !== "dumb" && process.env.PEERLINK_PLAIN !== "1";
@@ -309,6 +310,29 @@ export async function chooseYes(question: string | null, rows: readonly [no: str
   const i = await chooseRow([rows[0], rows[1]], io, { numbers: false, hint: YES_NO_HINT, letters: { n: 0, y: 1 } });
   out.write("\n");
   return i === 1;
+}
+
+/** The rows of "Why do you remove peerlink?": Skip first (Enter by habit answers nothing), then one row for each word. */
+export const LEAVE_ROWS: ReadonlyArray<readonly [string, LeaveReason | null]> = [
+  ["Skip", null],
+  ["It did not work for me", "not_working"],
+  ["I only wanted to try it", "only_trying"],
+  ["I do not need it now", "not_needed"],
+  ["It was hard to set up or use", "too_hard"],
+  ["I worry about privacy or security", "privacy"],
+];
+
+/**
+ * One optional question when the account goes: rows only, no text. Only in a real terminal (where no list can be drawn,
+ * nothing is asked). null: skipped (Skip, q, Esc, Ctrl+C).
+ */
+export async function askWhyLeave(io?: TerminalIo): Promise<LeaveReason | null> {
+  if (!io && (!interactive() || typeof process.stdin.setRawMode !== "function")) return null;
+  const out = io?.output ?? process.stdout;
+  out.write(`  ${bold("Why do you remove peerlink?")}\n  ${dim("One choice, or Skip. The server counts only how many chose each row, never who.")}\n\n`);
+  const i = await chooseRow(LEAVE_ROWS.map((r) => r[0]), io, { hint: "Choose a row with the arrow keys and Enter, or type its number. q or Esc: skip" });
+  out.write("\n");
+  return i === null ? null : (LEAVE_ROWS[i]?.[1] ?? null);
 }
 
 /** A yes/no question; the default is the safe answer. */
