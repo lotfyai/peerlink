@@ -354,10 +354,10 @@ describe("pure parts", () => {
     expect(all.slice(0, 3).map((e) => chatNameOf(e, APP, all))).toEqual([
       { name: "api", folder: "client-a/api", two: true },
       { name: "API", folder: "client-b/api", two: true },
-      { name: "shop", folder: "projects/shop", two: false },
+      { name: "shop", folder: "", two: false },
     ]);
     // chatgpt chat reaches one of them only: for it the name is the only one, and its tag needs no folder.
-    expect(chatNameOf(all[1]!, GPT, all)).toEqual({ name: "API", folder: "client-b/api", two: false });
+    expect(chatNameOf(all[1]!, GPT, all)).toEqual({ name: "API", folder: "", two: false });
     await files(all);
     const said = await chatSharesOf("e000000000000000002");
     expect(said.map((s) => [s.app, s.tag])).toEqual([

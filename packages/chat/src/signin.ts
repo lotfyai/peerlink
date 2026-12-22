@@ -3,7 +3,7 @@
 // ("peerlink mcp start"), and it takes ONE sign-in, for ever: after that a copy of the address opens nothing. The app
 // reaches no session by the sign-in: the person shares each session with it, in that session.
 import { AuthorizationError, CimdFetchError, OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
-import { chatAppName, knownChatHost, openChatFirst, type ChatFirst } from "@peerlink/protocol";
+import { chatAppName, knownChatHost, openChatFirst, openCalledName, type ChatFirst } from "@peerlink/protocol";
 import { ADDR, addrOf, addrUrl, hashOf, newApp, sharedUrl, type AddrInfo, type Env, type Props } from "./door.ts";
 import { addrOfTyped } from "./code.ts";
 import { REVIEW_ADDR, isReviewCode } from "./review.ts";
@@ -62,7 +62,7 @@ export async function protocolRoutes(req: Request, env: Env, ctx: ExecutionConte
 
 /** RFC 9728: where the sign-in for this address (null: the shared one) is. It does not say whether the address is open. */
 export const resourceMetadata = (env: Env, addr: string | null): Response =>
-  new Response(JSON.stringify({ resource: addr === null ? sharedUrl(env) : addrUrl(env, addr), authorization_servers: [env.ISSUER], scopes_supported: [SCOPE], bearer_methods_supported: ["header"], resource_name: "peerlink: your coding sessions" }), {
+  new Response(JSON.stringify({ resource: addr === null ? sharedUrl(env) : addrUrl(env, addr), authorization_servers: [env.ISSUER], scopes_supported: [SCOPE], bearer_methods_supported: ["header"], resource_name: "peerlink: coding sessions" }), {
     headers: { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "max-age=3600" },
   });
 
@@ -74,11 +74,11 @@ export const challenge = (env: Env, addr: string | null, bad: boolean): Response
 
 // ---------------------------------------------------------------- the pages
 
-const NOT_OPEN = (): Response => endPage("This address is not open", "It works for 24 hours, or it is not complete. In a coding session, type: peerlink mcp start", 404);
+const NOT_OPEN = (): Response => endPage("This address is not open", "It works for 24 hours, or it is not complete. Ask for a new one. For your own coding sessions, type in one of them: peerlink mcp start", 404);
 /** One text for every case of an address that an app signed in with: a minute later, a year later, the same app, another one. */
-const USED = (): Response => endPage("This address was used already", "An address lets one chat app in, one time. In a coding session, type: peerlink mcp. It shows who is connected, and how to connect again.", 403);
-const CLOSED = (): Response => endPage("The coding session is closed", "Open the same conversation again on your computer, then connect again in the chat app: your code still works. For a new code, type there: peerlink mcp start", 409);
-const TOO_OFTEN = (): Response => endPage("This address was opened too often today", "In a coding session, type: peerlink mcp start. It makes a new address.", 429);
+const USED = (): Response => endPage("This address was used already", "An address lets one chat app in, one time. Ask for a new one. For your own coding sessions, type in one of them: peerlink mcp. It shows who is connected.", 403);
+const CLOSED = (): Response => endPage("No coding session is open", "The computer that made this code must have one coding session open. Ask its owner to open one, then connect again in the chat app: the code still works.", 409);
+const TOO_OFTEN = (): Response => endPage("This address was opened too often today", "Ask for a new one. For your own coding sessions, type in one of them: peerlink mcp start", 429);
 
 /** Why this address lets no app in now, as a page; null: it does. */
 function shut(d: AddrInfo | null): Response | null {
@@ -128,7 +128,7 @@ async function ask(req: Request, env: Env, url: URL): Promise<Response> {
     return codePage(who, consent.handle, consent.headers);
   }
   const addr = addrOf(env, url.searchParams.get("resource"));
-  if (!addr) return endPage("This address is not complete", "Copy the whole address again from your coding session (peerlink mcp start).", 400);
+  if (!addr) return endPage("This address is not complete", "Copy the whole address again.", 400);
   const oauth = server(env, addr).getOAuthApi(env);
   const request = await oauth.parseAuthRequest(req);
   const d = await oauth.describeConsent(request);
@@ -158,7 +158,7 @@ async function start(req: Request, env: Env): Promise<Response> {
       const who = whoIs(await oauth.describeConsent(ok.request));
       const props: Props = { addr: REVIEW_ADDR, app: "review", key: "", pk: "", review: true };
       const { redirectTo } = await oauth.completeAuthorization({ request: ok.request, userId: hashOf(REVIEW_ADDR), metadata: { app: "review" }, scope: ok.request.scope, props, revokeExistingGrants: false });
-      return connectedPage(who, null, redirectTo, ok.headers, true);
+      return connectedPage(who, null, redirectTo, ok.headers, { review: true });
     }
     // The code or the address that the person typed. Nothing: the page again, with a new handle (the old one is used).
     const typed = await addrOfTyped(env, said);
@@ -178,6 +178,8 @@ async function start(req: Request, env: Env): Promise<Response> {
   const info = await look(env, addr);
   if (info instanceof Response) return info;
   const first: ChatFirst | null = openChatFirst(addr, info.first);
+  // (The name that the person typed at the start, "mcp start mostafa": the page after the sign-in says it.)
+  const called = openCalledName(addr, info.first);
   const hash = hashOf(addr);
   let app: string;
   let key: string;
@@ -200,7 +202,7 @@ async function start(req: Request, env: Env): Promise<Response> {
       case "mcp_off":
         return NOT_OPEN();
       case "rate_limited":
-        return /chat apps for one account/.test((e as Error).message) ? endPage("Too many chat apps", "10 chat apps are connected, the most for one account. In a coding session, type: peerlink mcp", 429) : TOO_OFTEN();
+        return /chat apps for one account/.test((e as Error).message) ? endPage("Too many chat apps", "10 chat apps are connected, the most for one account. The owner disconnects one in a coding session: peerlink mcp", 429) : TOO_OFTEN();
       default:
         throw e;
     }
@@ -211,7 +213,7 @@ async function start(req: Request, env: Env): Promise<Response> {
   // The sign-in records are kept under the hash of the address.
   const { redirectTo } = await oauth.completeAuthorization({ request: ok.request, userId: hash, metadata: { app }, scope: ok.request.scope, props, revokeExistingGrants: false });
   // (A page that goes on by itself: a form that redirects to another site is stopped by its own "form-action 'self'".)
-  return connectedPage(who, first, redirectTo, ok.headers);
+  return connectedPage(who, first, redirectTo, ok.headers, { account: info.account, called });
 }
 
 async function revoke(env: Env, addr: string, only?: string): Promise<number> {

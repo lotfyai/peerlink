@@ -133,7 +133,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     return counted(env, ip, await protocolRoutes(req, env, ctx));
   }
   if (p.startsWith("/.well-known/oauth-authorization-server")) return protocolRoutes(req, env, ctx);
-  if (p === "/" && req.method === "GET") return endPage("peerlink for chat apps", "This server connects a chat app to your coding sessions. In a coding session with peerlink, type: peerlink mcp", 200);
+  if (p === "/" && req.method === "GET") return endPage("peerlink for chat apps", "This server connects a chat app to coding sessions. In a coding session with peerlink, type: peerlink mcp", 200);
   return json({ error: "not_found" }, 404);
 }
 

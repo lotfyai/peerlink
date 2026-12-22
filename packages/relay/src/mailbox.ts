@@ -75,6 +75,8 @@ export interface Attachment {
   got?: Array<{ id: string; from: string; session: string | null; at: number }>;
   /** Today's counts of this code (dayChanged). */
   day?: { day: string; n: Partial<Record<DayKind, number>> };
+  /** Its helper has the file of the chat apps (it said a list of them, also an empty one): it can take a sign-in. */
+  chat?: 1;
   /** The next check if a session that works on a message is still there. */
   check?: { at: number; step: number };
   /** A login with many waiting messages: the last one that was pushed, until all of them are. */
@@ -1405,6 +1407,7 @@ export class MailboxBase extends DurableObject<Env> {
         const m = sockOf(session);
         return m ? { ws: m.ws, state: m.a.status === "busy" || m.a.status === "waiting_permission" ? m.a.status : "idle" } : null;
       },
+      beside: () => newestOf(this.sockets().filter((x) => x.a.chat === 1))?.a.session ?? null,
       notThere: (session) => (this.sql.exec<{ state: string | null }>("SELECT state FROM sessions WHERE name = ?", session).toArray()[0]?.state === "closed" ? "closed" : "offline"),
       // Questions from chat apps take at most half of the day: people can always write. Answers count in the whole day.
       spend: (kind, bytes) => {

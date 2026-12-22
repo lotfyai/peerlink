@@ -42,7 +42,7 @@ describe("the shared address", () => {
     const app = new ChatApp(SHARED, relay);
     const first = await app.begin();
     const html = await first.clone().text();
-    expect(html).toContain("<h1>Connect Claude to your peerlink</h1>");
+    expect(html).toContain("<h1>Connect Claude to peerlink</h1>");
     expect(html).toContain('<label for="code">Code or address</label>');
     expect(html).not.toContain("omar");
     expect(first.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");

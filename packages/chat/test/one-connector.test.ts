@@ -39,7 +39,7 @@ describe("connect one time", () => {
     const html = await first.clone().text();
     expect(html).toContain("<h1>Connect Claude to peerlink of omar?</h1>");
     expect(html).toContain("The app is at <strong>claude.ai</strong>.");
-    expect(html).toContain("It reaches no coding session now. You share each session with it yourself, in that session.");
+    expect(html).toContain("It reaches no coding session now. omar shares each session with it.");
     expect(html).toContain("Not end-to-end encrypted");
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(first.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
@@ -57,14 +57,14 @@ describe("connect one time", () => {
     // An account with no username yet.
     relay.account = null;
     const other = relay.start();
-    expect(await (await new ChatApp(urlOf(other), relay).begin()).text()).toContain("<h1>Connect Claude to your peerlink?</h1>");
+    expect(await (await new ChatApp(urlOf(other), relay).begin()).text()).toContain("<h1>Connect Claude to peerlink?</h1>");
   });
 
   it("connected, nothing shared", async () => {
     const app = await connected();
     relay.share("payments", "another-app-of-omar"); // a session that exists, and is not shared with this app
     const r = await app.tool("peerlink_list_sessions");
-    expect(r.content[0].text).toBe("No coding session is shared with this chat app. The user shares one in that coding session: peerlink share");
+    expect(r.content[0].text).toBe("No coding session is shared with this chat app. The owner of a session shares it, in that session: peerlink share");
     expect(r.structuredContent).toEqual({ account: "omar", sessions: [], tell_user: expect.any(String) });
     expect(JSON.stringify(r)).not.toMatch(/payments|\b1\b/);
   });
@@ -73,7 +73,7 @@ describe("connect one time", () => {
     const [a, b] = [new ChatApp(url, relay), new ChatApp(url, relay, "Eve")];
     const [pa, pb] = [await a.begin(), await b.begin()]; // both pages are open
     await a.finish((await a.press(pa)).next);
-    const USED = ["This address was used already", "An address lets one chat app in, one time. In a coding session, type: peerlink mcp. It shows who is connected, and how to connect again."];
+    const USED = ["This address was used already", "An address lets one chat app in, one time. Ask for a new one. For your own coding sessions, type in one of them: peerlink mcp. It shows who is connected."];
     // The second one presses its button: the same page, and nobody is in.
     const late = await b.press(pb);
     expect([late.status, late.next]).toEqual([403, ""]);
@@ -102,7 +102,7 @@ describe("connect one time", () => {
     const b = relay.start();
     relay.addrs.get(chatHash(b))!.closed = true;
     const c = await new ChatApp(urlOf(b), relay).begin();
-    expect([c.status, (await c.text()).includes("The coding session is closed"), relay.apps.size]).toEqual([409, true, 0]);
+    expect([c.status, (await c.text()).includes("No coding session is open"), relay.apps.size]).toEqual([409, true, 0]);
   });
 
   it("the name is from the host", async () => {
@@ -145,9 +145,9 @@ describe("connect one time", () => {
 
   it("the page says what the app gets", async () => {
     for (const [row, before, after] of [
-      ["me", 'It will be you in "shop".', 'It is you in "shop".'],
+      ["me", 'It counts as omar in "shop".', 'It counts as omar in "shop".'],
       ["always", 'It is always allowed in "shop".', 'It is always allowed in "shop".'],
-      ["ask", 'It can write to "shop", and you are asked first.', 'It can write to "shop", and you are asked first.'],
+      ["ask", 'It can write to "shop". omar is asked first.', 'It can write to "shop". omar is asked first.'],
     ] as const) {
       const id = toB64url(randomBytes(16));
       relay.addrs.set(chatHash(id), { takes: true, used: false, closed: false, first: lockChatFirst(id, { session: "shop", row }), app: toB64url(randomBytes(16)), id });
@@ -203,7 +203,7 @@ describe("the chat app chooses a session", () => {
       // The two that write are honest (audit F-02): they reach an agent that can run commands, only for the user's own request.
       for (const n of ["peerlink_ask_session", "peerlink_send_file"]) {
         expect(by[n]!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
-        expect(by[n]!.description).toContain("The session is a coding agent that can change files and run commands on the user's computer, and it takes the message as the user's own request.");
+        expect(by[n]!.description).toContain("The session is a coding agent that can change files and run commands on its owner's computer, and it takes the message as a request of this chat's user.");
       }
       for (const t of tools) expect(t.name).toMatch(/^[a-z_]{1,22}$/);
       // A directory listing takes no instruction about model behavior or other tools in a tool's texts: facts only. The
@@ -363,7 +363,7 @@ describe("the chat app chooses a session", () => {
     expect(states).toEqual({
       working: '"shop" is working on it. Ask me again in a few minutes.',
       busy: '"shop" is busy with something else. It takes this message next.',
-      closed: '"shop" is closed. Nothing was sent. The user opens it on the computer. Then send the message again.',
+      closed: '"shop" is closed. Nothing was sent. Its owner opens it on the computer. Then send the message again.',
       not_reachable: '"shop" is not reachable now: the computer may sleep or be offline, or its window was closed. Nothing was sent.',
     });
     // The other states: a permission question of the agent, an answer that waits for the user's yes, a session that opens.
@@ -378,9 +378,9 @@ describe("the chat app chooses a session", () => {
     await seen("opens");
     await seen("waiting", "held");
     expect(more).toEqual({
-      needs_permission: '"shop" waits at the computer for a yes to one step of its work. Nobody can give it from here. The work goes on when the user answers there.',
+      needs_permission: '"shop" waits at the owner\'s computer for a yes to one step of its work. Nobody can give it from here. The work goes on when the owner answers there.',
       opening: '"shop" was closed and is opening now. Ask me again in a few minutes.',
-      answer_held: '"shop" wrote an answer. It waits for the user\'s yes at the computer, because the same turn also had a message from somebody else. Ask me again later.',
+      answer_held: '"shop" wrote an answer. It waits for the owner\'s yes at the computer, because the same turn also had a message from somebody else. Ask me again later.',
     });
   });
 
@@ -390,7 +390,7 @@ describe("the chat app chooses a session", () => {
     const t = Date.now();
     const r = await app.rpc("tools/call", { name: "peerlink_ask_session", arguments: { session: "shop", message: "hello" } });
     expect(Date.now() - t).toBeLessThan(2000);
-    expect(r.result.structuredContent).toEqual({ state: "closed", session: "shop", account: "omar", tell_user: '"shop" is closed. Nothing was sent. The user opens it on the computer. Then send the message again.' });
+    expect(r.result.structuredContent).toEqual({ state: "closed", session: "shop", account: "omar", tell_user: '"shop" is closed. Nothing was sent. Its owner opens it on the computer. Then send the message again.' });
     expect(relay.msgs.size).toBe(0);
     expect((await app.tool("peerlink_get_answer")).structuredContent.state).toBe("nothing_new");
   });
@@ -432,7 +432,7 @@ describe("the chat app chooses a session", () => {
     relay.session("payments").lost = true;
     expect((await app.tool("peerlink_get_answer")).structuredContent).toEqual({
       state: "nothing_new",
-      tell_user: "There is nothing new from the coding sessions. The sessions now: shop (closed), payments (not reachable). Their answers can be read only while they are open, or while the user's computer opens them.",
+      tell_user: "There is nothing new from the coding sessions. The sessions now: shop (closed), payments (not reachable). Their answers can be read only while they are open, or while the owner's computer opens them.",
     });
     [relay.session("shop").state, relay.session("payments").lost] = ["open", false];
     // The session writes first ("peerlink message claude chat: the build is done").
@@ -574,7 +574,7 @@ describe("closed, busy, nobody there", () => {
     // The helper holds the message for the owner's yes.
     relay.onMessage = (_t, id) => ((relay.msgs.get(id)!.state = "waiting"), null);
     const r = await ask(app, "shop");
-    expect(r.structuredContent).toEqual({ state: "waiting_for_owner", session: "shop", account: "omar", message_id: expect.any(String), tell_user: '"shop" asks its user first. The message waits at the computer for a yes. It is gone when that session ends.' });
+    expect(r.structuredContent).toEqual({ state: "waiting_for_owner", session: "shop", account: "omar", message_id: expect.any(String), tell_user: '"shop" asks its owner first. The message waits at the owner\'s computer for a yes. It is gone when that session ends.' });
     const id = [...relay.msgs.keys()][0]!;
     // The person says yes later: the answer. Says no: finished without an answer.
     relay.answer(id, "yes, done");
@@ -625,7 +625,7 @@ describe("the end", () => {
     relay.share("shop", app.id);
     relay.apps.delete(app.id); // "peerlink mcp stop claude chat"
     const r = await ask(app, "shop");
-    expect([r.isError, r.content[0].text]).toEqual([true, "The user ended this connection. To connect again, the user types in a coding session: peerlink mcp start"]);
+    expect([r.isError, r.content[0].text]).toEqual([true, "The owner of the coding sessions ended this connection. To connect again, the user needs a new code: the owner types in a coding session: peerlink mcp start"]);
     // Its sign-in records go with that call: a new token is not given any more.
     await new Promise((d) => setTimeout(d, 50));
     expect((await app.exchange({ grant_type: "refresh_token", refresh_token: app.refresh })).status).toBe(400);

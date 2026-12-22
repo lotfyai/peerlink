@@ -66,9 +66,13 @@ export async function chatAccess(session: string, code: string, at: number, help
 
 // ---------------------------------------------------------------- the name that a chat app has for a session
 
-/** How one chat app knows a session: its own name, the last two parts of its folder, and if another one has its name. */
+/**
+ * How one chat app knows a session: its own name, and if another one has its name. A chat app is often another person's:
+ * the folder (it can name a client) goes only when two sessions have one name, to tell them apart.
+ */
 export interface ChatName {
   name: string;
+  /** The last two parts of its folder, or "" (its name is the only one). */
   folder: string;
   /** Another session that this chat app reaches has the same name: the tag holds the folder, and the name alone fits neither. */
   two: boolean;
@@ -82,10 +86,15 @@ function namesFor(app: string, all: Endpoint[]): Map<string, ChatName> {
   const mine = all.filter((x) => !x.parked && x.chats?.includes(app));
   const count = new Map<string, number>();
   for (const e of mine) count.set(normalizeName(e.name), (count.get(normalizeName(e.name)) ?? 0) + 1);
-  return new Map(mine.map((e) => [e.id, { name: e.name, folder: chatFolder(e.dir), two: (count.get(normalizeName(e.name)) ?? 0) > 1 }]));
+  return new Map(
+    mine.map((e) => {
+      const two = (count.get(normalizeName(e.name)) ?? 0) > 1;
+      return [e.id, { name: e.name, folder: two ? chatFolder(e.dir) : "", two }];
+    }),
+  );
 }
 /** How one chat app knows this session. */
-export const chatNameOf = (e: Endpoint, app: string, all: Endpoint[]): ChatName => namesFor(app, all).get(e.id) ?? { name: e.name, folder: chatFolder(e.dir), two: false };
+export const chatNameOf = (e: Endpoint, app: string, all: Endpoint[]): ChatName => namesFor(app, all).get(e.id) ?? { name: e.name, folder: "", two: false };
 const tagFor = (key: Uint8Array, n: ChatName): string => chatNameTag(key, n.name, n.two ? n.folder : undefined);
 
 /** Another session that this chat app reaches has the same name AND the same last two folder parts: the two cannot be told apart. */
@@ -353,6 +362,8 @@ interface Named {
   rest: string[];
   /** A name that means a chat app, and no such chat app is connected. */
   missing: string | null;
+  /** A name that a contact and a chat app have both: nobody is chosen. */
+  both: string | null;
 }
 
 /**
@@ -363,13 +374,15 @@ interface Named {
 async function named(app: SessionApp, words: string): Promise<Named> {
   const apps = usedChat() ? await chatApps() : [];
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
-  const out: Named = { apps: [], rest: [], missing: null };
+  const out: Named = { apps: [], rest: [], missing: null, both: null };
   const whole = words.trim();
   // (A chat app's name has a space in it: the whole line first, then its parts.)
   const parts = apps.some((a) => normalizeName(a.name) === normalizeName(whole)) ? [whole] : whole.split(/\s*,\s*|\s+and\s+/i).map((p) => p.trim()).filter(Boolean);
   for (const part of parts) {
     const n = normalizeName(part.replace(/^(?:my|the)\s+/i, ""));
     const exact = apps.filter((a) => normalizeName(a.name) === n);
+    // (A person can come later with the name that a connection has: never guess who is meant.)
+    if (exact.length && nameMatches(contacts, part).exact.length) out.both = exact[0]!.name;
     if (exact.length === 1) {
       out.apps.push(exact[0]!);
       continue;
@@ -440,6 +453,7 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
   const said = first === "share" ? rowWords(rest) : { names: rest.trim(), row: null };
   const n = await named(app, said.names);
   if (!n.apps.length && !n.missing) return null;
+  if (n.both) return { rest: "", result: { status: "not_done", say: answer(failed(`${n.both} is a contact and also a chat app`), { notes: ["Nothing was changed. Give the chat app another name."], next: step("rename it", cmd(`mcp rename ${n.both} <new name>`)) }) } };
   const back = n.rest.length ? `${n.rest.join(", ")}${said.row ? ` ${rowLabel(said.row).toLowerCase()}` : ""}` : "";
   if (n.missing && !n.apps.length) return { rest: back, result: { say: notConnected(n.missing, apps, first === "share" ? "Nothing was shared." : "Nothing was changed.") } };
 
@@ -499,7 +513,7 @@ async function writeFirst(app: SessionApp, raw: string): Promise<ChatWords | nul
   const m = /^([^:\n]{1,60}):\s*([\s\S]*)$/.exec(raw.trim());
   if (!m || !usedChat()) return null;
   const n = await named(app, m[1]!);
-  if (n.apps.length !== 1 || n.rest.length) return null;
+  if (n.apps.length !== 1 || n.rest.length || n.both) return null;
   const a = n.apps[0]!;
   app.assertUserTurn(`a message to ${a.name}`);
   const text = m[2]!.trim();

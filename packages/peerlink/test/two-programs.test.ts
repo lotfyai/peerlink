@@ -145,7 +145,7 @@ afterAll(async () => {
 
 describe("the one line that installs and updates peerlink", () => {
   it("one exact version: 0.3 and newer from the website, each at its own address (npx keeps one copy for each address); older ones from npm", () => {
-    expect(setupLine("0.3.5")).toBe("npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.5.tgz setup");
+    expect(setupLine("0.3.6")).toBe("npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.6.tgz setup");
     expect(setupLine("0.3.0-rc.20")).toBe("npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.0-rc.20.tgz setup");
     expect(setupLine("0.2.6")).toBe("npx -y peerlink-cli@0.2.6 setup");
     expect(npmTag("1.2.3")).toBe("latest");

@@ -679,6 +679,8 @@ export class PeerApp {
   private clockTold = false;
   /** Texts sent in the last seconds (a hash of recipient, session and text -> when): see REPEAT_MS. */
   private recentSends = new Map<string, number>();
+  /** The keys of recentSends whose message is not there yet, and goes (again) by itself: its id. */
+  private onTheWay = new Map<string, string>();
   /** Texts whose send ended with "it is not known if it arrived": not sent again as a new message for 10 minutes. */
   private unknownSends = new Map<string, { at: number; id: string }>();
   /** Message id -> its key in recentSends, for a message that the other side did not read. */
@@ -5303,6 +5305,7 @@ export class PeerApp {
     const key = sha256hex(JSON.stringify([c.code, session, extra.reply_to ?? null, text]));
     const started = Date.now();
     for (const [k, at] of this.recentSends) if (started - at >= REPEAT_MS) this.recentSends.delete(k);
+    for (const k of this.onTheWay.keys()) if (!this.recentSends.has(k)) this.onTheWay.delete(k);
     // The same text after "it is not known if it arrived": it can still arrive (a computer that sleeps keeps what it got),
     // so a second copy would do the work two times. (The same message, with its id, arrives one time; a new one would not.)
     for (const [k, x] of this.unknownSends) if (started - x.at >= UNKNOWN_MS) this.unknownSends.delete(k);
@@ -5314,12 +5317,16 @@ export class PeerApp {
         msg_id: unknown.id,
         say: answer(failed("Not sent again"), { notes: [`It is not known yet if ${c.name} got this text. To send anyway, change it.`] }),
       };
+    // (Never "got this text" while the first one is still on its way.)
+    const going = this.recentSends.has(key) ? this.onTheWay.get(key) : undefined;
+    if (going) return { status: "already_sent", to: label(c), msg_id: going, say: answer(failed("Not sent again"), { notes: [`Your first one goes to ${c.name} by itself, one time.`] }) };
     if (this.recentSends.has(key))
       return { status: "already_sent", to: label(c), say: answer(failed("Not sent again"), { notes: [`${c.name} got this text a moment ago. Wait 30 seconds, or change it.`] }) };
     this.recentSends.set(key, started);
     /** No connection (nothing was sent), or a busy server: the message waits here and goes out by itself. */
     const later = async (x: Envelope, e: unknown): Promise<Record<string, unknown> | null> => {
       if (!(e instanceof RelayCallError) || !["offline", "busy", "timeout"].includes(e.code) || !(await this.keepForLater(t, x, info))) return null;
+      this.onTheWay.set(key, x.id);
       // No answer at all on a silent line: maybe it went, maybe not. The same message (its id) goes again by itself when
       // the connection answers; the other side takes it one time.
       if (e.code === "timeout")
@@ -5411,7 +5418,7 @@ export class PeerApp {
     const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
     if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
     // No word from that session yet: it can be closed, and the server keeps nothing. It goes again (keepTrying).
-    if (r.hidden && !first) this.keepTrying(env, t.relay);
+    if (r.hidden && !first) (this.onTheWay.set(key, env.id), this.keepTrying(env, t.relay));
     if (opening) {
       const sent = this.describeSend(t, r, auto, "message");
       const where = String(sent.say).split("\n")[0]!.replace(/^\S+ Sent to /, "").replace(/^Sent to /, "");

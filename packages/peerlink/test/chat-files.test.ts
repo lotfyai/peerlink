@@ -272,7 +272,7 @@ describe("a file for the chat", () => {
     expect([late.status, (await late.text()).trim()]).toEqual([410, "This link does not work any more. Ask in the chat for a new one."]);
     expect(await claude.tool("peerlink_get_answer", { message_id: open.id })).toMatchObject({ state: "closed", session: "shop", text: expect.stringContaining('"shop" was closed.') });
     const none = await claude.tool("peerlink_send_file", { session: "shop", message: "one more" });
-    expect([none.state, none.link, none.text]).toEqual(["closed", undefined, '"shop" is closed. Nothing was sent. The user opens it on the computer. Then send the message again.']);
+    expect([none.state, none.link, none.text]).toEqual(["closed", undefined, '"shop" is closed. Nothing was sent. Its owner opens it on the computer. Then send the message again.']);
     // A new conversation in the same folder: it is shared with nobody, so no message and no file, and the files of the earlier one are not here.
     shop = await start();
     shop.userTurns = false;

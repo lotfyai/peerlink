@@ -162,7 +162,7 @@ describe("peerlink_send_file with a link", () => {
   it("a disconnected app: one clear sentence, no link", async () => {
     relay.apps.clear();
     const gone = await app.tool("peerlink_send_file", { session: "shop", message: "x" });
-    expect(gone.content[0].text).toBe("The user ended this connection. To connect again, the user types in a coding session: peerlink mcp start");
+    expect(gone.content[0].text).toBe("The owner of the coding sessions ended this connection. To connect again, the user needs a new code: the owner types in a coding session: peerlink mcp start");
     expect(relay.links.size).toBe(0);
   });
 });

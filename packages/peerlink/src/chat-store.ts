@@ -15,8 +15,13 @@ import { updateState } from "./store.ts";
 export interface ChatApp {
   /** Its address, as the person added it in the chat app. It works for ONE sign-in: after that it opens nothing. */
   url: string;
-  /** Its name as a sender: from the host that the sign-in checked ("claude chat"). "" until it signed in. */
+  /**
+   * Its name as a sender: the one that the person typed ("mcp start mostafa", "mcp rename"), else from the host that the
+   * sign-in checked ("claude chat"). "" until it signed in.
+   */
   name: string;
+  /** The name that the person typed at the start; the app gets it at its sign-in. */
+  called?: string;
   host: string;
   /** 32 bytes, base64. The chat app's token holds the same key; the relay has only its hash. "" until it signed in. */
   key: string;
@@ -88,10 +93,11 @@ export const isChatApp = (id: unknown): id is string => typeof id === "string" &
 
 /**
  * A name for a new chat app: from the host that the sign-in checked, never from what the app says. A second app from the same
- * host, or an own session or a contact with exactly this name, makes it "claude chat-2".
+ * host, or an own session or a contact with exactly this name, makes it "claude chat-2". `called`: the name that the person
+ * typed at the start.
  */
-export function freeChatName(host: string, local: boolean, taken: string[]): string {
-  const base = chatAppName(host, local);
+export function freeChatName(host: string, local: boolean, taken: string[], called?: string): string {
+  const base = called || chatAppName(host, local);
   const has = new Set(taken.map(normalizeName));
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base}-${n}`;

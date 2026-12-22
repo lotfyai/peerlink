@@ -252,15 +252,27 @@ export interface ChatFirst {
   session: string;
   row: ChatRow;
 }
-export const lockChatFirst = (addr: string, f: ChatFirst): string => lockForPage(addr, JSON.stringify(f));
-export function openChatFirst(addr: string, box: string): ChatFirst | null {
+/** `name`: what the person called this connection ("peerlink mcp start mostafa"): the sign-in page says it. */
+export const lockChatFirst = (addr: string, f: Partial<ChatFirst> & { name?: string }): string => lockForPage(addr, JSON.stringify(f));
+const lockedWords = (addr: string, box: string): (Partial<ChatFirst> & { name?: unknown }) | null => {
   try {
-    const f = JSON.parse(openForPage(addr, box) ?? "null") as Partial<ChatFirst> | null;
-    return f && typeof f.session === "string" && (f.row === "ask" || f.row === "always" || f.row === "me") ? { session: f.session.slice(0, 40), row: f.row } : null;
+    const f = JSON.parse(openForPage(addr, box) ?? "null") as unknown;
+    return f && typeof f === "object" ? (f as Partial<ChatFirst> & { name?: unknown }) : null;
   } catch {
     return null;
   }
+};
+export function openChatFirst(addr: string, box: string): ChatFirst | null {
+  const f = lockedWords(addr, box);
+  return f && typeof f.session === "string" && (f.row === "ask" || f.row === "always" || f.row === "me") ? { session: f.session.slice(0, 40), row: f.row } : null;
 }
+/** The name that the person gave to this connection, or null (then its name comes from the app's host). */
+export function openCalledName(addr: string, box: string): string | null {
+  const n = lockedWords(addr, box)?.name;
+  return typeof n === "string" && n.trim() ? n.trim().slice(0, CHAT_NAME_MAX) : null;
+}
+/** The longest name of a connection. */
+export const CHAT_NAME_MAX = 30;
 
 // ---------------------------------------------------------------- between the relay and the helper
 //
@@ -300,3 +312,6 @@ export interface ChatGot {
   /** When the oldest answer that nobody read was written. */
   at?: number;
 }
+
+/** Claude's own link for this (claude.com/docs/connectors/building/directory-vs-custom): its dialog opens with both fields filled in. The name is the account, never a session. */
+export const claudeLink = (url: string, account: string): string => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encodeURIComponent(`peerlink${account ? ` ${account}` : ""}`)}&connectorUrl=${encodeURIComponent(url)}`;

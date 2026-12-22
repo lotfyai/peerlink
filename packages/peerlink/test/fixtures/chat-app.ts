@@ -28,6 +28,9 @@ export class ChatApp {
     return r;
   }
 
+  /** The page after "Connect" was pressed. */
+  page = "";
+
   /** Up to the page with the button. `status`: 200, or why not. */
   async begin(): Promise<{ handle: string; status: number; html: string }> {
     const un = await fetch(this.url, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
@@ -46,7 +49,7 @@ export class ChatApp {
   async connect(page?: { handle: string }): Promise<boolean> {
     const { handle } = page ?? (await this.begin());
     if (!handle) return false;
-    const html = await (await this.browse("/authorize", form({ handle, do: "connect" }))).text();
+    const html = (this.page = await (await this.browse("/authorize", form({ handle, do: "connect" }))).text());
     const next = (/http-equiv="refresh" content="\d;url=([^"]+)"/.exec(html)?.[1] ?? "").replace(/&#(\d+);/g, (_m, c: string) => String.fromCharCode(Number(c)));
     const code = next && new URL(next).searchParams.get("code");
     if (!code) return false;

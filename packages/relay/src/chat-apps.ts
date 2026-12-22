@@ -117,6 +117,8 @@ export interface ChatHost {
   account: () => string | null;
   /** The open connection of a session, with its state; null: it has none. */
   socket: (session: string) => { ws: WebSocket; state: "idle" | "busy" | "waiting_permission" } | null;
+  /** The newest open session whose helper has the file of the chat apps, or null. Never the background service. */
+  beside: () => string | null;
   /** No connection: did the session say goodbye, or is it only not reachable now? */
   notThere: (session: string) => "closed" | "offline";
   /** Count one question (its bytes) or the bytes of an answer in the totals of this code for today. Throws when the day is used up. */
@@ -218,7 +220,7 @@ export class ChatApps {
         // (A helper of a version before: one address for each session (v 2), or a sign-in box with no proof of the chat
         // Worker (v 3, M5 of the sixth review). It hears that it must update, and changes nothing.)
         if (args.v !== CHAT_PROTOCOL || typeof args.app !== "string") throw new RelayError(409, "old_helper", OLD_HELPER);
-        return this.open(arg(args.app, "app", CHAT_APP_RE), arg(args.hash, "hash", HASH), arg(args.session, "session", SESSION), args.first === undefined ? "" : arg(args.first, "first", B64, 400));
+        return this.open(arg(args.app, "app", CHAT_APP_RE), arg(args.hash, "hash", HASH), arg(args.session, "session", SESSION), args.first === undefined ? "" : arg(args.first, "first", B64, 800), Array.isArray(args.keep) ? args.keep.slice(0, 20).map(String) : []);
       case "mcp_close":
         if (typeof args.app !== "string") return { ok: true, was_open: false };
         return { ok: true, was_open: await this.drop(arg(args.app, "app", CHAT_APP_RE)) };
@@ -245,11 +247,16 @@ export class ChatApps {
     }
   }
 
-  /** "peerlink mcp start": a fresh address for one chat app. One fresh address waits at a time for one account. */
-  private async open(app: string, hash: string, session: string, first: string): Promise<{ ok: true; chat: string; until: number; v: typeof CHAT_PROTOCOL }> {
-    for (const old of this.sql.exec<{ app: string }>("SELECT app FROM chat_apps WHERE key_hash = '' AND app <> ?", app).toArray()) await this.drop(old.app);
+  /**
+   * "peerlink mcp start [name]": a fresh address for one chat app. `keep`: the fresh addresses that go on waiting (one for
+   * each name that the person gave: only the helper knows the names); every other one ends now. Fresh and connected ones
+   * together are at most `mcpApps` for one account.
+   */
+  private async open(app: string, hash: string, session: string, first: string, keep: string[] = []): Promise<{ ok: true; chat: string; until: number; v: typeof CHAT_PROTOCOL }> {
+    await this.expire();
+    for (const old of this.sql.exec<{ app: string }>("SELECT app FROM chat_apps WHERE key_hash = '' AND app <> ?", app).toArray()) if (!keep.includes(old.app)) await this.drop(old.app);
     if (this.sql.exec("SELECT 1 FROM chat_apps WHERE app = ? OR addr = ?", app, hash).toArray().length) throw new RelayError(409, "conflict", "this address exists already: make a new one");
-    const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chat_apps WHERE key_hash <> ''").one().n;
+    const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chat_apps").one().n;
     if (n >= this.h.limits.mcpApps) throw new RelayError(429, "rate_limited", `max ${this.h.limits.mcpApps} chat apps for one account`);
     // A hash that another person has in the Directory (an address, or a link for a file) is never taken over.
     await this.free(hash);
@@ -310,7 +317,9 @@ export class ChatApps {
     const now = Date.now();
     for (const [app, w] of want) {
       const old = have.get(app);
-      if (old?.tag === w.tag) continue; // (The locked name has a new random part each time: the tag says if the name changed.)
+      // (The locked name has a new random part each time: the tag says if the name changed. A locked name of another length
+      // is new too: helpers before 0.3.6 put the folder in it, and it goes with the first list of a newer one.)
+      if (old?.tag === w.tag && old.label.length === w.label.length) continue;
       if (!this.sql.exec("SELECT 1 FROM chat_apps WHERE app = ? AND key_hash <> ''", app).toArray().length) {
         out.unknown.push(app);
         continue;
@@ -323,7 +332,7 @@ export class ChatApps {
         out.full.push(app);
         continue;
       }
-      this.sql.exec("INSERT INTO chat_shares (app, session, tag, label, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app, session) DO UPDATE SET tag = excluded.tag, label = excluded.label, at = excluded.at", app, session, w.tag, w.label, now);
+      this.sql.exec("INSERT INTO chat_shares (app, session, tag, label, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app, session) DO UPDATE SET tag = excluded.tag, label = excluded.label, at = excluded.at", app, session, w.tag, w.label, old?.tag === w.tag ? old.at : now);
     }
     return out;
   }
@@ -344,13 +353,22 @@ export class ChatApps {
     return row;
   }
 
+  /**
+   * Who takes the sign-in: the session where the start was typed; when it is closed, the newest open one
+   * whose helper has the file of the chat apps (the address waits in that file). The code is often for another person, who
+   * signs in hours later. That helper checks the sign-in as the first one would.
+   */
+  private takerOf(opener: string): string | null {
+    return this.h.socket(opener) ? opener : this.h.beside();
+  }
+
   /** For the sign-in page. Null: no such address. */
   async look(hash: string): Promise<AddrInfo | null> {
     await this.expire();
     const a = this.on ? this.sql.exec<AppRow>("SELECT * FROM chat_apps WHERE addr = ?", hash).toArray()[0] : undefined;
     if (!a) return null;
     const fresh = a.key_hash === "";
-    return { takes: fresh && a.new_until > Date.now(), used: !fresh, closed: fresh && !this.h.socket(a.opener), account: this.h.account(), first: fresh ? a.first : "" };
+    return { takes: fresh && a.new_until > Date.now(), used: !fresh, closed: fresh && !this.takerOf(a.opener), account: this.h.account(), first: fresh ? a.first : "" };
   }
 
   /** The owner's key, for the sign-in: a new app's key is sealed to it. (Only for an address that takes an app now.) */
@@ -372,19 +390,20 @@ export class ChatApps {
     const [keyHash, box] = [arg(a.keyHash, "key_hash", HASH), arg(a.box, "box", B64, 2000)];
     if (row.key_hash !== "") throw new RelayError(403, "door_used", "this address was used already");
     if (row.new_until < Date.now()) throw new RelayError(403, "door_shut", "this address is not open any more");
-    if (!this.h.socket(row.opener)) throw new RelayError(409, "session_closed", "the session that made this address is closed");
+    const taker = this.takerOf(row.opener);
+    if (!taker) throw new RelayError(409, "session_closed", "no session is open on the computer that made this address");
     if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chat_apps WHERE key_hash <> ''").one().n >= this.h.limits.mcpApps) throw new RelayError(429, "rate_limited", `max ${this.h.limits.mcpApps} chat apps for one account`);
     const now = Date.now();
     // (`last` stays 0 until the app's first call with its token: "never used".)
     this.sql.exec("UPDATE chat_apps SET key_hash = ?, new_until = 0, created = ?, last = 0 WHERE app = ?", keyHash, now, row.app);
     let told = false;
     try {
-      told = await this.h.notice("mcp_connected", "A chat app is connected.", { app: row.app, host: String(a.host).slice(0, 100), known: a.known === true, box }, row.opener);
+      told = await this.h.notice("mcp_connected", "A chat app is connected.", { app: row.app, host: String(a.host).slice(0, 100), known: a.known === true, box }, taker);
     } finally {
       // The owner's computer did not hear it: then nobody is in.
       if (!told) this.sql.exec("UPDATE chat_apps SET key_hash = '', new_until = ? WHERE app = ? AND key_hash = ?", row.new_until, row.app, keyHash);
     }
-    if (!told) throw new RelayError(409, "session_closed", "the session that made this address did not answer");
+    if (!told) throw new RelayError(409, "session_closed", "the computer that made this address did not answer");
     // The sign-in is over: what was kept for it goes.
     this.sql.exec("UPDATE chat_apps SET opener = '', first = '' WHERE app = ?", row.app);
     return { app: row.app };

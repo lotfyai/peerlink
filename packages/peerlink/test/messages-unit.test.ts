@@ -119,7 +119,8 @@ describe("the relay does not answer, or refuses", () => {
     expect(stateOf((await outgoing()).at(-1)!)).toBe("waits on this computer until you are connected");
     // An agent that tries the same text again at once does not send it a second time.
     answer = delivered;
-    expect(await app.sendMessage(ids.Sara!.code, "Sara", "are you there?")).toMatchObject({ status: "already_sent" });
+    // (Never "Sara got this text": the first one is still on its way. The release build of 0.3.5 showed the wrong sentence.)
+    expect(await app.sendMessage(ids.Sara!.code, "Sara", "are you there?")).toMatchObject({ status: "already_sent", msg_id: r.msg_id, say: "✗ Not sent again\n\n  Your first one goes to Sara by itself, one time." });
     expect(sends()).toHaveLength(1);
   });
 

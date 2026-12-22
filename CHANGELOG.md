@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.6
+
+- **A chat app can belong to another person.** `/peer mcp start mostafa` gives one link to send. Mostafa opens it, adds it to Claude or ChatGPT and connects: no peerlink and no account needed. The pages and the texts for the chat's model now say whose sessions these are and who shares them, and never "your session".
+  - The other person sees the name and the state of a shared session, no folder any more (only when two shared sessions have one name).
+  - They can sign in later: any open session on your computer takes the sign-in, not only the one where you typed the start.
+- **A name for each connection of a chat app.** `/peer mcp start mostafa` calls it `mostafa` everywhere: `/peer share mostafa`, `/peer unshare mostafa`, `/peer mcp stop mostafa`. One code waits for each name, so several people can connect on the same day; the same name again ends the code before. `/peer mcp stop mostafa` also ends a code that nobody used yet. A connection that exists: `/peer mcp rename claude chat mostafa`. Webhooks have names already (`/peer webhook start muse`, `/peer webhook stop muse`).
+- `/peer mcp` lists the codes that wait, and for each name the app behind it (`claude.ai`).
+- A name that a contact, a session or another connection has is refused. When a contact with that name comes later, a line with the name chooses nobody.
+- The same text two times while the first one is still on its way: the answer says that it goes by itself, no longer that the person "got this text".
+
 ## 0.3.5
 
 - **The code of `/peer mcp start` works for 24 hours** (before: 10 minutes), still one time. When you closed that session, open the same conversation again: the code still works. A new start or `/peer mcp stop` ends a code that still waits.

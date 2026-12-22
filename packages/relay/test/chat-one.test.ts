@@ -3,7 +3,7 @@
 // (chat-helper.ts). The server keeps no question, no answer and no file: every test here that reads the storage checks it.
 import { runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { CHAT_PROTOCOL, chatHash, chatKeyHash, chatNameTag, chatProof, lockChatFirst, lockChatName, lockCheckedFile, lockForPage, randomBytes, sealBox, sealCheckedFile, toB64, toB64url, toHex, ulid, unlockCheckedFile, utf8, type ChatPlain, type Limits } from "@peerlink/protocol";
+import { CHAT_PROTOCOL, chatHash, chatKeyHash, chatNameTag, chatProof, lockChatFirst, lockChatName, openChatName, lockCheckedFile, lockForPage, randomBytes, sealBox, sealCheckedFile, toB64, toB64url, toHex, ulid, unlockCheckedFile, utf8, type ChatPlain, type Limits } from "@peerlink/protocol";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ChatApp, ISSUER } from "../../chat/test/client.ts";
 import { keys as addresses } from "../src/shards.ts";
@@ -53,8 +53,8 @@ describe("connect one time", () => {
     expect(omar.apps.get(claude.id)!.host).toBe("claude.ai");
     // It reaches no session: nothing is shared with it.
     expect(await rows(omar, "chat_shares")).toEqual([]);
-    expect(await list(claude)).toBe("No coding session is shared with this chat app. The user shares one in that coding session: peerlink share");
-    expect((await ask(claude, "shop")).content[0].text).toBe('Nothing was sent. No coding session with the name "shop" is shared with this chat app. No coding session is shared with this chat app. The user shares one in that coding session: peerlink share');
+    expect(await list(claude)).toBe("No coding session is shared with this chat app. The owner of a session shares it, in that session: peerlink share");
+    expect((await ask(claude, "shop")).content[0].text).toBe('Nothing was sent. No coding session with the name "shop" is shared with this chat app. No coding session is shared with this chat app. The owner of a session shares it, in that session: peerlink share');
     expect((await shop.op("mcp_list", { v: CHAT_PROTOCOL })).data.apps).toEqual([{ app: claude.id, connected: true, new_until: 0, created: expect.any(Number), last: expect.any(Number), sessions: [] }]);
     expect((await shop.op("mcp_list", { v: CHAT_PROTOCOL })).data.apps[0].last).toBeGreaterThan(0); // it was used: it called the list
   });
@@ -90,14 +90,14 @@ describe("connect one time", () => {
     const a = await Account.make();
     const h = await a.open("e-one");
     const addr = await h.start();
-    expect([(await page(addr)).title, await inDirectory(chatHash(addr))]).toEqual(["Connect Claude to your peerlink?", a.c.code]);
+    expect([(await page(addr)).title, await inDirectory(chatHash(addr))]).toEqual(["Connect Claude to peerlink?", a.c.code]);
     // It waits 24 hours, and not longer.
     const until = Number((await rows(a, "chat_apps"))[0]!.new_until);
     expect(until - Date.now()).toBeGreaterThan(24 * 3_600_000 - 60_000);
     expect(until - Date.now()).toBeLessThanOrEqual(24 * 3_600_000);
     // 23 hours later it still lets one app in.
     await sql(a, "UPDATE chat_apps SET new_until = ?", Date.now() + 3_600_000);
-    expect((await page(addr)).title).toBe("Connect Claude to your peerlink?");
+    expect((await page(addr)).title).toBe("Connect Claude to peerlink?");
     // Nobody signs in for 24 hours.
     await sql(a, "UPDATE chat_apps SET new_until = ?", Date.now() - 1000);
     expect(await page(addr)).toMatchObject({ status: 404, title: "This address is not open" });
@@ -111,7 +111,7 @@ describe("connect one time", () => {
     const a = await Account.make();
     const h = await a.open("e-one");
     const [first, second] = [await h.start(), await h.start()];
-    expect([(await page(first)).title, (await page(second)).title]).toEqual(["This address is not open", "Connect Claude to your peerlink?"]);
+    expect([(await page(first)).title, (await page(second)).title]).toEqual(["This address is not open", "Connect Claude to peerlink?"]);
     expect([await inDirectory(chatHash(first)), (await rows(a, "chat_apps")).length]).toEqual([null, 1]);
     await h.close();
   });
@@ -132,14 +132,14 @@ describe("connect one time", () => {
     const [h, other] = [await a.open("e-one"), await a.open("e-two")];
     const addr = await h.start();
     await h.close();
-    // Another session of the person is open: it is not the one that typed the start, so it gets no key.
-    expect(await page(addr)).toMatchObject({ status: 409, title: "The coding session is closed" });
-    expect((await page(addr)).html.replace(/<[^>]+>/g, "")).toContain("Open the same conversation again on your computer, then connect again in the chat app: your code still works.");
+    // The other open session never said that its computer has the file of the chat apps: it gets no key, and nobody is in.
+    expect(await page(addr)).toMatchObject({ status: 409, title: "No coding session is open" });
+    expect((await page(addr)).html.replace(/<[^>]+>/g, "")).toContain("The computer that made this code must have one coding session open. Ask its owner to open one, then connect again in the chat app: the code still works.");
     expect((await rows(a, "chat_apps"))[0]).toMatchObject({ key_hash: "" });
-    // The same conversation is open again: the same address lets the app in.
-    const again = await a.open("e-one");
-    expect(await page(addr)).toMatchObject({ status: 200, title: "Connect Claude to your peerlink?" });
-    await again.close();
+    // It says it with its list, as every window does at its login when a chat app was ever started: now it takes the sign-in.
+    await other.op("set_shares", { session: "e-two", codes: [], apps: [] });
+    expect(await page(addr)).toMatchObject({ status: 200, title: "Connect Claude to peerlink?" });
+    expect((await signIn(a, addr)).id).toBe(a.made.get(addr));
     await other.close();
   });
 
@@ -198,7 +198,7 @@ describe("connect one time", () => {
     expect((await rows(a, "chat_apps"))[0]).toMatchObject({ first, opener: "e-one" });
     expect(await dump(a)).not.toContain("shop");
     const p = await page(addr);
-    expect(p.html).toContain('It will be you in "shop".');
+    expect(p.html).toContain('It counts as the owner in "shop".');
     const signed = await signIn(a, addr);
     // After the sign-in the locked words and the opener are gone.
     expect((await rows(a, "chat_apps"))[0]).toMatchObject({ first: "", opener: "" });
@@ -225,6 +225,12 @@ describe("share a session, and the chat app chooses one", () => {
     const before = JSON.stringify(shares);
     await shop.say();
     expect(JSON.stringify(await rows(omar, "chat_shares"))).toBe(before);
+    // A share of a helper before 0.3.6: its locked name has the folder. The next list of a newer helper takes the folder out.
+    const label = async () => openChatName(omar.key(claude.id), (await rows(omar, "chat_shares")).find((r) => r.session === "e-s1")!.label as string)?.folder;
+    await sql(omar, "UPDATE chat_shares SET label = ? WHERE session = 'e-s1'", lockChatName(omar.key(claude.id), "shop", "client-a/shop"));
+    expect(await label()).toBe("client-a/shop");
+    await shop.say();
+    expect(await label()).toBe("");
     payments.status("idle");
   });
 
@@ -450,7 +456,7 @@ describe("closed, busy, nobody there", () => {
     const t = Date.now();
     const r = await ask(app, "shop", "hello DAY-CLOSED");
     expect(Date.now() - t).toBeLessThan(2000);
-    expect(r.structuredContent).toEqual({ state: "closed", session: "shop", tell_user: '"shop" is closed. Nothing was sent. The user opens it on the computer. Then send the message again.' });
+    expect(r.structuredContent).toEqual({ state: "closed", session: "shop", tell_user: '"shop" is closed. Nothing was sent. Its owner opens it on the computer. Then send the message again.' });
     const all = await dump(a);
     expect(all).toMatch(/envelopes: \[\]/);
     expect(all).not.toContain("DAY-CLOSED");
@@ -609,7 +615,7 @@ describe("the end", () => {
     expect((await two.op("mcp_close", { app: app.id })).data).toEqual({ ok: true, was_open: true });
     expect([await rows(a, "chat_apps"), await rows(a, "chat_shares"), await inDirectory(chatHash(addr))]).toEqual([[], [], null]);
     const r = await ask(app, "one");
-    expect([r.isError, r.content[0].text]).toEqual([true, "The user ended this connection. To connect again, the user types in a coding session: peerlink mcp start"]);
+    expect([r.isError, r.content[0].text]).toEqual([true, "The owner of the coding sessions ended this connection. To connect again, the user needs a new code: the owner types in a coding session: peerlink mcp start"]);
     // "storage after each end": the helper calls the route that deletes the sign-in records.
     expect(await (await app.fetch(`${urlOf(addr)}/end`, { method: "POST" })).json()).toMatchObject({ ok: true });
     expect((await env.OAUTH_KV.list({ prefix: `grant:${chatHash(addr)}` })).keys).toEqual([]);

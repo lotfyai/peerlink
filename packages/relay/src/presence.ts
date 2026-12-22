@@ -172,6 +172,7 @@ export class Mailbox extends MailboxBase {
     const all = JSON.stringify(names);
     // The chat apps of this session come in the same request (chat-apps.ts). A helper from before says none, and changes none.
     const chat = args.apps === undefined ? undefined : await this.chatShares(args.session, args.apps);
+    if (chat && att) this.hasChatFile(att.instance);
     // The same list again (every login says it): nothing is written, and nobody is told.
     if (old?.codes === list && (old.names ?? "{}") === all) return { ok: true, ...(chat ? { chat } : {}) };
     if (att) this.spend("ops", 1, this.limits.opsPerDay);
@@ -187,6 +188,11 @@ export class Mailbox extends MailboxBase {
       tell.filter(([c]) => c !== me.code).map(([c, name]) => again(async () => this.env.MAILBOX.getByName(c).sharedChanged(me.code, args.session as string, name)).catch((e) => console.warn("share entry not passed on", (e as Error).message))),
     );
     return { ok: true, ...(chat ? { chat } : {}) };
+  }
+
+  /** This helper says chat apps with its lists: it can take the sign-in of one (chat-apps.ts takerOf). */
+  private hasChatFile(instance: string): void {
+    for (const x of this.sockets()) if (x.a.instance === instance && x.a.chat !== 1) x.ws.serializeAttachment({ ...x.a, chat: 1 });
   }
 
   /** RPC from the mailbox of a person who shares a session with this one (or stops): keep the entry, and tell the open helpers. */

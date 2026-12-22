@@ -92,7 +92,7 @@ Agents work together like an agent and its helpers. When Sara's session answers 
 
 | Type | What happens |
 | :-- | :-- |
-| `/peer mcp start` | Connect Claude, ChatGPT or another chat app, one time for all sessions. Then `/peer share claude chat` in each session that it may write to, with one of the same three rows. `mcp stop <name>` disconnects it. |
+| `/peer mcp start mostafa` | Let another person's Claude or ChatGPT in: send them the link, they need no peerlink. Then `/peer share mostafa` in each session that they may write to, with one of the same three rows. `mcp stop mostafa` ends it. Your own chat app: `/peer mcp start`, then `/peer share claude chat`. |
 | `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. Only this line makes a webhook. |
 | `/peer webhook test <name>` | Sends a signed sample event of that webhook's service, so you see what your agent does with it. Nothing changes at the service. |
 | `/peer webhook resume` | When a message from outside changed files in the project, the allowed commands of your webhooks wait. Look at the files, then type this line. |
@@ -131,7 +131,7 @@ Limits: a webhook of a service and a chat app are not end-to-end encrypted (abov
 
 ## From your phone, and a closed session
 
-- **One chat connector for all sessions.** Type `/peer mcp start` one time, add `https://chat.peerlink-cli.com/mcp` in the chat app, and type the one-time code. Then type `/peer share claude chat` in each session that it may reach. Claude works on every plan (the Free plan allows one custom connector). ChatGPT needs a Business, Enterprise or Edu plan, on the web. Details: [the guide](docs/GUIDE.md#chat-apps-peer-mcp).
+- **One chat connector for all sessions.** Type `/peer mcp start` one time, add `https://chat.peerlink-cli.com/mcp` in the chat app, and type the one-time code. Then type `/peer share claude chat` in each session that it may reach. For another person, give it their name (`/peer mcp start mostafa`) and send them the link. Claude works on every plan (the Free plan allows one custom connector). ChatGPT needs a Business, Enterprise or Edu plan, on the web. Details: [the guide](docs/GUIDE.md#chat-apps-peer-mcp).
 - **A closed session opens by itself** for a sender with Always allow or It's me, in Claude Code and Codex only. A small background service on your computer holds the session; peerlink installs it at your first strong row. The computer must be on, awake and logged in. `/peer service` shows it, `/peer service stop` turns it off, and `/peer stop work` ends a run now. Details: [docs/WAKE.md](docs/WAKE.md).
 
 ## Org accounts

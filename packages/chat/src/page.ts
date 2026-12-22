@@ -1,5 +1,7 @@
 // The pages of the sign-in (plain HTML) and of the links for one file. One look for all of them: the tokens of the website
 // (peerlink-cli.com, site/i/index.html), system fonts only (the pages load nothing from anywhere), light and dark.
+import { claudeLink } from "@peerlink/protocol";
+
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
@@ -19,6 +21,7 @@ const STYLE =
   ".app{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--sunk);margin:0 0 22px;font-size:15px;line-height:1.5}.app p{margin:0}" +
   ".app svg{flex:none;margin-top:2px;color:var(--ok)}.app.unknown{border-color:var(--warn);background:var(--warn-bg)}.app.unknown svg{color:var(--warn)}" +
   ".steps{list-style:none;margin:0;padding:0;counter-reset:s}.steps>li{position:relative;padding-left:38px;margin:0 0 22px}.steps>li:last-child{margin-bottom:0}" +
+  ".ways>li{padding-left:0}.steps.ways>li::before{content:none}" + // (one of two ways, not a first and a second step)
   ".steps>li::before{counter-increment:s;content:counter(s);position:absolute;left:0;top:0;width:26px;height:26px;border-radius:50%;background:var(--ink);color:var(--card);font:700 13px/26px ui-sans-serif,system-ui,sans-serif;text-align:center}" +
   ".step{color:var(--ink);font-weight:600;margin:0 0 4px}" +
   "label{display:block;color:var(--ink);font-weight:600;margin:0 0 8px}" +
@@ -90,17 +93,23 @@ const from = (w: Who): string =>
     ? `<div class="app unknown">${ICON.warn}<p><strong>This connects an app on this computer.</strong> Continue only if you just started it yourself.</p></div>`
     : `<div class="app${w.known ? "" : " unknown"}">${w.known ? ICON.check : ICON.warn}<p>The app is at <strong>${esc(w.host)}</strong>.${w.known ? "" : " peerlink does not know this app. Continue only if you trust it."}</p></div>`;
 
-/** What the app gets by this sign-in: no session, or (for "peerlink mcp start <row>") the one session where the person typed it. */
-const gets = (first: { session: string; row: "ask" | "always" | "me" } | null, done = false): string =>
+/**
+ * The pages are often read by another person than the one whose sessions these are (the owner gives them a link or a code):
+ * so no page says "your session". `owner`: the username of the account, or null (then "the owner").
+ */
+const ownerOf = (owner: string | null): string => (owner ? esc(owner) : "the owner");
+const Owner = (owner: string | null): string => (owner ? esc(owner) : "The owner");
+type First = { session: string; row: "ask" | "always" | "me" } | null;
+
+/** What the app gets by this sign-in: no session, or (for "peerlink mcp start <row>") the one session where the owner typed it. */
+const gets = (first: First, owner: string | null, done = false): string =>
   !first
-    ? done
-      ? "It reaches no coding session yet. You share each session with it yourself, in that session."
-      : "It reaches no coding session now. You share each session with it yourself, in that session."
+    ? `It reaches no coding session ${done ? "yet" : "now"}. ${Owner(owner)} shares each session with it.`
     : first.row === "me"
-      ? `It ${done ? "is" : "will be"} you in "${esc(first.session)}".`
+      ? `It counts as ${ownerOf(owner)} in "${esc(first.session)}".`
       : first.row === "always"
         ? `It is always allowed in "${esc(first.session)}".`
-        : `It can write to "${esc(first.session)}", and you are asked first.`;
+        : `It can write to "${esc(first.session)}". ${Owner(owner)} is asked first.`;
 
 const SEES = "Not end-to-end encrypted: the peerlink server sees its messages for a moment, and the company of the chat app keeps them as part of your chat.";
 /** The facts under a sign-in: what the app reaches (when the page does not say it above), and who can read its messages. */
@@ -109,10 +118,10 @@ const facts = (reach?: string): string => `<div class="facts">${reach ? `<p clas
 const ONCE = 'let sent=false;document.forms[0].onsubmit=e=>{if(sent)e.preventDefault();sent=true};addEventListener("pageshow",()=>{sent=false})';
 
 /** Nothing happens before the person presses the button. (Pressed two times, it counts one time.) */
-export const askPage = (w: Who, account: string | null, first: { session: string; row: "ask" | "always" | "me" } | null, handle: string, headers: Headers): Response =>
+export const askPage = (w: Who, account: string | null, first: First, handle: string, headers: Headers): Response =>
   page(
     `Connect ${shownName(w)}`,
-    `<h1>Connect ${esc(shownName(w))} to ${account ? `peerlink of ${esc(account)}` : "your peerlink"}?</h1>${from(w)}<p>${gets(first)}</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><button name="do" value="connect">Connect ${esc(shownName(w))}</button></form>${facts()}`,
+    `<h1>Connect ${esc(shownName(w))} to peerlink${account ? ` of ${esc(account)}` : ""}?</h1>${from(w)}<p>${gets(first, account)}</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><button name="do" value="connect">Connect ${esc(shownName(w))}</button></form>${facts()}`,
     headers,
     200,
     undefined,
@@ -126,7 +135,7 @@ export const askPage = (w: Who, account: string | null, first: { session: string
 export const codePage = (w: Who, handle: string, headers: Headers, wrong = false): Response =>
   page(
     `Connect ${shownName(w)}`,
-    `<h1>Connect ${esc(shownName(w))} to your peerlink</h1>${from(w)}${wrong ? `<div class="err" role="alert">${ICON.warn}<p>This code or address opens nothing. A code works one time, for 24 hours. Type <code>/peer mcp start</code> again for a new one.</p></div>` : ""}<ol class="steps"><li><p class="step">In a coding session with peerlink, type</p><code class="cmd">/peer mcp start</code></li><li><form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><label for="code">Code or address</label><input class="code" id="code" name="code" required maxlength="200" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX" aria-describedby="code-hint"${wrong ? ' aria-invalid="true"' : ""} autofocus><p class="hint" id="code-hint">The code that it shows, or your whole peerlink address.</p><button name="do" value="connect">Connect ${esc(shownName(w))}</button></form></li></ol>${facts("It reaches no coding session at first. You share each session with it yourself, in that session.")}`,
+    `<h1>Connect ${esc(shownName(w))} to peerlink</h1>${from(w)}${wrong ? `<div class="err" role="alert">${ICON.warn}<p>This code or address opens nothing. A code works one time, for 24 hours. Ask for a new one.</p></div>` : ""}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${esc(handle)}"><label for="code">Code or address</label><input class="code" id="code" name="code" required maxlength="200" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX" aria-describedby="code-hint"${wrong ? ' aria-invalid="true"' : ""} autofocus><p class="hint" id="code-hint">The code, or the whole address, from the person whose coding sessions you want to reach. For your own sessions, type <code class="nw">/peer mcp start</code> in one of them.</p><button name="do" value="connect">Connect ${esc(shownName(w))}</button></form>${facts("It reaches no coding session at first. The owner of the sessions shares each one with it.")}`,
     headers,
     wrong ? 400 : 200,
     undefined,
@@ -134,16 +143,22 @@ export const codePage = (w: Who, handle: string, headers: Headers, wrong = false
   );
 
 /** The app is in. The page goes back to the app by itself after a few seconds: the next step stays readable until then. */
-export const connectedPage = (w: Who, first: { session: string; row: "ask" | "always" | "me" } | null, next: string, headers: Headers, review = false): Response =>
-  page(
+export const connectedPage = (w: Who, first: First, next: string, headers: Headers, o: { review?: true; account?: string | null; called?: string | null } = {}): Response => {
+  const [app, name, owner] = [esc(shownName(w)), esc(o.called ?? w.sender), o.account ?? null];
+  const said = o.review
+    ? `<p>This is the peerlink review account. Its three sample sessions are shared with ${app} already. They change no files.</p>`
+    : `<p>${gets(first, owner, true)}</p><p>${Owner(owner)} sees it with the name <strong>${name}</strong>.</p>`;
+  const step = first || o.review ? "" : `<div class="next"><p>Next, ${ownerOf(owner)} types this in the coding session that it may reach:</p><code class="cmd">/peer share ${name}</code></div>`;
+  return page(
     `${shownName(w)} is connected`,
-    `<div class="badge ok">${ICON.checkBig}</div><h1>${esc(shownName(w))} is connected</h1>${review ? `<p>This is the peerlink review account. Its three sample sessions are shared with ${esc(shownName(w))} already. They change no files.</p>` : `<p>${gets(first, true)}</p><p>The coding session shows it too, with the name <strong>${esc(w.sender)}</strong>.</p>`}${first || review ? "" : `<div class="next"><p>To let it write to a session, type in that session:</p><code class="cmd">/peer share ${esc(w.sender)}</code></div>`}<a class="btn" href="${esc(next)}">Back to ${esc(shownName(w))}</a><p class="hint" style="text-align:center;margin-bottom:0">${esc(shownName(w))} opens again by itself in a moment.</p>`,
+    `<div class="badge ok">${ICON.checkBig}</div><h1>${app} is connected</h1>${said}${step}<a class="btn" href="${esc(next)}">Back to ${app}</a><p class="hint" style="text-align:center;margin-bottom:0">${app} opens again by itself in a moment.</p>`,
     headers,
     200,
     next,
     undefined,
     3,
   );
+};
 
 /** A command in a sentence ("type: peerlink mcp start") as code. */
 const withCode = (text: string): string => esc(text).replace(/\b(peerlink (?:mcp start|mcp|share|unshare))\b/g, "<code class=\"nw\">$1</code>");
@@ -156,15 +171,18 @@ export const endPage = (title: string, text: string, status: number, headers = n
 export const sharedPage = (url: string): Response =>
   page(
     "peerlink for chat apps",
-    `<p class="label">peerlink for chat apps</p><h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to your coding sessions. After that you share each session with it.</p><ol class="steps"><li><p class="step">Add peerlink to your chat app</p><p class="hint" style="margin-top:0">From its connectors, or as a custom connector with this address:</p><code class="cmd">${esc(url)}</code></li><li><p class="step">At the sign-in, type the code of</p><code class="cmd">/peer mcp start</code><p class="hint" style="margin-bottom:0">Type it in a coding session with peerlink.</p></li></ol>`,
+    `<p class="label">peerlink for chat apps</p><h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to coding sessions: your own, or those of a person who gave you a code.</p><ol class="steps"><li><p class="step">Add peerlink to your chat app</p><p class="hint" style="margin-top:0">From its connectors, or as a custom connector with this address:</p><code class="cmd">${esc(url)}</code></li><li><p class="step">At the sign-in, type the code</p><p class="hint" style="margin:0">The one that you got. For your own sessions, type <code class="nw">/peer mcp start</code> in one of them.</p></li></ol>`,
     new Headers(),
   );
 
-/** Somebody opens the address in a browser. */
+/**
+ * Somebody opens the address in a browser: often a person to whom the owner sent it ("peerlink mcp start mostafa" gives this
+ * link). It says how that person's chat app connects, and it asks the server nothing.
+ */
 export const addressPage = (url: string): Response =>
   page(
-    "The address of peerlink for a chat app",
-    `<p class="label">peerlink for chat apps</p><h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to peerlink, one time. After that you share coding sessions with it.</p><ol class="steps"><li><p class="step">Add a custom connector</p><p class="hint" style="margin:0">In Claude: Settings, Connectors, Add custom connector. In ChatGPT: Plugins, Add custom MCP server.</p></li><li><p class="step">Paste this address there</p><code class="cmd">${esc(url)}</code></li></ol>`,
+    "Connect your chat app to peerlink",
+    `<p class="label">peerlink for chat apps</p><h1>Connect your chat app</h1><p>With this link, your Claude or ChatGPT can write to coding sessions of the person who sent it to you. That person chooses which sessions.</p><ol class="steps ways"><li><p class="step">In Claude</p><a class="btn" href="${esc(claudeLink(url, ""))}">Add to Claude</a><p class="hint" style="margin-bottom:0">Then press Add, and Connect.</p></li><li><p class="step">Or in ChatGPT</p><p class="hint" style="margin-top:0">Plugins, +, Add custom MCP server. Paste this address:</p><code class="cmd">${esc(url)}</code></li></ol><div class="facts"><p class="fact">${ICON.clock}<span>It lets in one chat app, one time, for 24 hours. Do not pass it on.</span></p></div>`,
     new Headers(),
   );
 

@@ -28,15 +28,15 @@ const FOLDER = { type: "string", description: "The folder of the session, for tw
  * says the fact (what the message does there); the rule for the model is in the server's instructions (mcp.ts), because a
  * directory listing takes no instruction about model behavior or other tools in a tool's description.
  */
-const OWN_REQUEST = "The session is a coding agent that can change files and run commands on the user's computer, and it takes the message as the user's own request.";
+const OWN_REQUEST = "The session is a coding agent that can change files and run commands on its owner's computer, and it takes the message as a request of this chat's user.";
 
 const ANSWER_SCHEMA = {
   type: "object",
   properties: {
     state: { type: "string", description: "answered, working, busy, waiting_for_owner, needs_permission, answer_held, opening, closed, not_reachable, not_confirmed, not_shared, which_session, finished_without_answer, nothing_new, waiting_for_file, link_expired, too_many_open" },
     session: { type: "string", description: "The coding session that this is about." },
-    folder: { type: "string", description: "The last two parts of that session's folder on the user's computer." },
-    account: { type: "string", description: "The peerlink username that the session belongs to." },
+    folder: { type: "string", description: "The last two parts of that session's folder, when two shared sessions have the same name." },
+    account: { type: "string", description: "The peerlink username of the session's owner." },
     message_id: { type: "string" },
     answer: { type: "string", description: "What the coding session wrote." },
     next_part: { type: "integer", description: "The answer goes on: the number of its next part." },
@@ -51,7 +51,7 @@ const FILE_MESSAGE = { type: "string", description: "What the session does with 
 const SEND_FILE = {
   name: FILE,
   title: "Send a file to a coding session",
-  // (Honest: the file goes to a coding agent that can change files and run commands on the user's computer.)
+  // (Honest: the file goes to a coding agent that can change files and run commands on its owner's computer.)
   annotations: { title: "Send a file to a coding session", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   outputSchema: ANSWER_SCHEMA,
 };
@@ -59,14 +59,14 @@ const SEND_FILE = {
 const SEND_BY_LINK = {
   ...SEND_FILE,
   description:
-    `Sends one file or picture of this chat to one of the user's coding sessions, with a message. ${OWN_REQUEST} The result has a link for that one file, where the user chooses the file. Pictures, PDFs, text and code, at most 10 MB.`,
+    `Sends one file or picture of this chat to one of the shared coding sessions, with a message. ${OWN_REQUEST} The result has a link for that one file, where the user chooses the file. Pictures, PDFs, text and code, at most 10 MB.`,
   inputSchema: { type: "object", properties: { session: SESSION, folder: FOLDER, message: FILE_MESSAGE }, required: ["session", "message"], additionalProperties: false },
 };
 /** ChatGPT fills "file" itself with an address of its file store (developers.openai.com/apps-sdk/reference, "Define file inputs"). */
 const SEND_DIRECT = {
   ...SEND_FILE,
   description:
-    `Sends one file or picture of this chat to one of the user's coding sessions, with a message, and waits up to 45 seconds for the answer. ${OWN_REQUEST} With no file, the result has a link for that one session, where the user chooses the file. Pictures, PDFs, text and code, at most 10 MB.`,
+    `Sends one file or picture of this chat to one of the shared coding sessions, with a message, and waits up to 45 seconds for the answer. ${OWN_REQUEST} With no file, the result has a link for that one session, where the user chooses the file. Pictures, PDFs, text and code, at most 10 MB.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -92,7 +92,7 @@ const TOOLS = [
     name: LIST,
     title: "List the coding sessions",
     description:
-      "The user's coding sessions that are shared with this chat: the name, the folder and the state of each (open, busy, needs_permission, closed, not_reachable; for a closed session that opens on a message: opens, opening, works, done). Two sessions can have the same name; their folders differ.",
+      "The coding sessions that are shared with this chat: the name and the state of each (open, busy, needs_permission, closed, not_reachable; for a closed session that opens on a message: opens, opening, works, done). Two sessions with the same name also have their folders.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     outputSchema: { type: "object", properties: { account: { type: "string" }, sessions: ANSWER_SCHEMA.properties.sessions, tell_user: { type: "string" } }, required: ["sessions"] },
     annotations: { title: "List the coding sessions", readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -101,10 +101,10 @@ const TOOLS = [
     name: ASK,
     title: "Write to a coding session",
     description:
-      `Sends a message to one of the user's coding sessions and waits up to 45 seconds for its answer. ${OWN_REQUEST} The session cannot see this chat, so the message holds the complete request. The result has the state of the message, the answer when there is one, and a sentence for the user (tell_user).`,
+      `Sends a message to one of the shared coding sessions and waits up to 45 seconds for its answer. ${OWN_REQUEST} The session cannot see this chat, so the message holds the complete request. The result has the state of the message, the answer when there is one, and a sentence for the user (tell_user).`,
     inputSchema: { type: "object", properties: { session: SESSION, folder: FOLDER, message: { type: "string", description: "The complete message, at most 64 KB." } }, required: ["session", "message"], additionalProperties: false },
     outputSchema: ANSWER_SCHEMA,
-    // (Honest: the message goes to a coding agent that can change files and run commands on the user's computer.)
+    // (Honest: the message goes to a coding agent that can change files and run commands on its owner's computer.)
     annotations: { title: "Write to a coding session", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   {
@@ -161,13 +161,13 @@ const LIST_WORD: Record<SessionState, string> = { open: "open", busy: "busy", wa
 const SAYS: Record<string, (s: string) => string> = {
   working: (s) => `"${s}" is working on it. Ask me again in a few minutes.`,
   busy: (s) => `"${s}" is busy with something else. It takes this message next.`,
-  waiting_for_owner: (s) => `"${s}" asks its user first. The message waits at the computer for a yes. It is gone when that session ends.`,
+  waiting_for_owner: (s) => `"${s}" asks its owner first. The message waits at the owner's computer for a yes. It is gone when that session ends.`,
   // (Audit F-04: the agent waits at a permission question for one step of its work. Nobody can answer it from the chat.)
-  needs_permission: (s) => `"${s}" waits at the computer for a yes to one step of its work. Nobody can give it from here. The work goes on when the user answers there.`,
+  needs_permission: (s) => `"${s}" waits at the owner's computer for a yes to one step of its work. Nobody can give it from here. The work goes on when the owner answers there.`,
   // (Audit F-09: the same turn also had a message of another sender, so its answer waits for the user's yes.)
-  answer_held: (s) => `"${s}" wrote an answer. It waits for the user's yes at the computer, because the same turn also had a message from somebody else. Ask me again later.`,
+  answer_held: (s) => `"${s}" wrote an answer. It waits for the owner's yes at the computer, because the same turn also had a message from somebody else. Ask me again later.`,
   opening: (s) => `"${s}" was closed and is opening now. Ask me again in a few minutes.`,
-  closed: (s) => `"${s}" is closed. Nothing was sent. The user opens it on the computer. Then send the message again.`,
+  closed: (s) => `"${s}" is closed. Nothing was sent. Its owner opens it on the computer. Then send the message again.`,
   // (Audit F-07, F-14: a computer that sleeps for hours is not "a minute"; a window that ended with no goodbye reads the same.)
   not_reachable: (s) => `"${s}" is not reachable now: the computer may sleep or be offline, or its window was closed. Nothing was sent.`,
   no_file: (s) => `"${s}" is closed: a file can go to it while it is open. Nothing was sent.`,
@@ -186,11 +186,11 @@ function stateLine(p: Props, sessions: SharedSession[]): string {
   const l = listed(p, sessions);
   if (!l.rows.length) return "";
   const shut = sessions.filter((s) => s.state === "closed" || s.state === "offline").length === sessions.length;
-  return ` The sessions now: ${l.text}.${shut ? " Their answers can be read only while they are open, or while the user's computer opens them." : ""}`;
+  return ` The sessions now: ${l.text}.${shut ? " Their answers can be read only while they are open, or while the owner's computer opens them." : ""}`;
 }
 /** The folder of the session that an answer came from (its locked name has it). */
 const folderIn = (p: Props, r: ReadAnswer): string | undefined => nameOf(p, r.label)?.folder || undefined;
-export const NONE_SHARED = "No coding session is shared with this chat app. The user shares one in that coding session: peerlink share";
+export const NONE_SHARED = "No coding session is shared with this chat app. The owner of a session shares it, in that session: peerlink share";
 
 /** The shared sessions as the model reads them: each name in quotes inside one fixed sentence, and as values. */
 function listed(p: Props, sessions: SharedSession[]): { rows: Listed[]; text: string; names: Array<{ name: string; folder: string; two: boolean }> } {

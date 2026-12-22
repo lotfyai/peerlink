@@ -1505,7 +1505,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
     : asks.length
     ? step("answer", "peerlink inbox")
     : fresh
-      ? step("stop it, if it is not you", `peerlink mcp stop ${fresh.name}`)
+      ? step("stop it, if you do not know it", `peerlink mcp stop ${fresh.name}`)
     : waiting
       ? step(waiting === 1 ? "read it" : "read them", "read my peerlink messages")
       : st.username === null
