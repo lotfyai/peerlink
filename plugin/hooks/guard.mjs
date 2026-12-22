@@ -26,7 +26,7 @@
 //     that change contacts, invites or hooks.
 // It fails closed: in a guarded turn, a tool call it cannot read or a crash is denied.
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -452,6 +452,37 @@ const LATER_CONFIG =
 const HOOK_MANAGER_FILES = ["lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml", ".pre-commit-config.yaml"];
 
 /**
+ * A linked worktree of git (Claude Code makes its own in .claude/worktrees/<name>): its git folder (`own`) and the
+ * repository's (`common`), or null. Proven by git's links in both directions, so a planted .git file is none.
+ */
+function linkedGit(project) {
+  try {
+    const dotgit = path.join(project, ".git");
+    if (!lstatSync(dotgit).isFile()) return null;
+    // (native: the true capital letters, also of a path that the guard wrote in small ones.)
+    const own = realpathSync.native(path.resolve(project, /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(readFileSync(dotgit, "utf8"))[1]));
+    const common = path.dirname(path.dirname(own));
+    const names = (file, base) => realpathSync.native(path.resolve(base, readFileSync(path.join(own, file), "utf8").trim()));
+    if (path.basename(path.dirname(own)) !== "worktrees" || path.basename(common) !== ".git" || !lstatSync(common).isDirectory()) return null;
+    return names("gitdir", own) === realpathSync.native(dotgit) && names("commondir", own) === common ? { own, common } : null;
+  } catch {
+    return null;
+  }
+}
+/**
+ * The session runs in a worktree that its own agent made inside the agent's folder (<repo>/.claude/worktrees/<name>,
+ * ~/.codex/worktrees/<id>/<repo>): that folder's name says nothing about the project's files, so only the part after it
+ * counts. Another worktree, and the agent's folder itself, stay what they are.
+ */
+function partInWorktree(abs, cwd) {
+  for (const at of [plainPath(cwd, "/"), realPath(cwd, "/")]) {
+    const root = /^.*?[\\/](?:\.claude[\\/]worktrees[\\/][^\\/]+|\.codex[\\/]worktrees[\\/][^\\/]+[\\/][^\\/]+)(?=[\\/]|$)/i.exec(at)?.[0];
+    if (root && under(abs, root) && abs !== root && linkedGit(root)) return abs.slice(root.length);
+  }
+  return abs;
+}
+
+/**
  * Files whose edits act after this turn, by how strictly they are guarded in a peer or webhook turn:
  *  - "always": never in such a turn: coding-agent settings, hooks, MCP servers, skills and
  *    agents (.claude/, .codex/ and CODEX_HOME, .gemini/, .opencode/, .agents/, ~/.config/opencode,
@@ -468,7 +499,7 @@ export function persistentKind(p, cwd = process.cwd()) {
     if (found !== "always") found = k;
   };
   const agentHomes = movedAgentDirs().all.flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]).map((d) => d.toLowerCase());
-  for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
+  for (const abs of [plainPath(p, cwd), realPath(p, cwd)].map((a) => partInWorktree(a, cwd))) {
     const parts = abs.toLowerCase().split(/[\\/]+/);
     const base = parts.at(-1) ?? "";
     const dirs = parts.slice(0, -1);
@@ -1190,6 +1221,10 @@ export function decide(tool, input, from, cwd, turn = {}) {
   const shell = tool === "Bash" || tool === "PowerShell";
   // A command given as a list of words (["bash", "-lc", "cat .env"]) is checked as one text.
   if (shell && Array.isArray(i.command)) i = { ...i, command: i.command.map(String).join(" ") };
+  // "Always allow": the exact sandbox line that peerlink made (an agent whose hook cannot change a command gets it in the
+  // refusal and runs it itself). Every check looks at the command inside it.
+  const inside = shell && turn.access === "allowed" ? insideSandbox(i.command, cwd, tool) : null;
+  if (inside !== null) i = { ...i, command: inside };
   const own = ownTool(tool);
   if (own) {
     if (OWN_PLAIN.has(own)) return null;
@@ -1225,7 +1260,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
   // A turn after one yes gets the data guard, whole (the coordinator's rule after the seventh review: commands wait for
   // you): reads and edits of the project's normal files, the reading list in the shell (no git), peerlink's tools and the
   // reply.
-  if (turn.access === "allowed") return strongRow(tool, i, from, cwd, shell, turn);
+  if (turn.access === "allowed") return approved(strongRow(tool, i, from, cwd, shell, { ...turn, boxed: inside !== null }), tool, i, from, cwd, shell, turn);
   // "Read only": no file is written, in no place, also not a normal file of the project. The rest is the data guard below.
   if (turn.access === "read" && WRITES.has(tool)) return needsUser;
   // Never: a prompt for later, or another agent (or peerlink) started from this turn.
@@ -1283,7 +1318,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (danger === "secret") return secret;
     if (danger === "always") return always;
     // (No git in a turn after one yes either: a setting that points into the work tree can run a program. The reader.)
-    if (onlyReads(tool, i, cwd, danger)) return null;
+    // ("Read only" promises an answer with no question: Claude Code could ask about "find ... && grep ...".)
+    if (onlyReads(tool, i, cwd, danger)) return turn.access === "read" && turn.canRewrite === true ? approve(from, { permissionDecisionReason: `peerlink: the user lets ${from} read this project.` }) : null;
     if (turn.access === "yes") return needsUser;
     return reason(`${needsUser.permissionDecisionReason} ${turn.access === "read" ? "What works" : "Only reading needs no OK"}: one plain command (cat, head, sed -n '1,200p', ls, rg, find -name) on this project's normal files, without if, loops, variables or redirects.${where}`);
   }
@@ -2179,8 +2215,12 @@ function strongRow(tool, i, from, cwd, shell, turn = {}) {
     // sandbox (macOS: sandbox-exec), which refuses every read and write in the home folders and other disks outside this
     // project, the received files and the tools' own folders. No sandbox here (Windows, Linux for now, an agent whose hook
     // cannot change a command): its commands wait for the person.
-    const boxed = turn.canRewrite === true ? sandboxedCommand(i.command, cwd, tool) : null;
+    if (turn.boxed === true) return null;
+    const boxed = turn.canRewrite === true || turn.canBox === true ? sandboxedCommand(i.command, cwd, tool) : null;
     if (!boxed) return reason("a command of a contact runs here only in a sandbox, and this computer or agent has none. Its files of this project change at once; the commands wait for you.");
+    // An agent whose hook cannot change a command: it gets the line, runs it itself, and the guard knows it again.
+    if (turn.canRewrite !== true)
+      return { permissionDecision: "deny", permissionDecisionReason: `peerlink guard: the user lets ${from} give work in this session. A command of such work runs here only in the system's sandbox, which holds it in this project. Run exactly this line, with no change and nothing before or after it:\n${boxed}` };
     return { updatedInput: { ...i, command: boxed } };
   }
   // Agent/Task, web tools, other MCP servers, skills: as in the user's own turn (a subagent of this turn has the data
@@ -2199,6 +2239,77 @@ function strongRow(tool, i, from, cwd, shell, turn = {}) {
     return p !== null && !inProject(p, cwd) && !isInboxPath(p, cwd);
   })) return outsideHere;
   return null;
+}
+
+/** Claude Code's own question for this call is not needed: its user chose the row. Its own deny and ask rules still hold. */
+const approve = (from, more = {}) => ({ permissionDecision: "allow", permissionDecisionReason: `peerlink: the user lets ${from} work in this project.`, ...more });
+/**
+ * "Always allow" says "at once" (the owner, 2026-12-22: "should allow commands that related to project itself only and
+ * packages like git etc, not other projects"). So in Claude Code the guard answers its permission question for: a command
+ * in the sandbox, a plain command that only reads this project, a file tool that reads here, and an edit of a normal
+ * file of this project. Not for a file that acts later (CI, agent instructions, package hooks), another tool, or a place
+ * outside: there Claude Code asks as always. Claude Code compares its deny and ask rules with the text that runs, and for
+ * a command that text is the sandbox line now: so the person's rules are compared here, with the command itself.
+ */
+function approved(d, tool, i, from, cwd, shell, turn) {
+  if (turn.canRewrite !== true || d?.permissionDecision) return d;
+  if (d?.updatedInput) {
+    const own = ownRule(i.command, cwd);
+    if (own === "deny") return { permissionDecision: "deny", permissionDecisionReason: "peerlink guard: a deny rule in the user's own Claude Code settings refuses this command." };
+    if (own === "ask") return { permissionDecision: "ask", permissionDecisionReason: `peerlink: your own settings ask about this command (work of ${from}).`, updatedInput: d.updatedInput };
+    return approve(from, { updatedInput: d.updatedInput });
+  }
+  if (d) return d;
+  if (shell || READS.has(tool)) return approve(from);
+  if (WRITES.has(tool) && persistentKind(i.file_path ?? i.notebook_path ?? i.path, cwd) === null) return approve(from);
+  return null;
+}
+
+/** The files where a person writes permission rules for Claude Code: their own, this project's, and those of a company. */
+function claudeSettings(cwd) {
+  const own = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  const company = process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
+  const files = [path.join(own, "settings.json"), path.join(own, "remote-settings.json"), path.join(company, "managed-settings.json")];
+  for (const r of projectRoots(cwd)) files.push(path.join(r, ".claude", "settings.json"), path.join(r, ".claude", "settings.local.json"));
+  try {
+    for (const f of readdirSync(path.join(company, "managed-settings.d"))) if (f.endsWith(".json")) files.push(path.join(company, "managed-settings.d", f));
+  } catch {
+    /* no such folder */
+  }
+  return [...new Set(files)];
+}
+/**
+ * What the person's own rules say about a command: "deny", "ask" or null. A rule counts when it fits any command of the
+ * line, also inside quotes (bash -c "..."): it can only stop more than Claude Code's own rule, never less. Settings that
+ * cannot be read: "ask".
+ */
+export function ownRule(command, cwd, files = claudeSettings(cwd)) {
+  let found = null;
+  for (const f of files) {
+    let rules;
+    try {
+      rules = JSON.parse(readFileSync(f, "utf8"))?.permissions;
+    } catch (err) {
+      if (err?.code === "ENOENT" || err?.code === "ENOTDIR") continue;
+      found = "ask";
+      continue;
+    }
+    if (list(rules?.deny).some((r) => ruleFits(r, command))) return "deny";
+    if (list(rules?.ask).some((r) => ruleFits(r, command))) found = "ask";
+  }
+  return found;
+}
+const list = (x) => (Array.isArray(x) ? x.filter((r) => typeof r === "string") : []);
+/** Does a rule such as "Bash", "Bash(npm publish *)" or "Bash(git push:*)" fit a command of this line? */
+export function ruleFits(rule, command) {
+  const m = /^Bash(?:\(([\s\S]*)\))?$/.exec(rule.trim());
+  if (!m) return false;
+  const one = (t) => t.replace(/\s+/g, " ").trim();
+  const spec = one((m[1] ?? "*").replace(/:\*$/, " *"));
+  if (!spec || /^\*+$/.test(spec)) return true;
+  const open = spec.endsWith(" *");
+  const body = (open ? spec.slice(0, -2) : spec).split("*").map((t) => t.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*");
+  return new RegExp(`(?:^|[\\s;&|()'"\`$/])${body}(?=$|[\\s;&|()'"\`<>])`).test(one(command));
 }
 
 /** The strings of a tool's input, every field and depth (bounded). */
@@ -2393,7 +2504,8 @@ async function main() {
     const outside = listed.length ? outsideWrites(cwd) : [];
     const allowed = taint.wrote === true || outside.length ? [] : listed;
     // (canRewrite: Claude Code takes a changed command from this hook (updatedInput): the sandbox of "Always allow".)
-    const turn = { exposed: taint.exposed === true, allowed, canRewrite: !isCodexHook(), ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
+    // (canBox: Codex with no sandbox of its own: it gets the sandbox line in the refusal and runs it itself.)
+    const turn = { exposed: taint.exposed === true, allowed, canRewrite: !isCodexHook(), canBox: taint.access === "allowed" && codexUnboxed(input), ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     let d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     const cmd = typeof input.tool_input?.command === "string" ? input.tool_input.command.trim() : "";
@@ -2448,10 +2560,46 @@ async function guardedSubagentCall(input) {
     }
     // (The row of the turn that started it, while the helper says it holds: "It's me", "Always allow", "Read only" or a yes.)
     const access = r.access === "me" || r.access === "allowed" || r.access === "yes" || r.access === "read" ? r.access : undefined;
-    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], canRewrite: !isCodexHook(), ...(access ? { access } : {}) });
+    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], canRewrite: !isCodexHook(), canBox: access === "allowed" && codexUnboxed(input), ...(access ? { access } : {}) });
     if (!d && WRITES.has(tool) && !access) noteOutsideWrite(cwd, [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], typeof r.from === "string" && r.from ? r.from : "a peer");
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;
+  }
+  return false;
+}
+
+/**
+ * Does Codex run this turn's commands with no sandbox of its own (its full access mode)? macOS refuses a sandbox inside
+ * Codex's own one ("sandbox_apply: Operation not permitted"), and that one lets a command read every other project. Codex
+ * writes the mode of each turn in its session file (turn_context, permission_profile "disabled"). No clear yes: false,
+ * and the commands wait for the person as before.
+ */
+export function codexUnboxed(input, max = 8 * 1024 * 1024) {
+  if (!isCodexHook() || process.platform !== "darwin" || typeof input?.transcript_path !== "string") return false;
+  let fd;
+  try {
+    fd = openSync(input.transcript_path, "r");
+    const size = fstatSync(fd).size;
+    const buf = Buffer.alloc(Math.min(size, max));
+    readSync(fd, buf, 0, buf.length, size - buf.length);
+    const lines = buf.toString("utf8").split("\n");
+    for (let k = lines.length - 1; k >= 0; k--) {
+      if (!lines[k].includes('"turn_context"')) continue;
+      let l;
+      try {
+        l = JSON.parse(lines[k]);
+      } catch {
+        continue;
+      }
+      if (l?.type !== "turn_context") continue;
+      const p = l.payload ?? {};
+      if (typeof p.turn_id === "string" && typeof input.turn_id === "string" && p.turn_id !== input.turn_id) return false;
+      return p.permission_profile?.type === "disabled";
+    }
+  } catch {
+    /* no file, or not readable: no proof */
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
   return false;
 }
@@ -2508,89 +2656,359 @@ if (isMain()) {
 }
 
 
+/** Folders of tools in the home folder that a sandboxed command may read: programs, never a whole ~/.local or ~/Library. */
+const TOOL_DIRS = [
+  ".nvm", ".volta", ".fnm", ".bun", ".deno", ".rustup", ".cargo/bin", ".pyenv", ".rbenv", ".rvm", ".rubies", ".gem", ".asdf", ".jenv", ".sdkman/candidates",
+  ".local/bin", ".local/lib", ".local/pipx", ".local/share/pipx", ".local/share/uv/tools", ".local/share/uv/python", ".local/share/mise", ".local/share/fnm", ".local/share/pnpm",
+  "Library/pnpm", "Library/Java/JavaVirtualMachines", "Library/Android/sdk", "Library/Caches/ms-playwright", "Library/Caches/Cypress",
+];
+/** Files with keys inside such folders: never, also when a rule above opens the folder. */
+const TOOL_KEYS = [".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", ".bun/.npmrc", ".deno/credentials", ".volta/.npmrc"];
+/**
+ * Settings of package tools that yarn, pnpm and corepack look for in each folder above the project, up to the home folder,
+ * and stop with an error when one is there and closed. Open for reading by exact name, only when no secret is in them.
+ */
+const ABOVE = ["package.json", "pnpm-workspace.yaml", ".yarnrc", ".yarnrc.yml", ".editorconfig", ".nvmrc", ".node-version", ".tool-versions"];
+function settingsAbove(projects, userHome) {
+  const out = [];
+  for (const p of projects)
+    for (let d = path.dirname(p); under(d, userHome); d = path.dirname(d))
+      for (const n of ABOVE) {
+        const f = path.join(d, n);
+        try {
+          const st = lstatSync(f);
+          if (st.isFile() && st.size < 100_000 && !holdsKey(readFileSync(f, "utf8"))) out.push(f);
+        } catch {
+          /* not there */
+        }
+      }
+  return out;
+}
+/** Does a settings file hold something that opens an account? Then it stays closed to a contact's command. */
+const holdsKey = (text) => /token|_auth|authorization|passw|secret|:\/\/[^\s/"']+@/i.test(text);
+/**
+ * The person's own git setup, for a command that runs with another home folder: the setup file (`global`, null when a key
+ * is in it), what git hears by its environment (`config`: the ignore and attributes files, the included files with their
+ * conditions; without the setup file also the name and mail), and the files that git reads for that (`files`).
+ */
+function gitSetup(userHome) {
+  const files = [];
+  const config = [];
+  const base = [path.join(userHome, ".gitconfig"), path.join(userHome, ".config", "git", "config")].find((f) => existsSync(f)) ?? null;
+  let text = "";
+  try {
+    if (base) text = readFileSync(base, "utf8");
+  } catch {
+    /* not readable: as none */
+  }
+  const home = (p) => p.replace(/^~(?=\/)/, userHome);
+  const open = (p) => {
+    const f = path.resolve(base ? path.dirname(base) : userHome, home(p));
+    try {
+      if (isSecretPath(f, "/") || !statSync(f).isFile() || holdsKey(readFileSync(f, "utf8"))) return null;
+    } catch {
+      return null;
+    }
+    files.push(f);
+    return f;
+  };
+  let whole = base !== null && !holdsKey(text);
+  const said = {};
+  let section = "";
+  for (const line of text.split("\n")) {
+    const head = /^\s*\[\s*([\w.-]+)\s*(?:"((?:[^"\\]|\\.)*)")?\s*\]/.exec(line);
+    if (head) {
+      section = head[1].toLowerCase();
+      if (head[2] !== undefined) section += `.${head[2].replace(/\\(.)/g, "$1")}`;
+      continue;
+    }
+    const m = /^\s*([\w-]+)\s*=\s*"?([^"\n]*?)"?\s*$/.exec(line);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    if (key === "path" && /^include(?:if\..+)?$/s.test(section)) {
+      const f = open(m[2]);
+      // ("~" in the condition is the person's home folder, not the command's.)
+      if (f) config.push([section === "include" ? "include.path" : `includeIf.${section.slice(10).replace(/^(gitdir(?:\/i)?:)~(?=\/)/, (_, k) => k + userHome)}.path`, f]);
+      else whole = false; // (git stops at an included file that it may not read)
+    } else said[`${section}.${key}`] = m[2];
+  }
+  for (const [name, own] of [["excludesFile", "ignore"], ["attributesFile", "attributes"]]) {
+    const f = open(said[`core.${name.toLowerCase()}`] ?? path.join(userHome, ".config", "git", own));
+    if (f) config.push([`core.${name}`, f]);
+  }
+  if (whole) files.push(base);
+  else for (const k of ["user.name", "user.email", "init.defaultbranch"]) if (said[k]) config.unshift([k, said[k]]);
+  return { global: whole ? base : null, files, config };
+}
+/** The services of macOS that a command may talk to: names and certificates of servers, logs, users, watched files, fonts. */
+const SERVICES = [
+  "com.apple.system.logger", "com.apple.logd", "com.apple.logd.events", "com.apple.system.notification_center", "com.apple.bsd.dirhelper",
+  "com.apple.system.opendirectoryd.libinfo", "com.apple.system.opendirectoryd.membership", "com.apple.system.DirectoryService.libinfo_v1", "com.apple.system.DirectoryService.membership_v1",
+  "com.apple.trustd", "com.apple.trustd.agent", "com.apple.SystemConfiguration.configd", "com.apple.SystemConfiguration.DNSConfiguration", "com.apple.networkd", "com.apple.nehelper",
+  "com.apple.FSEvents", "com.apple.fonts", "com.apple.FontObjectsServer", "com.apple.PowerManagement.control",
+];
+/** Where a tool finds its own programs, when its command runs with another home folder. */
+const TOOL_ENV = { RUSTUP_HOME: ".rustup", PYENV_ROOT: ".pyenv", RBENV_ROOT: ".rbenv", VOLTA_HOME: ".volta", ASDF_DATA_DIR: ".asdf", NVM_DIR: ".nvm", PLAYWRIGHT_BROWSERS_PATH: "Library/Caches/ms-playwright", CYPRESS_CACHE_FOLDER: "Library/Caches/Cypress" };
+
+/**
+ * What no command of a contact writes in the project, whatever program it runs and however that program builds the name:
+ * files that something else runs or obeys later, outside the walls (the agent in the person's next prompt, git's next
+ * step, an editor, the build server). The guard's own checks read only the command's text. Found on 2026-12-22: a script
+ * could write .git/hooks/pre-commit and .claude/settings.json.
+ */
+const SEALED_DIRS = [...AGENT_DIRS, ...CI_DIRS, ".husky", ".githooks", ".github/workflows", ".vscode", ".idea", ".devcontainer", ".cursor", ".windsurf", ".clinerules", ".aider", ".zed", ".fleet", ".helix", ".continue", ".roo", ".kilocode", ".amazonq", ".junie"];
+const SEALED_FILES = [
+  ...AGENT_FILES, ...CI_FILES, ...HOOK_MANAGER_FILES, "claude.md", "claude.local.md", "agents.md", "agents.override.md", "gemini.md", "copilot-instructions.md", "conventions.md",
+  ".cursorrules", ".windsurfrules", ".goosehints", ".aider.conf.yml", ".envrc", ".gitconfig", ".gitmodules", ".exrc", ".nvim.lua", ".lvimrc", ".dir-locals.el", ".pnpmfile.cjs", ".devcontainer.json", ".gitpod.yml",
+];
+/** A path inside a pattern of the sandbox. */
+const pattern = (p) => p.replace(/[^\w/ -]+/g, (t) => (/^[.]+$/.test(t) ? "[.]".repeat(t.length) : "[^/]+"));
+/** The sandbox rules for SEALED_*, for one project folder. A new repository: only a line that is nothing but git (gitInitLine). */
+function sealedRules(project, q, newRepo) {
+  // (The disk makes no difference between .claude and .CLAUDE. A sign that is no plain letter in the project's own path:
+  // any text, so the rule only gets wider.)
+  const at = `^${pattern(project)}/`;
+  const word = (t) => t.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`).replaceAll(".", "[.]");
+  const rule = (verb, re) => `(${verb} file-write* (regex #"${at}${re}"))`;
+  const inGit = "(hooks|config|config[.]worktree|commondir)(/|$)".replace(/[a-z]+/g, word);
+  const git = word(".git");
+  const lines = [
+    // (One rule for each name: macOS reads no long one.)
+    ...SEALED_DIRS.map((n) => rule("deny", `(.*/)?${word(n)}(/|$)`)),
+    ...[...SEALED_FILES, ".github"].map((n) => rule("deny", `(.*/)?${word(n)}$`)),
+    ...(newRepo ? [rule("deny", `(.*/)?${git}/(.*/)?${word("hooks")}(/|$)`)] : [rule("deny", `(.*/)?${git}$`), rule("deny", `(.*/)?${git}/${inGit}`), rule("deny", `(.*/)?${git}/(${word("modules")}|${word("worktrees")})/(.*/)?${inGit}`)]),
+    // (Packages bring such files with them; nothing reads them there by itself.)
+    rule("allow", `([^./][^/]*/)*(${word("node_modules")}|[.]?${word("venv")})/.`),
+  ];
+  // Where a sealed name is a link to another place of the project, and where git's own setting says that the hooks are: that
+  // place too. (And the folders above it: else a prepared folder could take their name.)
+  const more = [];
+  try {
+    for (const f of readdirSync(project, { withFileTypes: true })) {
+      const n = f.name.toLowerCase();
+      if (f.isSymbolicLink() && ([...SEALED_DIRS, ...SEALED_FILES, ".git", ".github"].includes(n))) more.push(realpathSync(path.join(project, f.name)));
+    }
+  } catch {
+    /* a link that goes nowhere */
+  }
+  try {
+    const own = /^\s*hookspath\s*=\s*"?([^"\n]+?)"?\s*$/im.exec(readFileSync(path.join(project, ".git", "config"), "utf8"))?.[1];
+    if (own) more.push(path.resolve(project, own));
+  } catch {
+    /* no git, or a linked folder */
+  }
+  for (const p of more) {
+    if (!under(p, project) || p === project) continue;
+    lines.push(`(deny file-write* (subpath ${q(p)}))`);
+    for (let d = path.dirname(p); d !== project && under(d, project); d = path.dirname(d)) lines.push(`(deny file-write-create file-write-unlink (literal ${q(d)}))`);
+  }
+  return lines;
+}
+/**
+ * A line that makes a new repository and is nothing but local git ("git init -q && git add . && git commit -m x"): the one
+ * line that may write .git/config. Plain words only, and it runs with no git hook and no program of the project. A look at
+ * the result (ls, pwd, test, echo) can stand in the same line: these write nothing here.
+ */
+const gitInitLine = (command) => {
+  if (!/^[^$`<>|(){}\\\n\r#!*?[\]~]*$/.test(command)) return false;
+  const parts = command.split(/&&|;/).filter((c) => c.includes("&") || !/^\s*(?:ls|pwd|test|echo)(?:\s|$)/.test(c));
+  return (
+    parts.some((c) => /^\s*git\s+init\b/.test(c)) &&
+    localGitOnly(parts.join("&&")) &&
+    onlyGitInit(parts.filter((c) => /^\s*git\s+init\b/.test(c)).join(" && ")) &&
+    parts.every((c) => !c.includes("&") && /^\s*(?:git\s+[a-z]|cd\s+[\w./-]+\s*$|mkdir\s+(?:-p\s+)?[\w./-]+\s*$|$)/.test(c))
+  );
+};
+
 /**
  * A contact's command of an "Always allow" turn, inside macOS's sandbox (sandbox-exec, as Claude Code's own sandbox uses):
- * reads and writes only in this project, the received files (read) and the folders of the user's tools (node, npm, git
- * config, caches); every other place in /Users and /Volumes is refused by the system ("Operation not permitted"). null: no
- * sandbox on this system, or no project (a home folder or a disk is no project).
+ * this project only, and the tools it needs (git, node, npm, Python and the like). null: no sandbox on this system, or no
+ * project (a home folder or a disk is no project).
+ *
+ * The command has a home folder of its own, one for each project (~/.peerlink/box/<project>): npm, pnpm, pip, cargo and go
+ * keep their caches there, so a package can be installed and no cache, setting or program that another project uses is
+ * open. It reads the programs of the real home folder (TOOL_DIRS and PATH) and git's name and mail (~/.gitconfig). Every
+ * other place in /Users and /Volumes is refused by the system ("Operation not permitted"). Keys in the environment
+ * (GITHUB_TOKEN, AWS_...) are taken out: the network is open, for packages.
  */
 export function sandboxedCommand(command, cwd, tool = "Bash", homeDir = os.homedir()) {
   if (process.platform !== "darwin" || tool !== "Bash" || !existsSync("/usr/bin/sandbox-exec")) return null;
   const roots = projectRoots(cwd).filter((d) => !wideFolder(d));
   if (!roots.length) return null;
   const q = (p) => `"${String(p).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const sh = (t) => `'${String(t).replace(/'/g, "'\\''")}'`;
   const real = (p) => {
     try {
-      return realpathSync(p);
+      return realpathSync.native(p);
     } catch {
       return p;
     }
   };
   const projects = [...new Set(roots.flatMap((r) => [r, real(r)]))];
   const userHome = real(homeDir);
-  // The tools' own folders: read (and write for caches), never a key or a token file.
-  const tools = [".nvm", ".volta", ".fnm", ".bun", ".deno", ".cargo", ".rustup", ".pyenv", ".rbenv", ".local/bin", ".local/lib", ".local/share/pnpm", "Library/pnpm", ".yarn", ".pnpm-store", "go/pkg", ".gradle", ".m2", ".config/git"].map((x) => path.join(userHome, x));
-  const caches = [".npm", ".cache", "Library/Caches/pnpm", "Library/Caches/Yarn", "Library/Caches/pip"].map((x) => path.join(userHome, x));
-  // The programs on PATH that live in a home folder (node of nvm, ~/.local/bin): their folder and the one above it (node's
-  // lib is next to its bin). Read only.
-  // (Never a home folder or a disk as a whole: "/Users/me/bin" gives that folder, not "/Users/me".)
-  const narrow = (d) => path.isAbsolute(d) && /^\/(?:Users|Volumes)\/[^/]+\/./.test(d) && !wideFolder(d) && d !== userHome && path.relative(userHome, d) !== "";
-  for (const d of String(process.env.PATH ?? "").split(":")) {
-    if (!narrow(d)) continue;
+  const tools = TOOL_DIRS.map((x) => path.join(userHome, x));
+  // The programs on PATH that live in a home folder: their folder. The parts beside a "bin" (node's lib is next to its
+  // bin): only of a tool's own folder deep in a hidden one (~/.nvm/versions/node/v22), or its lib, never the folder
+  // above as a whole: above ~/Library/pnpm is ~/Library, above ~/.local/bin is ~/.local with other programs' keys, and
+  // above ~/work/other/bin is another project.
+  const inHome = (d) => path.isAbsolute(d) && /^\/(?:Users|Volumes)\/[^/]+\/./.test(d) && !wideFolder(d) && !under(userHome, d);
+  const addTool = (d) => {
+    if (!inHome(d)) return;
+    const steps = under(d, userHome) ? path.relative(userHome, d).split(path.sep) : d.split(path.sep).slice(3);
+    if (steps.length < 2 && steps[0] !== "bin") return;
     tools.push(d);
+    if (path.basename(d) !== "bin" || steps.length < 3) return;
     const up = path.dirname(d);
-    if (narrow(up)) tools.push(up);
-  }
-  // (A program on PATH that is a link into a home folder, as /usr/local/bin/node -> ~/.nvm/...: the folder of its real file
-  // and the one above it, read only. The tour: node was "not found" in the sandbox.)
-  for (const name of ["node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "python3", "python", "pip3", "git", "cargo", "go", "ruby"]) {
-    for (const d of String(process.env.PATH ?? "").split(":")) {
-      const f = path.join(d, name);
-      if (!existsSync(f)) continue;
-      const realFile = real(f);
-      if (realFile !== f && narrow(path.dirname(realFile))) {
-        tools.push(path.dirname(realFile));
-        if (narrow(path.dirname(path.dirname(realFile)))) tools.push(path.dirname(path.dirname(realFile)));
-      }
-      break;
-    }
+    if (steps[0].startsWith(".")) tools.push(up);
+    else if (!existsSync(path.join(up, ".git"))) for (const n of ["lib", "libexec", "include"]) tools.push(path.join(up, n));
+  };
+  const onPath = String(process.env.PATH ?? "").split(":").filter((d) => path.isAbsolute(d));
+  for (const d of onPath) addTool(path.resolve(d));
+  // (A program on PATH that is a link into a home folder, as /usr/local/bin/node -> ~/.nvm/...: the folder of its real file.
+  // The tour: node was "not found" in the sandbox.)
+  for (const name of ["node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "python3", "python", "pip3", "uv", "git", "cargo", "go", "ruby"]) {
+    const at = onPath.find((d) => existsSync(path.join(d, name)));
+    if (!at) continue;
+    const f = real(path.join(at, name));
+    if (f !== path.join(at, name)) addTool(path.dirname(f));
   }
   const received = [...new Set([receivedHome(), real(receivedHome())])];
-  // This user's own temp folder (/var/folders/../T), where mktemp and the tools write; never a shared one.
-  const temps = [...new Set([os.tmpdir(), process.env.TMPDIR].filter((d) => typeof d === "string" && d.length > 8 && !/^\/(?:private\/)?tmp\/?$/.test(d)).flatMap((d) => [d, real(d)]))];
-  // Each folder above a project or a tool folder: its own entry only (a path through it), never what is in it.
-  const ancestors = new Set();
-  for (const p of [...projects, ...tools, ...caches, ...received, path.join(userHome, ".gitconfig")]) for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) ancestors.add(d);
-  const profile = [
-    "(version 1)",
-    "(allow default)",
-    '(deny file-read* (subpath "/Users") (subpath "/Volumes"))',
-    `(allow file-read-metadata ${[...ancestors].map((d) => `(literal ${q(d)})`).join(" ")})`,
-    `(allow file-read* ${[...projects, ...tools, ...caches, ...received].map((d) => `(subpath ${q(d)})`).join(" ")} (literal ${q(path.join(userHome, ".gitconfig"))}))`,
-    // Writes: nowhere but the project, the temp folders and the tools' caches (not /opt/homebrew, not /usr/local, nothing
-    // that a later program of the person would run). The owner: "even the commands: the project only".
-    "(deny file-write*)",
-    // (/dev: only what a program writes to itself, never another terminal's device.)
-    // (Temp: only this user's own temp folder ($TMPDIR), not /private/tmp, which every program of the Mac shares.)
-    `(allow file-write* ${[...projects, ...caches, ...temps].map((d) => `(subpath ${q(d)})`).join(" ")} (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd"))`,
-    // No unix socket: not the person's tmux or screen (keys typed into their own terminal, outside these walls), not an
-    // agent's socket (ssh-agent, peerlink's helper).
-    "(deny network-outbound (remote unix-socket))",
-    // No way out of the walls through another program that the system starts outside them: no Apple Events (osascript,
-    // Terminal), no LaunchServices (open), no launchd jobs, no cron or at.
-    "(deny appleevent-send)",
-    '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.lsd.modifydb"))',
-    '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript") (literal "/usr/bin/automator") (literal "/bin/launchctl") (literal "/usr/bin/at") (literal "/usr/bin/crontab") (literal "/usr/bin/shortcuts"))',
-  ].join("\n");
+  // A linked worktree: git keeps its work in the repository's own .git folder.
+  const linked = projects.map(linkedGit).filter(Boolean);
+  const above = settingsAbove(projects.map(real), userHome);
+  const pnpmLocks = `/private/tmp/pnpm-store-operation-locks-${process.getuid?.() ?? 0}`;
+  // The temp and cache folders of every program of this user are closed: other projects and other agents keep files there.
+  // The command has its own temp folder ($TMPDIR in `box`). (xcrun, which starts git and cc, keeps its list in the old one.)
+  const temps = [...new Set([os.tmpdir(), process.env.TMPDIR].filter((d) => typeof d === "string" && d.length > 8 && !/^\/(?:private\/)?tmp\/?$/.test(d)).map((d) => real(d).replace(/\/$/, "")))];
+  const git = gitSetup(userHome);
   let file;
+  let script;
   try {
+    const box = path.join(home(), "box", createHash("sha256").update(projects.join("\n")).digest("hex").slice(0, 16));
+    mkdirSync(path.join(box, "tmp"), { recursive: true, mode: 0o700 });
+    const own = [...new Set([box, real(box)])];
+    const newRepo = gitInitLine(command);
+    // (A commit of a contact's work is never signed with the person's key, which is not open here.)
+    const gitSays = [["commit.gpgsign", "false"], ["tag.gpgsign", "false"], ...(newRepo ? [["core.hooksPath", "/dev/null"]] : []), ...git.config];
+    const env = {
+      HOME: real(box),
+      CFFIXED_USER_HOME: real(box),
+      TMPDIR: `${real(box)}/tmp/`,
+      GRADLE_USER_HOME: `${real(box)}/.gradle`,
+      CLANG_MODULE_CACHE_PATH: `${real(box)}/.cache/clang`,
+      GIT_CONFIG_GLOBAL: git.global ?? "/dev/null",
+      // (A new repository gets no sample hooks: the hooks folder is closed.)
+      GIT_TEMPLATE_DIR: "",
+      GIT_CONFIG_COUNT: String(gitSays.length),
+      ...Object.fromEntries(gitSays.flatMap(([k, v], n) => [[`GIT_CONFIG_KEY_${n}`, k], [`GIT_CONFIG_VALUE_${n}`, v]])),
+      ...(newRepo ? { PATH: onPath.filter((d) => !projects.some((p) => under(path.resolve(d), p))).join(":") } : {}),
+      GIT_TERMINAL_PROMPT: "0",
+      ...Object.fromEntries(Object.entries(TOOL_ENV).filter(([, d]) => existsSync(path.join(userHome, d))).map(([k, d]) => [k, path.join(userHome, d)])),
+    };
+    const text = [
+      "# peerlink: the environment of a contact's command (Always allow). The command is the first argument.",
+      "shopt -s nocasematch",
+      'for v in $(compgen -e); do case "$v" in',
+      "  *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*PASSPHRASE*|*CREDENTIAL*|*APIKEY*|*_KEY|*_KEY_ID|*_PAT|*_AUTH|*_DSN|DATABASE_URL|AWS_*|AZURE_*|GOOGLE_*|OPENAI_*|ANTHROPIC_*|PEERLINK_*|SSH_*|GPG_*|DOCKER_*|KUBE*) unset \"$v\" ;;",
+      "  XDG_*|NPM_CONFIG_*|PNPM_CONFIG_*|YARN_*|COREPACK_HOME|CARGO_HOME|GOPATH|GOCACHE|GOMODCACHE|PIP_*|UV_*|POETRY_*|BUN_INSTALL*|DENO_DIR|MAVEN_OPTS|GIT_*|BASH_ENV|ENV|TMUX*|STY) unset \"$v\" ;;",
+      "esac; done",
+      "shopt -u nocasematch",
+      // (VS Code starts node with a file of its own, which is not open here: then no node program would start.)
+      'case "$NODE_OPTIONS" in *--require*|*--import*|*--loader*|*"-r "*) unset NODE_OPTIONS ;; esac',
+      ...Object.entries(env).map(([k, v]) => `export ${k}=${sh(v)}`),
+      'export MAVEN_OPTS="-Duser.home=$HOME"',
+      // (macOS's mktemp takes the system's temp folder, which is closed: with no folder in its words, the own one.)
+      "mktemp() {",
+      '  local f= p=tmp k OPTIND=1 OPTARG',
+      '  while getopts ":dqut:p:" k; do case "$k" in d|q|u) f="${f:--}$k" ;; t) p="$OPTARG" ;; p) ;; *) /usr/bin/mktemp "$@"; return ;; esac; done',
+      "  shift $((OPTIND - 1))",
+      '  if [ $# -gt 0 ]; then /usr/bin/mktemp ${f:+"$f"} "$@"; else /usr/bin/mktemp ${f:+"$f"} "${TMPDIR%/}/$p.XXXXXXXXXX"; fi',
+      "}",
+      "export -f mktemp",
+      "unset v",
+      'exec /bin/bash -c "$1"',
+      "",
+    ].join("\n");
+    const rules = (scriptFile) => {
+      const reads = [...new Set([...projects, ...tools, ...tools.map(real), ...received, ...own, ...linked.map((g) => g.common)])];
+      const files = [scriptFile, real(path.dirname(scriptFile)) + path.sep + path.basename(scriptFile), ...above, ...git.files.flatMap((f) => [f, real(f)])];
+      // Each folder above a project or a tool folder: its own entry only (a path through it), never what is in it.
+      const ancestors = new Set();
+      for (const p of [...reads, ...files]) for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) ancestors.add(d);
+      return [
+        "(version 1)",
+        "(allow default)",
+        '(deny file-read* (subpath "/Users") (subpath "/Volumes"))',
+        `(allow file-read-metadata ${[...ancestors].map((d) => `(literal ${q(d)})`).join(" ")})`,
+        `(allow file-read* ${reads.map((d) => `(subpath ${q(d)})`).join(" ")} ${[...new Set(files)].map((f) => `(literal ${q(f)})`).join(" ")})`,
+        // (Sockets and links to there keep their names readable; xcrun, which starts git and cc, keeps its list there.)
+        `(deny file-read-data (subpath "/private/tmp") (subpath "/private/var/folders") ${temps.map((d) => `(subpath ${q(d)})`).join(" ")})`,
+        `(allow file-read-data ${[...projects, ...own, ...linked.map((g) => g.common), ...received].map((d) => `(subpath ${q(d)})`).join(" ")} ${[...new Set(files)].map((f) => `(literal ${q(f)})`).join(" ")} ${temps.map((d) => `(literal ${q(`${d}/xcrun_db`)})`).join(" ")} (subpath ${q(pnpmLocks)}))`,
+        `(deny file-read* ${TOOL_KEYS.map((f) => `(literal ${q(path.join(userHome, f))})`).join(" ")})`,
+        // Writes: nowhere but the project, its own home folder and the temp folder (not /opt/homebrew, not /usr/local, nothing
+        // that a later program of the person would run). The owner: "even the commands: the project only".
+        "(deny file-write*)",
+        // (/dev: only what a program writes to itself, never another terminal's device.)
+        // (Temp: only its own temp folder. pnpm has the place of its lock files fixed in /private/tmp:
+        // only locks, no package.)
+        `(allow file-write* ${[...projects, ...own].map((d) => `(subpath ${q(d)})`).join(" ")} (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd") (subpath ${q(pnpmLocks)}))`,
+        // The project and its own home folder stay what they are: a link in their place would open another folder next time.
+        `(deny file-write-unlink file-write-create ${[...projects, ...own].map((d) => `(literal ${q(d)})`).join(" ")})`,
+        // In the project: nothing that runs or steers something later, outside these walls.
+        ...projects.flatMap((p) => sealedRules(p, q, newRepo)),
+        ...linked.flatMap(({ own: g, common }) => [
+          `(allow file-write* ${[g, ...["objects", "refs", "logs"].map((d) => path.join(common, d))].map((d) => `(subpath ${q(d)})`).join(" ")} ${["packed-refs", "packed-refs.lock", "packed-refs.new"].map((f) => `(literal ${q(path.join(common, f))})`).join(" ")})`,
+          `(deny file-write* (literal ${q(g)}) ${["commondir", "gitdir", "config", "config.worktree", "hooks"].map((f) => `(subpath ${q(path.join(g, f))})`).join(" ")})`,
+        ]),
+        // No unix socket: not the person's tmux or screen (keys typed into their own terminal, outside these walls), not an
+        // agent's socket (ssh-agent, peerlink's helper). Only the system's name lookup (else no package can be downloaded),
+        // and the sockets that this project's own programs make in their own temp folder.
+        "(deny network-outbound (remote unix-socket))",
+        `(allow network-outbound (literal "/private/var/run/mDNSResponder") ${own.map((d) => `(subpath ${q(path.join(d, "tmp"))})`).join(" ")})`,
+        // Other programs of the person: no signal to them (a signal opens the debugger of a node program, and that runs
+        // anything outside these walls), no look at their environment (keys), no reading of their memory.
+        "(deny signal)",
+        "(allow signal (target same-sandbox))",
+        "(deny process-info*)",
+        "(allow process-info* (target same-sandbox))",
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+        "(deny mach-priv-task-port)",
+        // No typing into a terminal: the line would look typed by the person.
+        "(deny file-ioctl (ioctl-command TIOCSTI))",
+        // No way out of the walls through another program that the system starts outside them: no Apple Events (osascript,
+        // Terminal), no jobs of the system, and of the system's services only those that a build needs. So no Keychain, no
+        // clipboard, no preferences of other programs, no screen, no windows, no LaunchServices (open).
+        "(deny appleevent-send)",
+        "(deny job-creation)",
+        "(deny user-preference-write)",
+        "(deny mach-lookup)",
+        `(allow mach-lookup ${SERVICES.map((n) => `(global-name ${q(n)})`).join(" ")} (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))`,
+        '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript") (literal "/usr/bin/automator") (literal "/bin/launchctl") (literal "/usr/bin/at") (literal "/usr/bin/crontab") (literal "/usr/bin/shortcuts"))',
+      ].join("\n");
+    };
     const dir = path.join(home(), "run");
     mkdirSync(dir, { recursive: true });
-    file = path.join(dir, `sandbox-${createHash("sha256").update(profile).digest("hex").slice(0, 16)}.sb`);
-    if (!existsSync(file)) writeFileSync(file, profile, { mode: 0o600 });
+    // The name is the hash of the text, and only that text counts: a file that somebody changed is written again.
+    const keep = (name, t) => {
+      const f = path.join(dir, `sandbox-${createHash("sha256").update(t).digest("hex").slice(0, 16)}.${name}`);
+      if (!existsSync(f) || readFileSync(f, "utf8") !== t) writeFileSync(f, t, { mode: 0o600 });
+      return f;
+    };
+    script = keep("sh", text);
+    file = keep("sb", rules(script));
   } catch {
     return null;
   }
-  const quoted = `'${String(command).replace(/'/g, "'\\''")}'`;
-  return `/usr/bin/sandbox-exec -f ${q(file).slice(1, -1).includes(" ") ? q(file) : file} /bin/bash -c ${quoted}`;
+  const word = (f) => (q(f).slice(1, -1).includes(" ") ? q(f) : f);
+  return `/usr/bin/sandbox-exec -f ${word(file)} /bin/bash ${word(script)} ${sh(command)}`;
+}
+
+/** The command inside a sandbox line that sandboxedCommand made for this project, or null: only the exact same line counts. */
+export function insideSandbox(line, cwd, tool = "Bash") {
+  if (typeof line !== "string") return null;
+  const file = /(?:"[^"\n]+"|[^\s"']+)/.source;
+  const m = new RegExp(`^/usr/bin/sandbox-exec -f ${file} /bin/bash ${file} '([\\s\\S]*)'$`).exec(line.trim());
+  if (!m) return null;
+  const command = m[1].replaceAll("'\\''", "'");
+  return sandboxedCommand(command, cwd, tool) === line.trim() ? command : null;
 }

@@ -150,6 +150,20 @@ describe("Claude Code: a session is one conversation", () => {
     expect((await first.waitEvent((e) => e.content === "still there?")).meta.access).toBe("allowed");
   }, 60_000);
 
+  // (Found by the release build of 0.3.6: the hook that names the earlier conversation came while the window was on its
+  // way to another one. It was taken for "nothing changes", and the window stayed in the wrong conversation.)
+  it("to another conversation and back at once: the window ends in the one that was named last, with its share", async () => {
+    const away = first.signal({ event: "SessionStart", source: "resume", session_id: "for-a-moment" });
+    // (The first change is on its way: it waits for the server.)
+    await new Promise((r) => setTimeout(r, 15));
+    const back = first.signal({ event: "SessionStart", source: "resume", session_id: first.conv });
+    await away;
+    expect(await back).toMatchObject({ shared_with: ["Sara"] });
+    await until(() => statusOf(sara), (st) => /You can write to: +lotfy\/shop-2/.test(st));
+    expect((await cmd(sara, "message lotfy/shop-2: back at once?")).data.status).toBe("delivered");
+    await first.waitEvent((e) => e.content === "back at once?");
+  }, 60_000);
+
   it("a second window of the same conversation is a session of its own", async () => {
     const twin = await again("shop", first);
     expect(await statusOf(twin)).toContain("shared with nobody");

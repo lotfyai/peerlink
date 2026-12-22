@@ -1659,6 +1659,8 @@ export class SessionApp extends PeerApp {
   private convPending = false;
   /** Changes of the session go one after another; commands wait for them. */
   private moving: Promise<void> = Promise.resolve();
+  /** How many changes of the conversation are not finished. */
+  private changing = 0;
   /** Claude Code said that /clear ends the conversation: the next id is the same session. */
   private clearing = false;
   private get window(): AgentWindow {
@@ -1680,7 +1682,9 @@ export class SessionApp extends PeerApp {
    */
   private toConversation(conv: string | null, how: "same" | "other" | "new"): Promise<void> | null {
     if (!this.bridge || !isEndpointId(this.session)) return null;
-    if (conv !== null && !this.convPending && this.convs.has(conv)) return null;
+    // (While a change runs, `convs` are still the ids of the last conversation: a hook that names one of them comes after
+    // the change, so the window goes back to it. Else it would stay in a conversation that nobody has in front.)
+    if (conv !== null && !this.convPending && !this.changing && this.convs.has(conv)) return null;
     if (how === "new" && !this.convPending) return null;
     const change = this.moving.then(async () => {
       if (conv !== null && !this.convPending && (how === "same" || this.convs.has(conv))) {
@@ -1706,7 +1710,8 @@ export class SessionApp extends PeerApp {
       // The answer to the hook that started this takes them first.
       setTimeout(() => void this.tellNews().catch(() => {}), 1500).unref();
     });
-    this.moving = change.catch((e) => this.log(`session not changed: ${(e as Error).stack ?? e}`));
+    this.changing++;
+    this.moving = change.catch((e) => this.log(`session not changed: ${(e as Error).stack ?? e}`)).finally(() => void this.changing--);
     return this.moving;
   }
 

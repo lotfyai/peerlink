@@ -321,7 +321,7 @@ describe("the guard for each state of a turn, in every agent", () => {
       expect(guardDecision("read", ["/tmp/other-project/notes.md"], "sara", cwd, [], access as "allowed")?.message).toMatch(/it works only inside this project: this file is outside it\./);
       expect(guardDecision("shell", ["npm test"], "sara", cwd, [], access as "allowed")?.message).toMatch(/runs here only in a sandbox/);
       // (Antigravity's hook cannot change a command: no sandbox, so it waits for the person.)
-      expect(JSON.stringify(antigravityGuard("run_command", { CommandLine: "npm test" }, "sara", cwd, [], access))).toMatch(/runs here only in a sandbox/);
+      expect(JSON.stringify(antigravityGuard("run_command", { CommandLine: "npm test" }, "sara", cwd, [], access))).toMatch(process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec") ? /runs here only in the system's sandbox/ : /runs here only in a sandbox/);
     }
     // After one yes: the project's normal files, the reading list and the answer; everything else waits for the owner.
     for (const [tool, input] of [["Read", { file_path: "src/a.ts" }], ["Write", { file_path: "src/new.ts", content: "x" }], ["mcp__peerlink__reply", { msg_id: "X", text: "done" }], ["TodoWrite", {}]] as const)

@@ -82,11 +82,12 @@ describe("the wall (guard.mjs, the OpenCode plugin, the Antigravity hook)", () =
   const t = { access: "read", allowed: ["npm test"], canRewrite: true };
 
   it("READ-010, 011: Claude Code: reading works; every change of a file is refused, with what to do instead", () => {
+    // (A plain reading command: peerlink answers Claude Code's question for it. The file tools ask nothing by themselves.)
+    for (const command of ["cat a.ts", "ls"])
+      expect(decide("Bash", { command }, "sara", cwd, t), command).toEqual({ permissionDecision: "allow", permissionDecisionReason: "peerlink: the user lets sara read this project." });
     for (const [tool, input] of [
       ["Read", { file_path: path.join(cwd, "a.ts") }],
       ["Glob", { pattern: "**/*.ts" }],
-      ["Bash", { command: "cat a.ts" }],
-      ["Bash", { command: "ls" }],
       ["mcp__peerlink__reply", { msg_id: "x", text: "a is 1" }],
       ["mcp__peerlink__read_held", {}],
     ] as const)
@@ -139,7 +140,12 @@ describe("a command that only reads (every row but It's me)", () => {
     for (const access of rows)
       for (const command of ["cat a.ts", "ls", "find . -name '*.ts' && grep -n a a.ts", "cat a.ts | head -5"]) {
         const t = { ...(access ? { access } : {}) };
-        expect(decide("Bash", { command }, "sara", cwd, { ...t, canRewrite: true }), `${access} ${command}`).toBeNull();
+        const claude = decide("Bash", { command }, "sara", cwd, { ...t, canRewrite: true });
+        if (access === "read" || access === "allowed") {
+          // The same words, never in the sandbox, and with no question.
+          expect(claude, `${access} ${command}`).toMatchObject({ permissionDecision: "allow" });
+          expect(claude, `${access} ${command}`).not.toHaveProperty("updatedInput");
+        } else expect(claude, `${access} ${command}`).toBeNull();
         expect(decide("Bash", { command, workdir: cwd }, "sara", cwd, t), `${access} Codex ${command}`).toBeNull();
         expect(guardDecision("shell", [command], "sara", cwd, [], (access ?? null) as never), `${access} OpenCode ${command}`).toBeNull();
         expect(antigravityGuard("run_command", { CommandLine: command, Cwd: cwd }, "sara", cwd, [], access ?? null), `${access} Antigravity ${command}`).toBeNull();

@@ -16,7 +16,7 @@ const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c
  * are taken as "no decision" here, so these tests see the guard's rules on every system. (canRewrite: Claude Code's hook.)
  */
 const ruled = (d: Record<string, unknown> | null): Record<string, unknown> | null =>
-  d && (d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
+  d && (d.permissionDecision === "allow" || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
 const says = (command: string, access: "allowed" | "me") => ruled(decide("Bash", { command }, "Sara", repo, { access, canRewrite: true })) as { permissionDecision?: string; permissionDecisionReason?: string } | null;
 const FOR_USER = "push, pull, fetch, remote and config are for the user.";
 

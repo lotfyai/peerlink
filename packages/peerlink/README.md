@@ -28,7 +28,7 @@ When you share a session, you choose one of four rows for the sender:
 
 - **Ask first:** you say yes or no to each message. Your agent gets none of it before your yes.
 - **Read only:** your agent answers at once from this project, and changes nothing. The sender can get every normal file of the project, never secret files.
-- **Always allow:** work and commands at once, in this project only. On macOS each command runs in the system's sandbox, which refuses your home folders, keys and other projects. On Windows, Linux (for now), and in Codex, OpenCode and Antigravity, a contact's commands wait for your yes, except plain ones that only read the project. Your agent's own permission questions can still come.
+- **Always allow:** work and commands at once, in this project only. On macOS each command of the project (git, npm, tests) runs at once in the system's sandbox, which refuses your home folders, keys and other projects. On Windows, Linux (for now), and in Codex without full access, a contact's commands wait for your yes, except plain ones that only read the project. Your own "deny" and "ask" rules in Claude Code still hold.
 - **It's me:** runs as your own prompt, on the whole computer. Choose it only for yourself.
 
 With Read only, Always allow or It's me, a closed Claude Code or Codex session opens by itself for a message. The computer must be on and awake.

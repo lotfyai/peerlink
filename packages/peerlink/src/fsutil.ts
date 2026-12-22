@@ -238,8 +238,9 @@ export async function withLock<T>(name: string, fn: () => Promise<T>, opts: { wa
 
 /** Read-modify-write a JSON file under a lock. */
 export async function updateJson<T>(name: string, empty: () => T, fn: (v: T) => T | void): Promise<T> {
+  // (Before the wait for the lock: the lock and the file are in the same folder.)
+  const file = homeFile(`${name}.json`);
   return withLock(name, async () => {
-    const file = homeFile(`${name}.json`);
     const cur = (await readJson<T>(file)) ?? empty();
     const next = (fn(cur) ?? cur) as T;
     // state.json is rewritten on every message: compact. Other files stay readable.

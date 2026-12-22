@@ -465,7 +465,7 @@ describe("every slash command", () => {
     expect(shownInTerminal("Usage: peerlink hook send --data '<text>'", "peer")).toBe("Usage: peer hook send --data '<text>'");
     // A line for another computer stays as it is: the program there is "npx -y peerlink-cli".
     expect(shown("run: npx -y peerlink-cli@0.3.0 hook send --wait 60", "/peer")).toBe("run: npx -y peerlink-cli@0.3.0 hook send --wait 60");
-    const exact = "run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.6.tgz hook send --wait 60";
+    const exact = "run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.7.tgz hook send --wait 60";
     expect(shown(exact, "/peer")).toBe(exact);
     // A command of the terminal alone keeps the name of the program on that computer (the short one, where setup added it),
     // never the slash.

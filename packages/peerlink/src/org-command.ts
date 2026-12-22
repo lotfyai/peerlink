@@ -135,7 +135,8 @@ async function list(app: SessionApp, notice = false): Promise<OrgInfo | null> {
     const info = await orgNow(app.identity, { ...(asker(app) ? { ask: asker(app)! } : {}), ...(notice ? { notice } : {}) });
     // (The window's share list reads files only: the colleagues who are no contact go there too, the tour: "/peer share"
     // had no row for sara of the same org.)
-    if (info) void keepColleagues(app, info).catch(() => {});
+    // It is waited for: a terminal command that ends in the middle of this write leaves the lock of the state file behind.
+    if (info) await keepColleagues(app, info).catch(() => {});
     return info;
   } catch (e) {
     if (!notice && e instanceof RelayCallError && e.code === "org_list_limit") throw new UserError(listLimitText(Number(e.message)));

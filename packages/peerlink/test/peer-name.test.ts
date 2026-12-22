@@ -28,7 +28,7 @@ import { PROGRAMS, TERMINAL_WORDS, WORDS, shown as shownAs, shownInTerminal } fr
  * are taken as "no decision" here, so these tests see the guard's rules on every system. (canRewrite: Claude Code's hook.)
  */
 const ruled = (d: Record<string, unknown> | null): Record<string, unknown> | null =>
-  d && (d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
+  d && (d.permissionDecision === "allow" || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
 
 const run = promisify(execFile);
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");

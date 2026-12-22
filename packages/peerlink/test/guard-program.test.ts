@@ -20,7 +20,7 @@ const cwd = mkdtempSync(path.join(os.tmpdir(), "pl-program-"));
  * Always allow lets this command run (a47108a4): in the OS sandbox where there is one (the hook's changed command), else it
  * waits for the person for that one reason. Never refused by another rule.
  */
-const runsUnderAlways = (d: Record<string, unknown> | null): boolean => d === null || d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason));
+const runsUnderAlways = (d: Record<string, unknown> | null): boolean => d === null || d.permissionDecision === "allow" || /runs here only in a sandbox/.test(String(d.permissionDecisionReason));
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 // (A repository with a folder of that name: "cd packages/peerlink" names a folder, not the program.)
 mkdirSync(path.join(cwd, "packages", "peerlink"), { recursive: true });
@@ -414,7 +414,7 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     // command: canRewrite.)
     const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))});
       const [cases, cwd] = [JSON.parse(process.argv[1]), process.argv[2]];
-      const mark = (d) => (!d ? "A" : d.updatedInput ? "S" : "D");
+      const mark = (d) => (!d ? "A" : d.permissionDecision !== "allow" ? "D" : d.updatedInput ? "S" : "A");
       console.log(JSON.stringify(cases.map(([t, i]) => ["yes", "allowed", "me", "data"].map((a) => mark(G.decide(t, i, "Eve", cwd, a === "data" ? { exposed: true, allowed: [] } : { access: a, exposed: true, canRewrite: true }))).join(""))));`;
     const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
     delete env.PEERLINK_HOME;

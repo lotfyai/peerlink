@@ -1,6 +1,6 @@
 // Types for guard.mjs (the OpenCode plugin and the Antigravity hook bundle the same rules).
-/** A refusal, or (Always allow, Claude Code) the same call with its command inside the system's sandbox (no decision). */
-export type GuardDecision = { permissionDecision: "ask" | "deny"; permissionDecisionReason: string; updatedInput?: Record<string, unknown> };
+/** A refusal, or (Always allow, Claude Code) a yes, with the command inside the system's sandbox. */
+export type GuardDecision = { permissionDecision: "ask" | "deny" | "allow"; permissionDecisionReason: string; updatedInput?: Record<string, unknown> };
 export function realPath(p: string, cwd?: string): string;
 export function isSecretPath(p: unknown, cwd?: string): boolean;
 export function mentionsSecret(text: unknown): boolean;
@@ -49,12 +49,22 @@ export function decide(
   input: Record<string, unknown> | null | undefined,
   from: string,
   cwd: string,
-  turn?: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean },
+  /** canRewrite: Claude Code (the hook changes the command and answers its question). canBox: the agent runs the sandbox line that the refusal names. */
+  turn?: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean; canBox?: boolean },
 ): GuardDecision | null;
+/** The line that runs a command in macOS's sandbox, only for this project; null: no sandbox here. */
+export function sandboxedCommand(command: string, cwd: string, tool?: string, homeDir?: string): string | null;
+/** The command inside such a line, only when peerlink would make exactly this line. */
+export function insideSandbox(line: unknown, cwd: string, tool?: string): string | null;
+/** What the person's own Claude Code rules say about a command. */
+export function ownRule(command: string, cwd: string, files?: string[]): "deny" | "ask" | null;
+export function ruleFits(rule: string, command: string): boolean;
+/** Codex runs this turn's commands with no sandbox of its own. */
+export function codexUnboxed(input: unknown, max?: number): boolean;
 /** The files a Codex apply_patch names. */
 export function patchPaths(input: unknown): string[];
 /** A Codex patch in a guarded turn: the strictest answer for any of its files. */
-export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean }): GuardDecision | { permissionDecision: string; permissionDecisionReason: string } | null;
+export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean; canBox?: boolean }): GuardDecision | { permissionDecision: string; permissionDecisionReason: string } | null;
 export function folderHoldsSecret(dir: string, cwd?: string): boolean;
 export function folderProblem(dir: string, cwd?: string): "secret" | "big" | null;
 /** The agent opens a file in peerlink's inbox of received files (a read tool, or a shell command that names it). */

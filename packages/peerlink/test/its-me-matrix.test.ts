@@ -23,6 +23,12 @@ const homes: string[] = [];
 const peers: Peer[] = [];
 let omar: { home: string; code: string }, lotfy: { home: string; code: string }, eve: { home: string; code: string }, nogli: { home: string; code: string };
 let shop: Peer, phone: Peer, eveApp: Peer, nogliApp: Peer;
+/**
+ * Omar's window whose hooks run now. The windows of this file have one process above them (the test runner), and a hook
+ * reaches the newest window under its process: so only the newest window of Omar gets hooks. A hook of an older one would
+ * take the newest one to another conversation, as /resume does: its session closes for a moment, and a message is refused.
+ */
+let inFront: Peer;
 
 async function person(label: string, display: string): Promise<{ home: string; code: string }> {
   const home = await newHome(label);
@@ -130,7 +136,7 @@ beforeAll(async () => {
   lotfy = await person("im-lotfy", "Lotfy");
   eve = await person("im-eve", "Eve");
   nogli = await person("im-nogli", "Nogli");
-  shop = await session(omar, "shop");
+  inFront = shop = await session(omar, "shop");
   phone = await session(lotfy, "phone");
   eveApp = await session(eve, "eve-app");
   nogliApp = await session(nogli, "desk");
@@ -156,11 +162,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   shop.moduleIdle = true;
-  await hook("Stop", {});
+  if (inFront === shop) await hook("Stop", {});
 });
 
 afterAll(async () => {
-  await hook("Stop", {}).catch(() => null);
   for (const p of peers) await p.close().catch(() => {});
   await relay?.dispose();
   for (const h of homes) for (const d of [h, `${h}-projects`]) await fs.rm(d, { recursive: true, force: true });
@@ -483,6 +488,7 @@ describe("the owner's loop: his agent and nogli's agent work on one task", () =>
     // It goes again until confirmed, with the same id: one time only, also after the next tries (waitEvent took the one).
     await new Promise((r) => setTimeout(r, 20_000));
     expect(loop.events.filter((x) => x.content === "it is called deploy-main")).toHaveLength(0);
+    await loop.close();
   }, 150_000);
 });
 
@@ -581,7 +587,7 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
     git("init", "-q");
     git("add", "-A");
     git("commit", "-q", "-m", "first");
-    mshop = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_DELIVERY: "monitor", CLAUDE_PROJECT_DIR: mdir() });
+    inFront = mshop = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_DELIVERY: "monitor", CLAUDE_PROJECT_DIR: mdir() });
     peers.push(mshop);
     mshop.userTurns = false;
     mon = await monitorOf(mshop);
@@ -591,7 +597,11 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
     await until(() => json(lotfy, "state.json"), (st) => (st.reachable ?? []).some((r: { code: string; name: string }) => r.code === omar.code && r.name === "mshop"));
     await until(() => json(eve, "state.json"), (st) => (st.reachable ?? []).some((r: { code: string; name: string }) => r.code === omar.code && r.name === "mshop"));
   }, 60_000);
-  afterAll(() => mon?.close());
+  afterAll(async () => {
+    mon?.close();
+    await mshop?.close();
+    inFront = shop;
+  });
 
   it("the burst: three messages of an It's me sender, two of them in the middle of the turn: each reply goes with no question", async () => {
     await mhook("Stop", {});
@@ -724,7 +734,7 @@ describe("the owner's task with one contact (T5) in a session in the home folder
     homes.push(th);
     for (const d of ["Downloads", "site", "other"]) await fs.mkdir(path.join(th, d), { recursive: true });
     await fs.writeFile(path.join(th, "Downloads", "pic.png"), PNG);
-    hshop = await startPeer(omar.home, "", { HOME: th, PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: th }, { cwd: th });
+    inFront = hshop = await startPeer(omar.home, "", { HOME: th, PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: th }, { cwd: th });
     peers.push(hshop);
     hshop.userTurns = false;
     await stop(hshop);

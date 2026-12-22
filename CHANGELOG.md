@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.7
+
+- **Always allow: the commands of the project run with no question** (git, npm, tests, a build), in this project only. On macOS they run in the system's sandbox, and Claude Code no longer asks you about each one; edits of the project's files neither. Your own "deny" and "ask" rules in Claude Code's settings still hold.
+  - Always allow now runs commands in OpenCode and Antigravity too, and in Codex when Codex itself runs with full access. Before, they waited for you there.
+  - git push, pull and fetch, files that act later (`CLAUDE.md`, build workflows, git hooks) and other tools keep their question or stay refused.
+  - Windows and Linux have no such sandbox yet: a contact's commands still wait for your yes.
+- **Packages can be installed in the sandbox.** Before, its name lookup was closed, so `npm install`, `pnpm add`, `pip install` and `npx` found no server.
+- **Always allow works in Claude Code's own worktrees** (`.claude/worktrees/<name>`), with git. Before, the guard took each file there for a setting of Claude Code and refused the edit.
+- **Security: the sandbox no longer opens the folder above a program folder.** With `~/Library/pnpm` on your PATH (pnpm's own setup puts it there), a command of a sender with Always allow could read `~/Library`; with `~/.local/bin`, it could read `~/.local`. Now it reads the programs only.
+- **Security: such a command writes no shared cache any more** (`~/.npm`, `~/.cache`, `~/Library/Caches`). It has a home folder and a temp folder of its own for each project, so it can change nothing that another project runs later. Variables with keys (`GITHUB_TOKEN`, `AWS_...`) are not in its environment.
+- **Security: no program of such a command writes files that run or steer something later** (git's hooks and config, `.claude/`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.vscode/`, build workflows). Before, the guard read only the text of the command, so a script of the project could write them.
+- **Security: the temp folders that all programs of the Mac share are closed to such a command.** Before, it could read and write what other projects and agents keep there.
+- **Security: such a command reaches no other program of yours.** Before, it could send signals to them (and so open the debugger of a node program), read their environment with the keys in it, change the Mac's preferences, and type into its own terminal. It could also put a link in the place of a project folder that has no git. Now all of these are closed, and of the services of macOS only those that a build needs are open: no Keychain, no clipboard, no screen.
+- git uses your own ignore file, name and included settings in the sandbox. yarn 1 does not work there when your `~/.npmrc` holds a key, because it wants to read that file; npm, pnpm, pip and uv work.
+- **A window that goes to another conversation and back at once ends in the right one.** Before, the hook that named the earlier conversation was ignored while the change ran, and the window stayed in the other conversation until your next line.
+- The list of your org's colleagues is saved before the command ends. Before, a short terminal command could end in the middle of that write.
+
+(0.3.6 was tagged, but its release build failed on two tests that depended on luck; one of them showed the fault with the conversations above. It was never published: 0.3.7 has everything of it.)
+
 ## 0.3.6
 
 - **A new row, Read only:** a person or a chat app gets answers from your project at once, and changes nothing. `/peer share sara read only`, or in one line for another person's chat app: `/peer mcp start mostafa read only`.

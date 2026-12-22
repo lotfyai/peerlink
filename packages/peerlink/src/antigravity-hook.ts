@@ -253,7 +253,7 @@ export function antigravityGuard(tool: string, input: Rec, from: string, cwd: st
   // reply and send_message: the helper decides itself (an answer goes only to the one who wrote).
   const own = ownTool(name);
   if (own === "reply" || own === "send_message") return null;
-  const d = decide(name, i, from, cwd, { allowed, ...(access ? { access } : {}) });
+  const d = decide(name, i, from, cwd, { allowed, canBox: true, ...(access ? { access } : {}) });
   return d ? deny(d.permissionDecisionReason) : null;
 }
 

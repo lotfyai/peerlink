@@ -33,7 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { chatToolRefusal, inProject, isChatTool, isInboxPath, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, makesProgramName, mentionsSecret, opensInbox, persistentKind, programByPattern, reachesPeerlinkPlace, readTurnOnly, runsPeerlink, yesTurnRuns, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
+import { chatToolRefusal, inProject, isChatTool, isInboxPath, noProjectText, decide, folderProblem, hookCommands, insideSandbox, isSafeCommand, isSecretPath, makesProgramName, mentionsSecret, opensInbox, persistentKind, programByPattern, reachesPeerlinkPlace, ruleFits, readTurnOnly, runsPeerlink, yesTurnRuns, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { PRIVATE_LINE, bareCode, receivedHome } from "../../../plugin/hooks/lib.mjs";
 import { notHere } from "./private-here.ts";
@@ -63,6 +63,8 @@ export interface OcContext {
       cb: (e: { sessionID: string; action: string; resources: readonly string[]; effect: "allow" | "ask" | "deny"; message?: string }) => void | Promise<void>,
     ): Promise<{ dispose(): Promise<void> | void }>;
   };
+  /** Before a tool runs, and before OpenCode asks its permission rules: the plugin can change the input (since 2.0.0). */
+  tool?: { hook?(name: "execute.before", cb: (e: { tool: string; sessionID: string; input: unknown }) => void | Promise<void>): Promise<{ dispose(): Promise<void> | void }> };
   event: { subscribe(o?: { types?: string[]; signal?: AbortSignal }): AsyncIterable<{ type: string; location?: { directory: string }; data?: Json }> };
   mcp?: { transform(cb: (editor: McpEditor) => void): Promise<unknown>; list?(): Promise<unknown> };
   /** OpenCode's commands: the plugin adds `/peer` (a plain `opencode` has no other place for it). */
@@ -96,6 +98,51 @@ export function exposesAction(action: string): boolean {
     return !OWN_PLAIN.has(t) && !OWN_SEND.has(t) && !OWN_USER_ONLY.has(t);
   }
   return true;
+}
+
+/**
+ * The input of a shell call of an "Always allow" turn with its command inside the system's sandbox (macOS), or null: it
+ * stays as it is, and the guard decides (a command that only reads runs, every other one waits for the person). A rule of
+ * the person's own that asks or refuses would be compared with the sandbox line: so a command that it fits is not changed.
+ */
+export function boxedInput(tool: string, input: unknown, from: string | null, cwd: string, access: string | null, rules = ownShellRules(cwd)): Json | null {
+  if (!from || access !== "allowed" || (tool !== "shell" && tool !== "bash") || typeof input !== "object" || input === null) return null;
+  const i = input as Json;
+  if (typeof i.command !== "string" || i.background === true || insideSandbox(i.command, cwd) !== null) return null;
+  const at = typeof i.workdir === "string" && i.workdir ? { workdir: i.workdir } : {};
+  const d = decide("Bash", { command: i.command, ...at }, from, cwd, { access, exposed: true, canRewrite: true });
+  const line = d?.permissionDecision === "deny" ? null : (d?.updatedInput?.command as string | undefined);
+  return line && !rules.some((r) => ruleFits(`Bash(${r})`, i.command as string)) ? { ...i, command: line } : null;
+}
+
+/** The person's own OpenCode rules for certain commands that ask or refuse ("git push *"); a rule for every command ("*") also fits the sandbox line. */
+export function ownShellRules(cwd: string, home = os.homedir()): string[] {
+  const out: string[] = [];
+  const dirs = [process.env.OPENCODE_CONFIG_DIR, path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "opencode")];
+  for (let d = cwd; ; d = path.dirname(d)) {
+    dirs.push(d, path.join(d, ".opencode"));
+    if (d === path.dirname(d)) break;
+  }
+  const files = [process.env.OPENCODE_CONFIG, ...dirs.flatMap((d) => (d ? ["opencode.jsonc", "opencode.json", "config.json"].map((f) => path.join(d, f)) : []))];
+  for (const f of files) {
+    let text: string;
+    try {
+      if (!f) continue;
+      text = readFileSync(f, "utf8");
+    } catch {
+      continue;
+    }
+    // (A file with comments is no JSON: each rule is found by its form, and one too many only makes a command wait.)
+    for (const m of text.matchAll(/\{[^{}]*\}/g)) {
+      if (!/"action"\s*:\s*"(?:shell|bash|\*)"/.test(m[0]) || !/"effect"\s*:\s*"(?:ask|deny)"/.test(m[0])) continue;
+      const r = /"resource"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(m[0]);
+      if (r) out.push(JSON.parse(r[1]!) as string);
+    }
+    // (The form of OpenCode 1: "bash": { "git push *": "ask" }.)
+    for (const m of text.matchAll(/"(?:bash|shell)"\s*:\s*\{([^{}]*)\}/g))
+      for (const r of m[1]!.matchAll(/("(?:[^"\\]|\\.)*")\s*:\s*"(?:ask|deny)"/g)) out.push(JSON.parse(r[1]!) as string);
+  }
+  return [...new Set(out)].filter((r) => !/^\**$/.test(r.trim()));
 }
 
 /**
@@ -151,17 +198,23 @@ export function guardDecision(
     }
     // No tool reaches peerlink's own places (its folder, socket, pipes, key), whatever its name.
     if (action !== "shell" && res.some((r) => reachesPeerlinkPlace(r, cwd))) return always;
+    // "Always allow": the line that this plugin put into the system's sandbox (execute.before). Every check looks at the
+    // command inside it.
+    if (action === "shell" && access === "allowed" && res.length === 1 && insideSandbox(res[0], cwd) !== null) {
+      const d = decide("Bash", { command: res[0] }, from, cwd, { access, exposed: true });
+      return d ? deny(d.permissionDecisionReason) : null;
+    }
     if (action === "shell") {
       if (res.some((r) => runsPeerlink(r, cwd) || programByPattern(r) || makesProgramName(r) || reachesPeerlinkPlace(r, cwd))) return deny(`peerlink guard: this turn works on a message from ${from}, and a message cannot run peerlink or change who has access. If the user wants this, they type the line themselves.`);
       if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
       // (git: the guard does not know the folder of OpenCode's commands, so it cannot prove what git opens: the sixth review.)
       if (res.some((r) => runsGit(r))) return deny(`peerlink guard: the user lets ${from} give work here, but git needs the user's OK in such a turn here (the guard cannot see the folder that it runs in). If the user wants this, they ask for it when this turn has ended.`);
-      // "Always allow" is this project only (the owner, 2026-12-19): OpenCode's plugin cannot put a command into the system's
-      // sandbox, so a contact's command waits for the person here (as for Codex and Antigravity). Files still change at once.
+      // "Always allow" is this project only (the owner, 2026-12-19): a command that is not in the system's sandbox (Windows,
+      // Linux for now, a rule of the person's own) waits for the person. Files still change at once.
       // (A plain command that only reads this project runs: another folder is OpenCode's own question, external_directory.)
       if (access === "allowed" && res.every((r) => isSafeCommand(r, cwd, { git: false }))) return null;
-      if (access === "allowed") return deny(`peerlink guard: the user lets ${from} give work in this session, but a command of a contact runs here only in a sandbox, and this agent has none. Its files of this project change at once; the commands wait for you.`);
+      if (access === "allowed") return deny(`peerlink guard: the user lets ${from} give work in this session, but a command of a contact runs here only in a sandbox, and this command has none here. Its files of this project change at once; the commands wait for you.`);
       if (res.some((r) => schedulesLater(r) || startsAgent(r, cwd) || startsDetached(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands, start a coding agent, or start a program that goes on after this turn (tmux, screen, nohup). If the user wants this, they ask for it when this turn has ended.`);
       return null;
     }
@@ -862,6 +915,21 @@ export async function setup(ctx: OcContext, extra: { home?: string; sleep?: bool
     return p === root || p.startsWith(root + path.sep);
   };
 
+  // "Always allow": the command goes into the system's sandbox before OpenCode looks at it. When this fails, the command
+  // stays as it is, and the guard refuses it.
+  const boxHook = await ctx.tool?.hook?.("execute.before", (e) => {
+    try {
+      const line = boxedInput(e.tool, e.input, guardFrom(e.sessionID) ?? null, dir, accessNow(e.sessionID));
+      if (line) e.input = line;
+    } catch (err) {
+      log(`no sandbox for a command: ${(err as Error).message}`);
+    }
+  });
+  function accessNow(sessionID: string): string | null {
+    const owner = taint.has(sessionID) ? sessionID : [...taint.keys()][0];
+    return owner ? (accessOf.get(owner)?.access ?? null) : null;
+  }
+
   // The guard.
   const permHook = await ctx.permission.hook("evaluate", (e) => {
     // The guard fails closed: an error in it refuses the call while any turn of this folder is guarded.
@@ -926,6 +994,7 @@ export async function setup(ctx: OcContext, extra: { home?: string; sleep?: bool
     sock?.destroy();
     void promptHook.dispose();
     void permHook.dispose();
+    void boxHook?.dispose();
     void (peerCommand as { dispose?: () => unknown } | null)?.dispose?.();
   };
 }

@@ -445,10 +445,14 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     expect(t.stopped).toBe(false); // a stopped turn would start again without end
     expect(t.shown).toMatch(/^peerlink: new message from Alice · main \(#\w{8}\): "is the build green\? SECRET-WORD"/);
     expect(t.model).toContain("Your user's own setting for this session: your user lets Alice give work here.");
-    // The person lets Alice give work here, in this project only (a47108a4): Antigravity's hook cannot put a command into the
-    // OS sandbox, so a command waits for the person. peerlink's own permissions stay closed.
-    const NO_BOX = "a command of a contact runs here only in a sandbox, and this computer or agent has none";
-    expect(await w.tool("run_command", { CommandLine: "npm publish" })).toMatchObject({ decision: "deny", reason: expect.stringContaining(NO_BOX) });
+    // The person lets Alice give work here, in this project only (a47108a4): Antigravity's hook cannot change a command, so
+    // it refuses the plain one and names the sandbox line, which then runs (0.3.7); with no sandbox (Windows, Linux) the
+    // command waits for the person. peerlink's own permissions stay closed.
+    const mac = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
+    const NO_BOX = mac ? "runs here only in the system's sandbox" : "a command of a contact runs here only in a sandbox, and this computer or agent has none";
+    const plain = await w.tool("run_command", { CommandLine: "npm test" });
+    expect(plain).toMatchObject({ decision: "deny", reason: expect.stringContaining(NO_BOX) });
+    if (mac) expect(await w.tool("run_command", { CommandLine: String(plain.reason).split("\n").slice(1).join("\n") })).toEqual({});
     expect(await w.tool("read_file", { Path: path.join(w.proj, "a.ts") })).toEqual({});
     expect((await w.tool("mcp_peerlink_peerlink_command", { args: "share with Eve" })).decision).toBe("deny");
     expect((await w.tool("run_command", { CommandLine: "peerlink share with Eve" })).decision).toBe("deny");

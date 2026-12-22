@@ -13,7 +13,16 @@ peerlink works with more than Claude Code. Each agent is in one of two tiers (ti
 
 **Read only in each agent.** The same in Claude Code, Codex, OpenCode and Antigravity, on macOS, Windows and Linux: the agent reads the project and answers, and peerlink's guard refuses each edit, new file, patch and program.
 
-**Always allow in each agent.** In every agent, Always allow is this project only: the agent's file tools read and write only inside the project. On macOS, Claude Code runs each command of such a turn in the system's sandbox (`sandbox-exec`), with no question from peerlink. Claude Code's own permission question can still come there: in a mode that asks, it cannot look into the sandbox program (`sandbox-exec`), so it asks about it. In Codex, OpenCode and Antigravity, and on Windows and Linux (for now), a contact's commands wait for your yes; files of the project still change at once. In every agent, a plain command that only reads the project (`cat`, `ls`, `rg`) runs as it is. It's me runs as your own prompt, on the whole computer, in every agent.
+**Always allow in each agent.** In every agent, Always allow is this project only: the agent's file tools read and write only inside the project. On macOS each command of such a turn runs in the system's sandbox (`sandbox-exec`):
+
+- **Claude Code:** peerlink puts the command into the sandbox and answers Claude Code's question for it. In plan mode Claude Code still changes nothing.
+- **OpenCode** (2.0.0 or newer): peerlink puts the command into the sandbox before OpenCode looks at it. OpenCode's own rules then decide about a question.
+- **Antigravity:** peerlink refuses the plain command once and names the sandbox line; the agent runs exactly that line. Antigravity's own question can come.
+- **Codex:** the same as Antigravity, only when Codex runs with full access (no sandbox of its own). In its other modes Codex holds each command in its own sandbox, macOS refuses a second one inside it, and Codex's own sandbox lets a command read your other projects: so a contact's commands wait for your yes there.
+
+A limit: yarn 1 stops there when your `~/.npmrc` holds a key, because it wants to read that file; npm, pnpm, pip and uv work.
+
+On Windows and Linux (for now) a contact's commands wait for your yes in every agent. Files of the project change at once everywhere. In every agent, a plain command that only reads the project (`cat`, `ls`, `rg`) runs as it is. It's me runs as your own prompt, on the whole computer, in every agent.
 
 **A shared conversation keeps its shares and rows** in every agent: opened again (`claude --continue`, `codex resume`, `agy -c`, the same session in OpenCode), after an update, and in Claude Code after `/reload-plugins`. A new conversation is shared with nobody. In Claude Code, a shared session takes the conversation's title as its name, never in place of a name that you chose with `/peer rename`.
 
@@ -80,7 +89,7 @@ A message arrives as a *synthetic* message (text the model reads but you did not
 
 **Gemini CLI** has no support any more: Google replaced it with Antigravity CLI for personal accounts in June 2026. Setup and uninstall take the old peerlink extension away.
 
-**Any other MCP client:** add `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.6.tgz serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
+**Any other MCP client:** add `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.7.tgz serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
 
 ## On in one project at a time
 

@@ -14,10 +14,10 @@ const ask = (tool: string, input: Record<string, unknown>, turn = {}) => decide(
 /**
  * A command of an "Always allow" turn that the guard's rules let run (a47108a4): the hook changes it into the OS sandbox
  * (macOS: updatedInput), or, where no sandbox is (Windows, Linux for now), it waits for the person for that one reason. Both
- * are taken as "no decision" here, so these tests see the guard's rules on every system. (canRewrite: Claude Code's hook.)
+ * are taken as "no decision" here, and so is the "allow" for a file or a reading command of such a turn (0.3.7), so these tests see the guard's rules on every system. (canRewrite: Claude Code's hook.)
  */
 const ruled = (d: Record<string, unknown> | null): Record<string, unknown> | null =>
-  d && (d.updatedInput !== undefined || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
+  d && (d.permissionDecision === "allow" || /runs here only in a sandbox/.test(String(d.permissionDecisionReason))) ? null : d;
 
 describe("Codex: the hook finds the Codex process above the shell that runs it", () => {
   it("walks up from the shell to the codex binary; never stops at a codex helper process; null when there is none", () => {
@@ -287,7 +287,7 @@ describe("MF1 of the fifth review: git runs with no question only where git open
       // A plain folder (no repository above it) that the turn turned into a bare repository.
       const plain = path.join(root, "plain");
       await plant(plain);
-      for (const d of ["Write", "Write", "Write"]) expect(decide(d, { file_path: path.join(plain, "config") }, "Eve", plain, turn)).toBeNull(); // (normal file names: the write side cannot see it)
+      for (const d of ["Write", "Write", "Write"]) expect(decide(d, { file_path: path.join(plain, "config") }, "Eve", plain, turn)?.permissionDecision).toBe("allow"); // (normal file names: the write side cannot see it)
       expect(git(plain)?.permissionDecision).toBe("deny");
       // No repository up to the root: git has nothing to do there.
       const none = path.join(root, "none");
