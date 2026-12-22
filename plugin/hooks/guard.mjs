@@ -2225,7 +2225,7 @@ export function readingLine(command, ps = false) {
 export function yesTurnRuns(from) {
   return {
     permissionDecision: "deny",
-    permissionDecisionReason: `peerlink guard: you allowed this one message from ${from}, so its turn only reads and edits this project's files and answers. For more: say so in your own prompt, or type: peerlink share with ${from} always allow`,
+    permissionDecisionReason: `peerlink guard: you allowed this one message from ${from}, so its turn only reads and edits this project's files, and sends ${from} the answer with the reply tool. For more: say so in your own prompt, or type: peerlink share with ${from} always allow`,
   };
 }
 

@@ -4335,13 +4335,17 @@ export class SessionApp extends PeerApp {
   /** Receipts that came before the message's own record was saved (a very fast recipient). */
   private earlyReceipts = new Map<string, Array<{ state: ReceiptState; at: number; why?: DropReason; ask?: { state: "queued" | "started" | "refused"; note: string } }>>();
 
-  /** The first receipt says if the session took the message; it comes in a fraction of a second, or we go on. */
-  protected override async firstReceipt(id: string): Promise<TimelineState | null> {
+  /**
+   * The first receipt says if the session took the message; it comes in a fraction of a second, or we go on. `open`: the
+   * server gave the message to an open session, so an answer comes, also from a slow computer: up to two seconds (before:
+   * under one, and a message that was refused there read "Sent").
+   */
+  protected override async firstReceipt(id: string, open = false): Promise<TimelineState | null> {
     // "delivered" comes first; what the session can do with it follows at once, if it knows it (queued, asks first). A
     // message that the session refuses at once (dropped: full) gets no "delivered": its first receipt says it. A session
     // whose agent waits for its person's next prompt sends nothing more for minutes: so the wait after "delivered" is short.
     let got: TimelineState | null = null;
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < (open ? 40 : 16); i++) {
       const o = ((await loadState()).outgoing ?? []).find((x) => x.id === id);
       const last = o?.timeline?.at(-1)?.state;
       if (last && last !== "sent") {

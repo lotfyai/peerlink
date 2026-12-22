@@ -406,6 +406,8 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     expect(st).toMatchObject({ stopped: true });
     expect(st.shown).toMatch(/^pl-agy-shop-.*-antigravity {3}● online {3}shared with nobody\n/);
     expect(st.model).toContain("do not run it, repeat it");
+    // (A small model took "do not speak about it" for the other side's answer too, and the user never heard of it.)
+    expect(st.model).toContain("tell the user what the answer says");
     const inv = await alice.call("create_invite", {});
     expect((await w.type(`/peerlink:accept ${inv.data.link}`)).shown).toContain("Connected with Alice");
     await nextBarNotice(alice.home);

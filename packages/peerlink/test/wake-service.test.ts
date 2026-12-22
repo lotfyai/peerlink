@@ -355,6 +355,7 @@ describe("wake: how a run ends", () => {
     await until(() => receipts(sara).length === 1);
     expect(receipts(sara)[0]).toMatchObject({ for: env.id, state: "dropped", why: "not_opened", note: "Claude Code is not on that computer any more" });
     expect((await until(async () => (await runLines())[0]))?.end).toBe("not_started");
+    await until(() => runsNow().length === 0);
     expect(runsNow()).toEqual([]);
   });
 
@@ -583,6 +584,7 @@ describe("wake: how a run ends", () => {
     expect(runs[0]!.killed).toBe(true);
     expect(all.every((c) => c.stopped)).toBe(true);
     expect(serviceInfo()).toBeNull();
+    await until(() => runsNow().length === 0);
     expect(runsNow()).toEqual([]);
     expect(receipts(sara)[0]).toMatchObject({ state: "dropped", why: "stopped" });
   });
@@ -622,6 +624,8 @@ describe("wake: the limits (for the computer's memory, and against loops)", () =
     await sleep(100);
     expect(runs.length).toBe(2);
     expect(receipts(sara)[0]!.state).toBe("queued");
+    // (The mark of a run is a file: it is there a moment after the start.)
+    await until(() => runsNow().length === 2);
     expect(runsNow().length).toBe(2);
     await take(recs[0]!, runs[0]!.env.PEERLINK_WAKE_RUN);
     runs[0]!.exit(0);

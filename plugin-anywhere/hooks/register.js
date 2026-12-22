@@ -457,7 +457,7 @@ async function idleKnown($) {
 }
 
 /** For the model, beside the typed line: else it takes the line as a request that is still open and does it again. */
-const DONE = "peerlink handled the /peer command above by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it. The user can see the answer; you cannot.";
+const DONE = "peerlink handled the /peer command above by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it now. When the other side answers later (a line \"peerlink: answer from ...\"), tell the user what the answer says. The user can see peerlink's own answer; you cannot.";
 
 /** The step after the first command in a project (anywhere.ts RECEIVE_LINE; a test compares the two). */
 export const RELOAD = "To receive messages in this session: /reload-plugins";

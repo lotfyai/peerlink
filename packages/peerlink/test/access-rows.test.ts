@@ -328,7 +328,7 @@ describe("the guard for each state of a turn, in every agent", () => {
       expect(at(tool, input, "yes"), `yes ${tool}`).toBeNull();
     for (const [tool, input] of [["Bash", { command: "npm test" }], ["WebFetch", { url: "https://example.com" }], ["Agent", { prompt: "review the code" }], ["mcp__other__tool", {}], ["Write", { file_path: ".github/workflows/ci.yml", content: "x" }]] as const)
       expect(at(tool, input, "yes"), `yes ${tool}`).not.toBeNull();
-    expect(at("Bash", { command: "npm test" }, "yes")).toBe('peerlink guard: you allowed this one message from sara, so its turn only reads and edits this project\'s files and answers. For more: say so in your own prompt, or type: peerlink share with sara always allow');
+    expect(at("Bash", { command: "npm test" }, "yes")).toBe('peerlink guard: you allowed this one message from sara, so its turn only reads and edits this project\'s files, and sends sara the answer with the reply tool. For more: say so in your own prompt, or type: peerlink share with sara always allow');
     expect(guardDecision("shell", ["npm test"], "sara", cwd, [], "yes")?.effect).toBe("deny");
     expect(antigravityGuard("run_command", { CommandLine: "npm test" }, "sara", cwd, [], "yes")).not.toBeNull();
     // No word for the state: the data guard, where a command waits for the owner.

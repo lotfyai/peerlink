@@ -762,7 +762,7 @@ describe("sharing", () => {
     a.promptRun = true;
     expect(await say(a, "inbox")).toBe('Sara asks for access. Share "one" with Sara?');
     expect(await say(a, "requests")).toBe('Sara asks for access. Share "one" with Sara?');
-    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options.map((o) => o.then)).toEqual(["not now inbox", "share sara ask first", "share sara always allow", "share sara it's me", "deny sara"]);
+    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options.map((o) => o.then)).toEqual(["not now inbox", "share sara ask first", "share sara read only", "share sara always allow", "share sara it's me", "deny sara"]);
     await updateState((s) => {
       for (const r of s.requests_in!) r.at -= 8 * DAY;
       s.requests_out = [{ to: sara.code, name: "Sara", at: Date.now() - 8 * DAY, state: "sent" }];
@@ -770,6 +770,20 @@ describe("sharing", () => {
     const st = await say(a, "status");
     expect(st).not.toContain("Ask for access");
     expect(await say(a, "status all")).toMatch(/You asked: +Sara: no answer in 7 days/);
+  });
+
+  it("a message that a slow session refuses: its sender reads the refusal, not \"Sent\" (the answer came after 1.2 seconds)", async () => {
+    const sara = await contact("Sara");
+    const a = appFor((await project("one")).id);
+    const id = ulid();
+    const line = (state: "sent" | "refused") => ({ state, at: Date.now(), ...(state === "refused" ? { note: "too many unread messages waited there" } : {}) });
+    await updateState((s) => void (s.outgoing = [{ id, to: sara.code, name: "Sara", session: "shop", at: Date.now(), timeline: [line("sent")] }] as unknown as typeof s.outgoing));
+    setTimeout(() => void updateState((s) => void s.outgoing!.find((o) => o.id === id)!.timeline!.push(line("refused") as never)), 1200);
+    expect(await a.firstReceipt(id, true)).toBe("refused");
+    // Not sure that it is open: the short wait, as before.
+    const from = Date.now();
+    expect(await a.firstReceipt(ulid())).toBeNull();
+    expect(Date.now() - from).toBeLessThan(5000);
   });
 
   it("a contact request: listed, denied, accepted with a name; a code that did not ask is not saved", async () => {

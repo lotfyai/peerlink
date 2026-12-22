@@ -5417,7 +5417,7 @@ export class PeerApp {
     }
     this.afterSent(t, env, r, info);
     // `hidden`: the server does not say if that session is open; its helper says it, when it takes the message.
-    const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
+    const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id, r.status === "delivered") : null;
     if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
     // No word from that session yet: it can be closed, and the server keeps nothing. It goes again (keepTrying).
     if (r.hidden && !first) (this.onTheWay.set(key, env.id), this.keepTrying(env, t.relay));
@@ -5459,7 +5459,7 @@ export class PeerApp {
   protected afterRefused(_t: { code: string; name: string; relay: string }, _env: Envelope, _note: string, _info: SentInfo = {}, _unsure = false): void {}
 
   /** Extension point (receipts): what the other helper said about this message in the first moment, or null. */
-  protected async firstReceipt(_id: string): Promise<TimelineState | null> {
+  protected async firstReceipt(_id: string, _open = false): Promise<TimelineState | null> {
     return null;
   }
 

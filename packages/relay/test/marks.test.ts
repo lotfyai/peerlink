@@ -3,7 +3,7 @@
 // keeps one fact for the pair, "X has something for Y": two codes and a time. When a helper of Y logs in, X's open helpers
 // hear `{t:"again", code: Y}` and send it again from X's own computer. If X is closed then, the mark turns around and waits
 // for X's own login. An invisible person keeps no mark and turns none around.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { Mailbox } from "../src/presence.ts";
@@ -76,7 +76,8 @@ describe("the small mark", () => {
     expect(r.data).toMatchObject({ status: "queued", session: null, hidden: true });
     await s1.next((f) => f.t === "env");
     await s2.next((f) => f.t === "env");
-    await sleep(300);
+    // (Longer than the relay waits for a helper: confirmMs in vitest.config.ts. A mark would be there then.)
+    await sleep(900);
     expect(await envelopes(sara)).toBe(0);
     expect(await marks(sara)).toEqual([]);
     // A helper that does not confirm it (a frozen one) is as nobody: the mark.
@@ -84,8 +85,7 @@ describe("the small mark", () => {
     s1.auto = false;
     await ac.req("send", { env: peerEnvelope(ali, sara, "access please, two", "x-control") });
     await s1.next((f) => f.t === "env");
-    await sleep(400);
-    expect(await marks(sara)).toEqual([{ peer: ali.code, dir: "in", at: expect.any(Number) }]);
+    await vi.waitFor(async () => expect(await marks(sara)).toEqual([{ peer: ali.code, dir: "in", at: expect.any(Number) }]), { timeout: 10_000, interval: 50 });
     s1.close();
     await sleep(50);
     // Nobody there: the same answer, at once, and only the mark.

@@ -89,13 +89,13 @@ afterAll(async () => {
 });
 
 describe("item 2: \"It's me\" chosen by the person: no second question", () => {
-  it("nogli types /peer share lotfy, then chooses row 4: lotfy is him at once, with one sentence that says what it means", async () => {
+  it("nogli types /peer share lotfy, then chooses the row It's me: lotfy is him at once, with one sentence that says what it means", async () => {
     const q = await typed(nogli, "/peer share lotfy");
     // (The one order of every list: Not now first, then the weakest to the strongest.)
-    expect(q).toMatch(/^How can lotfy use "nogli"\?\n\n +1 {2}Not now\n +2 {2}Ask first: .*\n +3 {2}Always allow: .*\n +4 {2}It's me: .*\n/);
+    expect(q).toMatch(/^How can lotfy use "nogli"\?\n\n +1 {2}Not now\n +2 {2}Ask first: .*\n +3 {2}Read only: .*\n +4 {2}Always allow: .*\n +5 {2}It's me: .*\n/);
     // SEL-001: every row fits a terminal of 80 columns (his screen wrapped row 3 before).
     for (const l of q.split("\n")) expect(l.length, l).toBeLessThanOrEqual(76);
-    const said = await typed(nogli, "/peer 4");
+    const said = await typed(nogli, "/peer 5");
     expect(said).not.toMatch(/Is lotfy you\?/);
     expect(said).toMatch(/^✓ lotfy is you in this session\n\n  Your agent runs lotfy's messages as yours, with no peerlink block\.\n  To stop it: (?:\/peer|peerlink) unshare lotfy$/);
   }, 60_000);

@@ -48,7 +48,7 @@ const shown = (text: string): Rec => ({ errorMessage: { userMessage: typedHere(t
 const forModel = (text: string): Rec => ({ systemMessage: { systemMessage: text } });
 
 /** The typed line stays in the conversation: without this the model does it again in its next turn. */
-const DONE = "peerlink handled the user's last line by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it.";
+const DONE = "peerlink handled the user's last line by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it now. When the other side answers later (a line \"peerlink: answer from ...\"), tell the user what the answer says.";
 const end = (text: string, privately = false): void =>
   say({ injectSteps: [shown(clearLines(text)), ...(privately ? [] : [forModel(DONE)])], terminationBehavior: "terminate" });
 

@@ -625,7 +625,7 @@ export class WakeService {
     const mark = { run: run.id, service: process.pid, endpoint: rec.endpoint, conv: rec.conv, dir: rec.dir, agent: rec.agent, for: batch[0]!.who, since: now };
     // (A mark that is written after the run already ended, is removed again.)
     const marked = (): void => void (run.ended && clearMark(rec.conv));
-    void writeMark({ ...mark, agent_pid: null }).then(marked, () => {});
+    const written = writeMark({ ...mark, agent_pid: null }).then(marked, () => {});
     // The helper of the run finds its run by this variable, or (Codex's own background program) by asking with its session.
     const { PEERLINK_LAUNCHER: _l, ...own } = rec.env ?? {};
     // (PEERLINK_WAKE_CONV: the helper knows its conversation from its first moment, also in an agent that says it late.)
@@ -645,7 +645,9 @@ export class WakeService {
         this.endRun(h, noTurn ? "not_started" : run.signs.steps.length || run.signs.unnamed ? "needs_yes" : "done");
       },
     });
-    if (run.handle.pid && !run.ended) void writeMark({ ...mark, agent_pid: run.handle.pid }).then(marked, () => {});
+    // (One after the other: on a slow disk the mark with no process could else be the one that stays.)
+    const pid = run.handle.pid;
+    if (pid) void written.then(() => (run.ended ? undefined : writeMark({ ...mark, agent_pid: pid }).then(marked)), () => {}).catch(() => {});
   }
 
   /** Every few seconds: is a run over its limits? */

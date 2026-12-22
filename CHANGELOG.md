@@ -13,10 +13,12 @@
 - **A name for each connection of a chat app.** `/peer mcp start mostafa` calls it `mostafa` everywhere: `/peer share mostafa`, `/peer unshare mostafa`, `/peer mcp stop mostafa`. One code waits for each name, so several people can connect on the same day; the same name again ends the code before. `/peer mcp stop mostafa` also ends a code that nobody used yet. A connection that exists: `/peer mcp rename claude chat mostafa`. Webhooks have names already (`/peer webhook start muse`, `/peer webhook stop muse`).
 - `/peer mcp` lists the codes that wait, and for each name the app behind it (`claude.ai`).
 - A name that a contact, a session or another connection has is refused. When a contact with that name comes later, a line with the name chooses nobody.
+- A message that the other session refuses (too many wait there) says so at once, also when that computer is slow. Before, it could read "Sent".
 - The same text two times while the first one is still on its way: the answer says that it goes by itself, no longer that the person "got this text".
 - **Always allow: a plain command that only reads the project (`cat`, `ls`, `rg`, `find`) runs as it is.** Before, on macOS, Claude Code could ask you about each one, because it cannot look into the sandbox program; and Codex, OpenCode and Antigravity refused them, so Codex could read no file for that sender. Every other command keeps its walls.
 - **A command that names another folder to run in is refused** in a turn of Ask first, Read only and Always allow, when that folder is outside the project. Before, in Codex and Antigravity, a reading command such as `cat notes.md` could read a file there. Commands of a webhook too.
 - **`npm install -g peerlink-cli` stays right after an update.** npm's copy from 0.3.6 on starts the newer version that `peerlink setup` or `peerlink update` installed, so there is no old copy in front of it.
+- Clearer words for the agent, after tests with a small model: it tells you what the other side answered, also after a line that you typed yourself; and after your yes to a message it sends the answer to that person.
 - **Codex on a slow computer:** a typed peerlink line waits up to 12 seconds for a helper that Codex put to sleep (before: 4 seconds, and then "not connected"), and sends its signal again when the first one was missed.
 
 (0.3.5 was tagged, but its release build failed two times, on that wait and on two tests that depended on luck. It was never published: 0.3.6 has everything of it.)
