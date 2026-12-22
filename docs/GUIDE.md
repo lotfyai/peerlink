@@ -180,7 +180,7 @@ steps:
       PEERLINK_HOOK_KEY: <your public key>
       PEERLINK_HOOK_STATUS: ${{ job.status }}
     # One fixed version of peerlink. To update it, change the number.
-    run: npx -y peerlink-cli@0.3.5 hook send --wait 60
+    run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.5.tgz hook send --wait 60
 ```
 
 The step runs peerlink's own sender. It seals the event for your public key on GitHub's computer, so the peerlink server cannot read it. GitHub signs an identity token for each run ([OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)), and your helper checks that it comes from your repository and was made for this URL and this one event. Nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send a status (`PEERLINK_HOOK_STATUS`) and a short text (`PEERLINK_HOOK_TEXT`); a pull request from a fork gets no token from GitHub, so nothing arrives for it. To send a file too, for example a test report, add `--file report.xml` to the last line. `continue-on-error` keeps your job green when the session is closed.
@@ -301,7 +301,7 @@ Every answer of peerlink is short: the result, at most one more line, and at mos
 - **Backups.** A backup does not hold your messages, shared sessions or webhook settings. After you change your keys, make a new backup.
 - **Setup.** If setup finds no agent but one is installed, check that this terminal finds it: `claude --version`, `codex --version`, `agy --version` or `opencode --version`. If a project shares `.claude/settings.local.json` through git, peerlink does not turn itself on there (you can still send from there); to take the file out of git: `git rm --cached .claude/settings.local.json`.
 - **Background work** never keeps the computer awake.
-- **A newer peerlink.** Once a day peerlink asks npm's registry for the newest version; nothing about you is sent. When a newer one is out, you see one line with the command to update, at most once a day, and the same line in `peerlink status`, `peerlink doctor` and `peerlink version`. `PEERLINK_NO_UPDATE_CHECK=1` turns the check off.
+- **A newer peerlink.** `peerlink update` (in a terminal) gets the newest version. Once a day peerlink asks its website for the newest version number (`peerlink-cli.com/latest.json`); nothing about you is sent. When a newer one is out, you see one line with the command to update, at most once a day, and the same line in `peerlink status`, `peerlink doctor` and `peerlink version`. `PEERLINK_NO_UPDATE_CHECK=1` turns the check off.
 - **Uninstall.** After `peerlink uninstall`, your contacts cannot reach you, your webhook URLs stop working, and no backup can bring the account back.
 
 ## Fast commands (no model turn)

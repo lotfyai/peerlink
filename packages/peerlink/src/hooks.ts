@@ -11,7 +11,7 @@ import { projectDir } from "./session-name.ts";
 import { and, answer, facts, failed, step } from "./say.ts";
 import { UserError, type PeerApp } from "./app.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { SETUP_LINE } from "./version.ts";
+import { SETUP_LINE, packageOf } from "./version.ts";
 
 const run = promisify(execFile);
 
@@ -93,12 +93,12 @@ steps:
       PEERLINK_HOOK_KEY: ${key}
       PEERLINK_HOOK_STATUS: \${{ job.status }}
     # One fixed version of peerlink. To update it, change the number.
-    run: npx -y peerlink-cli@${VERSION} hook send --wait 60`;
+    run: npx -y ${packageOf()} hook send --wait 60`;
 }
 
 /** Shell lines that send one sealed event from a script (macOS, Linux, Git Bash). The secret goes in through env, not as an argument. */
 export function sendCommand(url: string, key: string, secret: string): string {
-  return [`export PEERLINK_HOOK_URL='${url}'`, `export PEERLINK_HOOK_KEY='${key}'`, `export PEERLINK_HOOK_SECRET='${secret}'`, `npx -y peerlink-cli@${VERSION} hook send --data '{"event":"test"}'`].join("\n");
+  return [`export PEERLINK_HOOK_URL='${url}'`, `export PEERLINK_HOOK_KEY='${key}'`, `export PEERLINK_HOOK_SECRET='${secret}'`, `npx -y ${packageOf()} hook send --data '{"event":"test"}'`].join("\n");
 }
 
 /** "owner/name" of a GitHub address of a remote (https, ssh, git@), or null. */

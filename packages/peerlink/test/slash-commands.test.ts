@@ -465,6 +465,7 @@ describe("every slash command", () => {
     expect(shownInTerminal("Usage: peerlink hook send --data '<text>'", "peer")).toBe("Usage: peer hook send --data '<text>'");
     // A line for another computer stays as it is: the program there is "npx -y peerlink-cli".
     expect(shown("run: npx -y peerlink-cli@0.3.0 hook send --wait 60", "/peer")).toBe("run: npx -y peerlink-cli@0.3.0 hook send --wait 60");
+    for (const l of ["run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.5.tgz hook send --wait 60", "To update, run in a terminal: peerlink update"]) expect(shown(l, "/peer")).toBe(l);
   }, 240_000);
 
   it("in a turn that another person's message is in, a line for peerlink is answered for the person alone, in the form of the place: \"when it has ended, type it again\"", async () => {

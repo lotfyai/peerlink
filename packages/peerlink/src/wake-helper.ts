@@ -25,7 +25,7 @@ import { windowPid } from "./parent.ts";
 import { startedAt } from "./window.ts";
 import { claudeBin, codexBin, opencodeBin, packageRoot, readRecord, whichBin } from "./install.ts";
 import { answer, done, failed, step, type Row } from "./say.ts";
-import { installService, removeService, serviceHost, serviceState, waitService, type ServiceHost } from "./service-install.ts";
+import { installService, readServiceFile, removeService, serviceHost, serviceProgram, serviceState, waitService, type ServiceHost } from "./service-install.ts";
 import { CAN_WAKE, CODEX_UNTRUSTED, WAKE_PROMPT, canWake } from "./wake.ts";
 import { RUN_ENV, askService, clock, isHeld, loadWake, newWakeId, runDir, runIn, runLineText, runLines, runsNow, serviceInfo, takeEnded, updateWake, type HeldGrant, type RunMark, type WakeAgent, type WakeRecord } from "./wake-store.ts";
 
@@ -101,6 +101,17 @@ export function syncService(forName: string | null = null, host: ServiceHost = s
       return null;
     });
   return syncing;
+}
+
+/**
+ * Setup put a version in place (`app`: its folder). The service's file names the folder of the version before, and setup
+ * deletes that folder: with the old file the system starts a program that is gone, every 30 seconds, for ever (698 times on
+ * the owner's Mac, 2026-12-22). So the old service ends here, and the one of this version starts when a session needs it.
+ */
+export async function refreshService(app: string, host: ServiceHost = serviceHost()): Promise<void> {
+  if (readServiceFile(host) === null) return;
+  await removeService(host);
+  if ((await needed()).needed) await installService(host, serviceProgram(app));
 }
 
 // ------------------------------------------------------------------ the second address of a session

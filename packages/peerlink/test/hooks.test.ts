@@ -130,9 +130,9 @@ describe("event URLs", () => {
     // The other lines that it prints: peerlink's own sender, which seals the event before it leaves the sender's computer.
     const at = lines.findIndex((l) => l === "  Send from a script:") + 1;
     const sendLines = lines.slice(at, at + 4).map((l) => l.trim());
-    expect(sendLines.map((l) => l.replace(/'.*$/, ""))).toEqual(["export PEERLINK_HOOK_URL=", "export PEERLINK_HOOK_KEY=", "export PEERLINK_HOOK_SECRET=", `npx -y peerlink-cli@${VERSION} hook send --data `]);
+    expect(sendLines.map((l) => l.replace(/'.*$/, ""))).toEqual(["export PEERLINK_HOOK_URL=", "export PEERLINK_HOOK_KEY=", "export PEERLINK_HOOK_SECRET=", `npx -y https://peerlink-cli.com/dl/peerlink-cli-${VERSION}.tgz hook send --data `]);
     // (This repository's own program in place of the one from npm, and a home folder of the test: the sender needs no account.)
-    const sent = execFileSync("bash", ["-c", sendLines.join("\n").replace(`npx -y peerlink-cli@${VERSION}`, `"${process.execPath}" "${CLI}"`)], { encoding: "utf8", env: { ...process.env, PEERLINK_HOME: path.join(home, "sender-has-no-account") } });
+    const sent = execFileSync("bash", ["-c", sendLines.join("\n").replace(`npx -y https://peerlink-cli.com/dl/peerlink-cli-${VERSION}.tgz`, `"${process.execPath}" "${CLI}"`)], { encoding: "utf8", env: { ...process.env, PEERLINK_HOME: path.join(home, "sender-has-no-account") } });
     expect(sent).toBe("Sent: the session has the event.\n");
     const sealedEvent = await p.waitEvent((e) => e.meta.kind === "hook" && e.meta.hook_name === "deploy");
     expect(sealedEvent.content).toContain('untrusted_text (raw payload from the sender):\n{"event":"test"}');
@@ -237,8 +237,8 @@ describe("event URLs", () => {
     expect(made).toMatch(/id-token: write[\s\S]*URL: http:\/\/127\.0\.0\.1:\d+\/h\//);
     expect(made).not.toMatch(/[0-9a-f]{64}/);
     // The step runs peerlink's own sender, which seals the event for this person's public key on GitHub's computer.
-    expect(made).toMatch(/PEERLINK_HOOK_KEY: [A-Za-z0-9+/]{43}=\n\s+PEERLINK_HOOK_STATUS: \$\{\{ job\.status \}\}\n\s+# One fixed version of peerlink\. To update it, change the number\.\n\s+run: npx -y peerlink-cli@\S+ hook send --wait 60/);
-    expect(made).toContain(`npx -y peerlink-cli@${VERSION} hook send`);
+    expect(made).toMatch(/PEERLINK_HOOK_KEY: [A-Za-z0-9+/]{43}=\n\s+PEERLINK_HOOK_STATUS: \$\{\{ job\.status \}\}\n\s+# One fixed version of peerlink\. To update it, change the number\.\n\s+run: npx -y https:\/\/peerlink-cli\.com\/dl\/peerlink-cli-\S+\.tgz hook send --wait 60/);
+    expect(made).toContain(`npx -y https://peerlink-cli.com/dl/peerlink-cli-${VERSION}.tgz hook send`);
     expect(made).toContain("continue-on-error: true");
     // The audit's F-H09: the URL is safe to show because the token is checked on this computer; nothing says that it is "no secret".
     expect(made).not.toContain("no secret");

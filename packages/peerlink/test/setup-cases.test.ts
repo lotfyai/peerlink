@@ -278,12 +278,23 @@ describe("folders, updates and the peerlink command", () => {
     expect(await versions()).toEqual([VERSION]);
     // An older version over a newer one: allowed, and said.
     await fs.writeFile(path.join(env.PEERLINK_HOME, "install.json"), JSON.stringify({ ...(await read(path.join(env.PEERLINK_HOME, "install.json"))), version: "99.0.0-rc.1" }));
-    expect((await cli(["setup"], env)).out).toContain(`This computer had peerlink 99.0.0-rc.1. Setup installed the older ${VERSION}. For the newest version, run: npx -y peerlink-cli@next setup\n`);
-    // Setup from the installed copy never sets up its own old files: npm's newest version does it (here a stand-in npx).
+    expect((await cli(["setup"], env)).out).toContain(`This computer had peerlink 99.0.0-rc.1. Setup installed the older ${VERSION}. For the newest version, run: npx -y https://peerlink-cli.com/dl/peerlink-cli-99.0.0-rc.1.tgz setup\n`);
+    // Setup from the installed copy never sets up its own old files: the newest version of the website does it (here a stand-in npx).
     const npx = path.join(tmp, "update", "npx");
     await fs.writeFile(npx, '#!/bin/sh\necho "npx $*"\n', { mode: 0o755 });
-    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup", "--no-anywhere"], { ...env, PEERLINK_NPX: npx })).out).toBe(`${setupLine()} --no-anywhere\n`);
+    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup", "--no-anywhere"], { ...env, PEERLINK_NPX: npx, PEERLINK_TEST_NEWEST: "98.0.0" })).out).toBe(`${setupLine("98.0.0")} --no-anywhere\n`);
   }, 120_000);
+
+  it("an update takes away the background service of the version before, whose folder it deletes", async () => {
+    const env: Record<string, string> = { ...envFor("old-service"), PEERLINK_SERVICE_PLATFORM: "darwin" };
+    env.PEERLINK_SERVICE_HOST = `fake-files:${path.join(env.PEERLINK_HOME!, "..", "mgr")}`;
+    const { installService, readServiceFile, serviceHost } = await import("../src/service-install.ts");
+    const host = serviceHost(env);
+    await installService(host, { node: process.execPath, script: path.join(env.PEERLINK_HOME!, "app", "0.3.0-rc.20", "dist", "service.js") });
+    expect(readServiceFile(host)).toContain("0.3.0-rc.20");
+    expect((await cli(["setup"], env)).code).toBe(0);
+    expect(readServiceFile(host)).toBeNull();
+  }, 60_000);
 
   it("the command names its repair when Node.js or the app folder is gone; doctor finds both, and another peerlink that comes first", async () => {
     const env = envFor("broken");

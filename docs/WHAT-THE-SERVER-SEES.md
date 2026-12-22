@@ -151,9 +151,9 @@ must not need that trust, and where it still does, this page says it:
 To check a GitHub Actions event, your helper asks GitHub for its public keys (`token.actions.githubusercontent.com`), at
 most one time in 5 minutes. GitHub sees that request from your computer. No other webhook makes your computer call anybody.
 
-Once a day, peerlink asks npm's public registry (`registry.npmjs.org`) for its newest version: the same request as any
-`npm install`, with nothing about you in it. npm sees that request from your computer. `PEERLINK_NO_UPDATE_CHECK=1`
-turns it off.
+Once a day, peerlink reads the newest version number from its website (`https://peerlink-cli.com/latest.json`, a public
+file), with nothing about you in the request. The website (at Vercel) sees that request from your computer.
+`PEERLINK_NO_UPDATE_CHECK=1` turns it off.
 
 ## What stays on your own computer
 
