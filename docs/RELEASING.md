@@ -11,7 +11,7 @@ The npm package is `peerlink-cli`; its command is `peerlink`. Releases are publi
 
 npm trusted publisher settings (npmjs.com > peerlink-cli > Settings > Trusted Publisher > GitHub Actions): organization or user `lotfyai`, repository `peerlink`, workflow filename `release.yml`, environment `npm-release`.
 
-While npm has no 0.3: the website is where a release is public. Put the workflow's tarball at `dl/peerlink-cli-<version>.tgz` (each version keeps its own address: npx keeps one copy for each address, for ever), point `/latest` at it, and write the number into `latest.json` (`{"latest": "<version>"}`) LAST: from that moment every peerlink since 0.3.5 says that it is out. Then check on a computer with the version before: `peerlink update`.
+The website carries each release too, beside npm. Put the workflow's tarball at `dl/peerlink-cli-<version>.tgz` (each version keeps its own address: npx keeps one copy for each address, for ever), point `/latest` at it, and write the number into `latest.json` (`{"latest": "<version>"}`) LAST: from that moment every peerlink since 0.3.5 says that it is out. Then check on a computer with the version before: `peerlink update`.
 
 The relay is not part of a release. `.github/workflows/deploy-relay.yml` deploys it when a push to `main` changes `packages/relay`, `packages/protocol`, `pnpm-lock.yaml` or that workflow file, and only while the repository variable `RELAY_DEPLOY` is `true`. Setting the variable starts nothing by itself.
 

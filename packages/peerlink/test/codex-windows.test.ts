@@ -179,9 +179,13 @@ describe("a session without a screen", () => {
       await Promise.all(Array.from({ length: 12 }, (_, i) => new Promise((r) => setTimeout(r, i * 40)).then(() => slow.signal({ event: "TakeHeld" }))));
       expect((await sent).data.status).toBe("delivered");
       await slow.signal({ event: "Stop", session_id: "T-slow" });
+      // First the message itself (when Codex does not take the line, peerlink tries again after 15 seconds), then time
+      // enough for a second one.
+      const lines = async (): Promise<string[]> => (await fs.readFile(log, "utf8").catch(() => "")).split("\n").filter((l) => l.includes("only once"));
+      const t0 = Date.now();
+      while (!(await lines()).length && Date.now() - t0 < 25_000) await new Promise((r) => setTimeout(r, 50));
       await new Promise((r) => setTimeout(r, 2500));
-      const lines = (await fs.readFile(log, "utf8")).split("\n").filter((l) => l.includes("only once"));
-      expect(lines).toHaveLength(1);
+      expect(await lines(), slow.stderr.slice(-2000)).toHaveLength(1);
     } finally {
       await slow.close();
       await from.close();

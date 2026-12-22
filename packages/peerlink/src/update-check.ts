@@ -1,6 +1,6 @@
 // "A newer peerlink is out": the owner's order (2026-12-19), "add version checks to ask users to update peerlink".
-// At most once a day this computer asks peerlink's website (latest.json, a file with the newest version numbers; npm has no
-// 0.3 yet) for the newest version of its own kind (a release reads "latest", a test version "next"), and keeps the answer
+// At most once a day this computer asks peerlink's website (latest.json, a file with the newest version numbers)
+// for the newest version of its own kind (a release reads "latest", a test version "next"), and keeps the answer
 // in ~/.peerlink/update-check.json. Nothing about the person goes with the question: it is the address that setup came from. When a newer version is out, the person
 // sees one line, at most once a day: in the session (never in the model's text), in `peerlink status` and in doctor.
 import { homeFile, readJson } from "./fsutil.ts";

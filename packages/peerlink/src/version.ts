@@ -8,8 +8,8 @@ export const npmTag = (version: string = VERSION): string => (version.includes("
 
 /**
  * peerlink's website, as a package: npm, pnpm, yarn and bun get the newest release there, a browser gets the page.
- * npm's account waits for a hold to end, so npm has no 0.3 yet, and its newest (0.2.6) cannot accept a 0.3 invite: every
- * line that sets up or repairs peerlink takes it from there. (Always with https://: without it, npm reads a package name.)
+ * Every line that sets up or repairs peerlink takes it from there (npm's account was on hold from 19 to 22 December 2026,
+ * when 0.3 came out; npm has the same releases since then). (Always with https://: without it, npm reads a package name.)
  * The address has no version, and npx keeps ONE copy for each address, for ever: the second time it starts the old copy
  * (the owner's Mac got 0.3.1 again a day after 0.3.4, 2026-12-21). So a copy that npx started from this address asks
  * for the newest version first and hands over to it (one-peerlink.ts), and an update names the address with its version.

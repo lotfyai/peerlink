@@ -354,7 +354,7 @@ export async function readChallenge(env: Pick<Env, "IP_HASH_KEY">, text: string)
 export const nextUtcDay = (now = Date.now()): number => (Math.floor(now / 86_400_000) + 1) * 86_400_000;
 
 /**
- * The line that sets up or updates peerlink, in the answers to an older helper. npm does not have 0.3 yet (its account
- * waits for a hold to end) and its newest is 0.2.6, so the line takes the newest release from the website.
+ * The line that sets up or updates peerlink, in the answers to an older helper: the newest release, from peerlink's website
+ * (packages/peerlink/src/version.ts SETUP_LINE).
  */
 export const SETUP_LINE = "npx -y https://peerlink-cli.com setup";
