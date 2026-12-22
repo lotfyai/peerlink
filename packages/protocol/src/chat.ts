@@ -244,8 +244,9 @@ export function chatAppName(host: string, loopback = false): string {
   return `${known ? known[1] : h || "unknown app"} chat`;
 }
 
-/** The row that a session's owner chose for a sender: asked first for each message, always allowed, or "it is me". */
-export type ChatRow = "ask" | "always" | "me";
+/** The row that a session's owner chose for a sender: asked first for each message, read only, always allowed, or "it is me". */
+export type ChatRow = "ask" | "read" | "always" | "me";
+const CHAT_ROWS: readonly unknown[] = ["ask", "read", "always", "me"];
 
 /** What the helper locks for the sign-in page of an address that was made with a row ("peerlink mcp start it's me"). */
 export interface ChatFirst {
@@ -264,7 +265,7 @@ const lockedWords = (addr: string, box: string): (Partial<ChatFirst> & { name?: 
 };
 export function openChatFirst(addr: string, box: string): ChatFirst | null {
   const f = lockedWords(addr, box);
-  return f && typeof f.session === "string" && (f.row === "ask" || f.row === "always" || f.row === "me") ? { session: f.session.slice(0, 40), row: f.row } : null;
+  return f && typeof f.session === "string" && CHAT_ROWS.includes(f.row) ? { session: f.session.slice(0, 40), row: f.row as ChatRow } : null;
 }
 /** The name that the person gave to this connection, or null (then its name comes from the app's host). */
 export function openCalledName(addr: string, box: string): string | null {

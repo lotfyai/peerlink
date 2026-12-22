@@ -8,7 +8,7 @@ const EVERY_DAY: Group = {
     ["message sara: <text>", "write to a session of Sara, or to your own"],
     ["reply <text>", "answer the newest message"],
     ["message sara: <text> @a.png", "a file goes with it (a pasted picture too)"],
-    ["share sara", "Sara can write here (ask, always, me)"],
+    ["share sara", "Sara can write here (ask, read, always, me)"],
     ["unshare sara", "stop it"],
     ["inbox", "what waits for your yes or no"],
     ["status", "this session, now (status all: everything)"],
@@ -30,7 +30,7 @@ const GROUPS = (session: string | null): Group[] => [
     rows: [
       ["invite", "a link to connect with a person (invite off: take it back)"],
       ["accept <link>", "use an invite link"],
-      ["share sara", "Sara can write here (ask, always, me)"],
+      ["share sara", "Sara can write here (ask, read, always, me)"],
       ["unshare sara", "stop it"],
       ["inbox", "a message, or a person, that waits for your yes or no"],
       ["ask sara", "ask for one of Sara's sessions"],

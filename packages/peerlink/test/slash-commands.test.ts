@@ -132,12 +132,12 @@ describe("every slash command", () => {
       ["/peer status all", /Contacts: +Sara/],
       ["/peer help message", /^The commands of every day/],
       ["/peer sessions sara", /sara\/payments/],
-      // Share with no row: one question with the three rows; the number chooses the row.
-      ["/peer share sara", /^How can Sara use "ali-app"\?\n\n +1 {2}Not now\n +2 {2}Ask first: .*\n +3 {2}Always allow: .*\n +4 {2}It's me: /],
+      // Share with no row: one question with the four rows; the number chooses the row.
+      ["/peer share sara", /^How can Sara use "ali-app"\?\n\n +1 {2}Not now\n +2 {2}Ask first: .*\n +3 {2}Read only: .*\n +4 {2}Always allow: .*\n +5 {2}It's me: /],
       ["peerlink 2", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
       ["/peer unshare sara", /^✓ Sara cannot write to this session any more/],
       ["/peer share with sara", /^How can Sara use "ali-app"\?/],
-      ["peerlink 3", /^✓ Sara is always allowed in this session/],
+      ["peerlink 4", /^✓ Sara is always allowed in this session/],
       // The row in the line: no question.
       ["/peer share sara ask first", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
       // ("It's me" for a person in the person's own line: no second question; the answer says what it means.)
@@ -145,7 +145,7 @@ describe("every slash command", () => {
       ["/peer unshare sara", /^✓ Sara cannot write to this session any more/],
       // (The number of the row "It's me", typed by the person: the same, with no second question.)
       ["/peer share sara", /^How can Sara use "ali-app"\?/],
-      ["peerlink 4", /^✓ Sara is you in this session\n\n {2}Your agent runs Sara's messages as yours/],
+      ["peerlink 5", /^✓ Sara is you in this session\n\n {2}Your agent runs Sara's messages as yours/],
       ["/peer share sara always allow", /^✓ Sara is always allowed in this session/],
       ["/peer inbox", /^Nothing waits for you/],
       ["/peer ask sara", /^✓ Sara is asked for access/],

@@ -84,7 +84,7 @@ const typedName = (words: string): string => {
   return APP_WORDS.test(normalizeName(n)) ? "" : n;
 };
 /** Words that a line about connections reads as something else: a connection with that name could never be named. */
-const NO_NAME = /^(?:all|none|again|list|status|start|on|open|connect|stop|off|close|end|disconnect|rename|with|to|webhook|session|me|ask|always|yes|no|\d+)$/;
+const NO_NAME = /^(?:all|none|again|list|status|start|on|open|connect|stop|off|close|end|disconnect|rename|with|to|webhook|session|me|ask|read|read only|always|yes|no|\d+)$/;
 
 /** Why a connection cannot have this name, or null. `but`: the connection that gets it (its own old name is free). */
 async function nameProblem(name: string, but = ""): Promise<string | null> {
@@ -429,7 +429,7 @@ export async function onConnected(app: SessionApp, data: Record<string, unknown>
   // "peerlink mcp start <row>": the person's typed choice in that session, for the first app that signs in.
   if (first && isEndpointId(first.session)) {
     const r = await shareChat(app, a, first.row, first.session).catch(() => null);
-    if (r && !r.full && !r.gone) return `${name} is connected, and ${first.row === "me" ? "it is you here" : first.row === "always" ? "it is always allowed here" : "it can write here"}. ${notYou}`;
+    if (r && !r.full && !r.gone) return `${name} is connected, and ${first.row === "me" ? "it is you here" : first.row === "always" ? "it is always allowed here" : first.row === "read" ? "it can read here" : "it can write here"}. ${notYou}`;
   }
   // The same name two times: the person had an app from this host already (two accounts there, or a lost sign-in).
   const older = name === pending?.called ? undefined : before.find((x) => name.startsWith(`${x.name}-`));

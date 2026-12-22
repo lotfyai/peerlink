@@ -1,22 +1,31 @@
-// What a sender gets in a session that its owner shared with it. The owner chooses one of three rows:
+// What a sender gets in a session that its owner shared with it. The owner chooses one of four rows:
 //
 //   Ask first      another person. Each message waits; the owner sees all of it and says yes or no. The agent gets none
 //                  of it before the owner's yes. This is every share with no grant.
+//   Read only      another person who needs context. Each message is answered at once from this project and this
+//                  conversation. The turn cannot change the project: every edit, every new file and every command that is
+//                  not on the short list of reading commands is refused by the guard, not by the agent's good will.
 //   Always allow   another person who may give work. Everything from that sender is done at once.
 //   It's me        the owner's other computer, other account or own chat app. As "Always allow", and the agent knows that
 //                  its user writes.
 //
-// The two strong rows end when the session ends. One rule holds in every row: nothing from outside changes peerlink's
+// The two strong rows ("Always allow", "It's me") start programs; "Read only" never does. One rule holds in every row: nothing from outside changes peerlink's
 // permissions in a session (app.ts assertUserTurn, guard.mjs).
 import { createHash } from "node:crypto";
 
-/** A strong row. No grant: "Ask first". */
+/** A strong row: its messages give work, and can start programs. */
 export type StrongRow = "always" | "me";
+/** A row that the owner gave, so that messages need no yes. No grant: "Ask first". */
+export type GrantRow = "read" | StrongRow;
+
+/** Is this value of a file, of the network or of a message a row that the owner gave? Anything else is "Ask first". */
+export const isGrantRow = (x: unknown): x is GrantRow => x === "read" || x === "always" || x === "me";
 
 /** The words of the rows: one text for one thing, in every list (a person, a chat app, a request for access). */
 export const ROW_TEXT = {
   notNow: "Not now",
   ask: "Ask first: you say yes or no to each message.",
+  read: "Read only: answers from this project, and changes nothing.",
   always: "Always allow: work and commands at once, in this project only.",
   me: "It's me: runs as your own prompt, on the whole computer.",
   meChat: "It's me: your own chat app, runs as your prompt.",
@@ -29,15 +38,15 @@ export const ROW_TEXT = {
  */
 export const safeFirst = <T extends { then: string }>(rows: readonly T[]): T[] => [...rows.filter((r) => /^not (?:now|yet)\b/i.test(r.then.trim())), ...rows.filter((r) => !/^not (?:now|yet)\b/i.test(r.then.trim()))];
 
-/** A grant of a strong row: given by the owner in that session, for these keys of the sender. */
+/** A grant of a row: given by the owner in that session, for these keys of the sender. */
 export interface Grant {
-  row: StrongRow;
+  row: GrantRow;
   /** When it was given: a message from before it asks first. */
   since: number;
   /** The sender's keys then (see keyMark): other keys end the grant. */
   key: string;
   /**
-   * The helper process that the owner gave it in. A strong row lives as long as that session's helper: a helper that
+   * The helper process that the owner gave it in. A grant lives as long as that session's helper: a helper that
    * starts later for the same session (after a crash, a kill, a new window) does not have it, from its first moment.
    */
   by?: number;
@@ -45,6 +54,7 @@ export interface Grant {
 
 /**
  * What a turn that outside text started may do.
+ *   "read"     a message of a sender with "Read only": the data guard, and no change of any file.
  *   "wait"     a message that asks first, before the owner's yes: the agent has only a fixed line, and does nothing.
  *   "allowed"  a message of one sender with a strong row: done as the owner's prompt, with a few refusals.
  *   "yes"      a message that the owner read and said yes to: the owner's own prompt. Only the one rule holds.
@@ -53,9 +63,10 @@ export interface Grant {
 /**
  * What a turn may do: "wait" (a waiting line, every tool refused), "allowed" (a sender with "Always allow": the strong
  * fences), "me" (every text from a sender with "It's me": the owner's own turn, peerlink adds only the hard rule), "yes"
- * (after the owner's yes: the strong fences), null (the data guard).
+ * (after the owner's yes: the strong fences), "read" (a sender with "Read only": the data guard with no edit at all), null
+ * (the data guard).
  */
-export type TurnAccess = "wait" | "allowed" | "me" | "yes" | null;
+export type TurnAccess = "wait" | "read" | "allowed" | "me" | "yes" | null;
 
 export const keyMark = (c: { sign_pk: string; box_pk: string }): string => createHash("sha256").update(`${c.sign_pk}|${c.box_pk}`).digest("hex").slice(0, 16);
 
@@ -77,7 +88,7 @@ interface Keys {
 export function grantOf(e: { shares: string[]; rows?: Record<string, unknown> } | null | undefined, c: Keys, helper?: number): Grant | null {
   const raw = e?.rows && Object.hasOwn(e.rows, c.code) ? (e.rows[c.code] as Partial<Grant> | null) : null;
   if (!e || !raw || typeof raw !== "object" || !e.shares.includes(c.code)) return null;
-  if ((raw.row !== "always" && raw.row !== "me") || typeof raw.since !== "number" || typeof raw.key !== "string") return null;
+  if (!isGrantRow(raw.row) || typeof raw.since !== "number" || typeof raw.key !== "string") return null;
   if (raw.key !== keyMark(c) || c.key_mismatch || c.key_confirm || c.verified === "unverified") return null;
   // `helper`: the process that asks (a session's helper). A row that another process gave is over.
   if (helper !== undefined && raw.by !== helper) return null;
@@ -85,17 +96,17 @@ export function grantOf(e: { shares: string[]; rows?: Record<string, unknown> } 
 }
 
 /**
- * The strong rows of a session as the guard sees them now (grantOf with the helper that holds the session), and those that
+ * The given rows of a session as the guard sees them now (grantOf with the helper that holds the session), and those that
  * the file still has but that ended: other keys, or another helper (the session ended, or peerlink restarted). Status, the
  * lists and the bar show these, so they never say "always allowed" when the guard asks first.
  */
-export function rowsNow(e: Parameters<typeof grantOf>[0], contacts: readonly Keys[], helper: number | null): { rows: Record<string, { row: StrongRow }>; ended: Array<{ code: string; why: string }> } {
-  const rows: Record<string, { row: StrongRow }> = {};
+export function rowsNow(e: Parameters<typeof grantOf>[0], contacts: readonly Keys[], helper: number | null): { rows: Record<string, { row: GrantRow }>; ended: Array<{ code: string; why: string }> } {
+  const rows: Record<string, { row: GrantRow }> = {};
   const ended: Array<{ code: string; why: string }> = [];
   for (const code of e?.shares ?? []) {
     const raw = e?.rows && Object.hasOwn(e.rows, code) ? (e.rows[code] as Partial<Grant> | null) : null;
     const c = contacts.find((x) => x.code === code);
-    if (!raw || (raw.row !== "always" && raw.row !== "me") || !c) continue;
+    if (!raw || !isGrantRow(raw.row) || !c) continue;
     const g = helper === null ? null : grantOf(e, c, helper);
     if (g) rows[code] = { row: g.row };
     else ended.push({ code, why: grantOf(e, c) === null ? "new keys" : helper === null ? "the session ended" : "peerlink restarted" });
@@ -103,20 +114,20 @@ export function rowsNow(e: Parameters<typeof grantOf>[0], contacts: readonly Key
   return { rows, ended };
 }
 
-/** "always", "me" or "ask": the row of this sender in this session now. */
-export function rowOf(e: { shares: string[]; rows?: Record<string, unknown> } | null | undefined, c: Keys, helper?: number): StrongRow | "ask" {
+/** "read", "always", "me" or "ask": the row of this sender in this session now. */
+export function rowOf(e: { shares: string[]; rows?: Record<string, unknown> } | null | undefined, c: Keys, helper?: number): GrantRow | "ask" {
   return grantOf(e, c, helper)?.row ?? "ask";
 }
 
 /**
- * What one message may start. A strong row counts for everything from its sender that was sent after the row was
+ * What one message may start. A given row counts for everything from its sender that was sent after the row was
  * chosen; a message from before asks first.
  */
-export function accessOfMessage(e: Parameters<typeof grantOf>[0], c: Keys, m: { created_at: number }, helper?: number): { access: TurnAccess; row?: StrongRow; late?: true } {
+export function accessOfMessage(e: Parameters<typeof grantOf>[0], c: Keys, m: { created_at: number }, helper?: number): { access: TurnAccess; row?: GrantRow; late?: true } {
   const g = grantOf(e, c, helper);
   if (!g) return { access: "wait" };
   if (m.created_at <= g.since) return { access: "wait", late: true };
-  return { access: "allowed", row: g.row };
+  return g.row === "read" ? { access: "read", row: "read" } : { access: "allowed", row: g.row };
 }
 
 /**
@@ -127,6 +138,8 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
   if (!turn) return next.access;
   if (next.access === "wait") return turn.access;
   if (turn.access === "wait") return next.access;
+  // "Read only" holds for the whole turn: no other text beside it (another sender, a file, a yes) makes a change possible.
+  if (turn.access === "read" || next.access === "read") return "read";
   // "It's me" holds while every text is of a sender with that row (the owner's own choice, also for two of them: their
   // other computer and their chat app); beside anything else it counts as a strong row ("allowed").
   if (turn.access === "me" && next.access === "me") return "me";
@@ -141,12 +154,12 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
 
 /** What a message's event says it may start (the helper wrote this meta itself: app.ts). */
 export const accessOfMeta = (meta: Record<string, string | undefined>): { access: TurnAccess; code: string | null } => ({
-  access: meta.access === "allowed" ? (meta.row === "me" ? "me" : "allowed") : meta.access === "wait" ? "wait" : meta.access === "yes" ? "yes" : null,
+  access: meta.access === "allowed" ? (meta.row === "me" ? "me" : "allowed") : meta.access === "wait" ? "wait" : meta.access === "yes" ? "yes" : meta.access === "read" ? "read" : null,
   code: meta.kind === "peer" && typeof meta.from_code === "string" ? meta.from_code : null,
 });
 
-/** The row at the end of the words: the long words, and the short ones "ask" and "always" ("share sara always"). */
-const ROW_TAIL = /(?:[\s,]+|^)(?:(?:with|as|for|and)\s+)?(ask(?:\s+(?:me\s+)?first)?|always(?:\s+allow(?:ed)?)?|(?:it'?s|it\s+is|that'?s|this\s+is)\s+me)(?:[\s,]+please)?[.!]*$/i;
+/** The row at the end of the words: the long words, and the short ones "ask", "read" and "always" ("share sara always"). */
+const ROW_TAIL = /(?:[\s,]+|^)(?:(?:with|as|for|and)\s+)?(ask(?:\s+(?:me\s+)?first)?|(?:can\s+)?read(?:(?:[\s-]*only)?(?:\s+(?:access|permission))?)|(?:can\s+)?only\s+read|view[\s-]*only|always(?:\s+allow(?:ed)?)?|(?:it'?s|it\s+is|that'?s|this\s+is)\s+me)(?:[\s,]+please)?[.!]*$/i;
 /**
  * The short word "me" ("share laptop me"): only right after a name. Never after "and", "with", "to" or "for" ("share
  * sara and me" is two people, not "It's me" for sara).
@@ -155,7 +168,7 @@ const ME_TAIL = /(?:[\s,]+|^)me[.!]*$/i;
 const NOT_BEFORE_ME = /(?:^|[\s,])(?:and|with|to|for|as|share|&)$/i;
 
 /** "sara always allow", "laptop it's me", "sara ask first": the names, and the row that the last words say (if any). */
-export function rowWords(rest: string): { names: string; row: StrongRow | "ask" | null } {
+export function rowWords(rest: string): { names: string; row: GrantRow | "ask" | null } {
   const m = ROW_TAIL.exec(rest.trim());
   if (!m) {
     const me = ME_TAIL.exec(rest.trim());
@@ -165,11 +178,11 @@ export function rowWords(rest: string): { names: string; row: StrongRow | "ask" 
   const w = m[1]!.toLowerCase();
   // "sara, not always allow": a negation before the words is no choice of that row.
   if (/(?:^|\s)(?:not|never|no|without|don'?t|مش|بدون)$/i.test(rest.trim().slice(0, m.index).trim())) return { names: rest.trim(), row: null };
-  return { names: rest.trim().slice(0, m.index).trim(), row: w.startsWith("ask") ? "ask" : w.startsWith("always") ? "always" : "me" };
+  return { names: rest.trim().slice(0, m.index).trim(), row: w.startsWith("ask") ? "ask" : /read|view/.test(w) ? "read" : w.startsWith("always") ? "always" : "me" };
 }
 
 /** The words for a row in a list or a line. */
-export const rowLabel = (r: StrongRow | "ask"): string => (r === "always" ? "Always allow" : r === "me" ? "It's me" : "Ask first");
+export const rowLabel = (r: GrantRow | "ask"): string => (r === "read" ? "Read only" : r === "always" ? "Always allow" : r === "me" ? "It's me" : "Ask first");
 
 /** All that the model gets of a message that waits for the owner's yes (beside its line with the name and the id). */
 export const WAIT_FOR_MODEL =

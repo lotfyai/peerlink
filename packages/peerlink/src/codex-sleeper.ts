@@ -375,12 +375,16 @@ function isLoop(pid: number): boolean {
   }
 }
 
+/** How long a typed command waits for a helper that wakes. (Its hook has 20 seconds; a slow computer needs 5 and more.) */
+const WAKE_MS = 12_000;
+
 /**
  * Wake the helper of the Codex session that this hook runs in, for a command that the person typed there. Its own Codex
  * process comes first; when one Codex process has several windows, the one in the same folder. true: it runs and its
- * hooks' mark is there. false: this session has no sleeping helper (it was open before peerlink came).
+ * hooks' mark is there. false: this session has no sleeping helper (it was open before peerlink came), or it did not
+ * start in time (then its marks stay while it starts: the guard must work in that conversation from its first message).
  */
-export async function wakeCodex(thread: string, cwd: string, waitMs = 4000): Promise<boolean> {
+export async function wakeCodex(thread: string, cwd: string, waitMs = WAKE_MS): Promise<boolean> {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(thread)) return false;
   if (awakeHelper(thread)) return true;
   const real = async (d: string): Promise<string> => {
@@ -411,11 +415,20 @@ export async function wakeCodex(thread: string, cwd: string, waitMs = 4000): Pro
     // Before it runs: from here on peerlink's hooks (the guard too) work in this conversation.
     await fs.writeFile(runFile(`t-${thread}`), `${s.pid}\n`, { mode: 0o600 });
     const ok = s.pipe ? await ping(s.pipe) : signal(s.pid);
+    let again = Date.now() + 1000;
     if (ok)
       for (const end = Date.now() + waitMs; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) {
         if (existsSync(runFile(`h-${s.pid}.json`))) return true;
         if (!pidAlive(s.pid)) break;
+        // (A shell can miss a signal that comes just before it waits for its next line. Once more, and only while it is
+        // still the loop: the signal would end the program that the loop becomes.)
+        if (!s.pipe && Date.now() >= again) {
+          if (!existsSync(runFile(`i-${s.pid}`)) && isLoop(s.pid)) signal(s.pid);
+          again = Date.now() + 1000;
+        }
       }
+    // It starts, and needs longer than this wait: its marks stay, and no other helper wakes in its place.
+    if (ok && pidAlive(s.pid) && (s.pipe !== null || !isLoop(s.pid))) return false;
     for (const f of [`t-${thread}`, `w-${s.pid}`]) await fs.rm(runFile(f), { force: true }).catch(() => {});
   }
   return false;

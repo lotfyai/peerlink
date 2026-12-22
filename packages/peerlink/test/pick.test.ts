@@ -115,12 +115,12 @@ describe("a number answers only the list that the person saw (SEL-007, SEL-008)"
     expect(payments.events.concat(web.events).some((e) => e.content === "from list A")).toBe(false);
   }, 60_000);
 
-  it("the agent's tool call makes the three rows for a share: the person's number opens nothing", async () => {
+  it("the agent's tool call makes the four rows for a share: the person's number opens nothing", async () => {
     const before = JSON.stringify(await shares());
     await type(app, "message");
-    // (Three rows and "Not now": ux-owner's fourth row.)
-    expect((await app.call("command", { args: "share with sara" })).data.choose.options).toHaveLength(4);
-    for (const n of ["1", "2", "3", "4"]) expect(await type(app, n)).toMatch(/^✗ A number does not choose a row of your agent's list/);
+    // (Four rows and "Not now".)
+    expect((await app.call("command", { args: "share with sara" })).data.choose.options).toHaveLength(5);
+    for (const n of ["1", "2", "3", "4", "5"]) expect(await type(app, n)).toMatch(/^✗ A number does not choose a row of your agent's list/);
     expect(JSON.stringify(await shares())).toBe(before);
   }, 60_000);
 

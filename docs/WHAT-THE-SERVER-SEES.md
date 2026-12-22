@@ -60,7 +60,7 @@ The locked name is the one sealed text that this part keeps at the server: witho
 not show you the name of a closed session. No question, no answer and no file is in this list.
 
 What the relay learns, and does not store: while a window is closed and peerlink's background service holds that session
-for a chat app (only with Always allow or It's me), the relay sees that a second connection of your account holds that
+for a chat app (with Read only, Always allow or It's me), the relay sees that a second connection of your account holds that
 session for these chat apps, with a state word (opens, opening, works, done). It keeps this in memory only, while that
 connection is online, and never sees text, names, rows or folders in it. A chat app's call can wait up to 45 seconds for
 your session: the relay counts that waiting time as object time of the month.

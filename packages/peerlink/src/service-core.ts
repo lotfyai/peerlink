@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { checkBinding, fromB64, fromUtf8, originOf, randomInstanceId, toB64, ulid, utf8, type DropReason, type Envelope, type PeerMsgPlain, type ReceiptPlain, type ReceiptState } from "@peerlink/protocol";
 import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm } from "@peerlink/protocol/sodium";
+import { isGrantRow } from "./access.ts";
 import { testNumber, homeFile, pidAlive } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
 import { loadState, sessionState, type Contact } from "./store.ts";
@@ -164,7 +165,7 @@ export const keyMark = (c: { sign_pk: string; box_pk: string }): string => creat
 
 /** Is this grant good for this contact and this message? The same checks as access.ts grantOf, with no helper. */
 export function grantHolds(g: HeldGrant | undefined, c: Contact, createdAt: number): boolean {
-  if (!g || (g.row !== "always" && g.row !== "me")) return false;
+  if (!g || !isGrantRow(g.row)) return false;
   if (c.blocked || c.key_mismatch || c.key_confirm || c.verified === "unverified") return false;
   if (g.key !== keyMark(c)) return false;
   // A message from before the row was chosen asks first, so it cannot open a closed session (access.ts accessOfMessage).
@@ -461,7 +462,7 @@ export class WakeService {
   /** Has this chat app a strong row of the record, chosen before its message? */
   private chatGrant(h: Held, app: { id: string; key: string }, at: number): boolean {
     const g = h.rec.grants[`mcp:${app.id}`];
-    return Boolean(g && (g.row === "always" || g.row === "me") && at > g.since && (!this.d.chatKeyMark || g.key === this.d.chatKeyMark(app)));
+    return Boolean(g && isGrantRow(g.row) && at > g.since && (!this.d.chatKeyMark || g.key === this.d.chatKeyMark(app)));
   }
 
   /** A chat app's message, routed here by the server for an app that this connection named (chat_hold). */

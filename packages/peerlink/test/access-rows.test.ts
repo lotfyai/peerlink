@@ -1,4 +1,4 @@
-// The three rows for a sender of a shared session: "Ask first" (each message waits for the owner's yes, and the agent
+// The rows for a sender of a shared session: "Ask first" (each message waits for the owner's yes, and the agent
 // gets none of it before), "Always allow" and "It's me" (everything from that sender is done at once). And the one hard
 // rule: nothing from outside changes peerlink's permissions in a session.
 // Real helpers against a local relay, with access control on and without the test default (the data guard).
@@ -512,10 +512,10 @@ describe("three people, one shared session", () => {
     }
   });
 
-  it("ACCESSKIND-001, 002, 013: share with no row asks one question with the three rows; row 1 is Ask first; the lists say the row", async () => {
+  it("ACCESSKIND-001, 002, 013: share with no row asks one question with the four rows; row 1 is Ask first; the lists say the row", async () => {
     const list = await types(shop, "share with eve");
     expect(list).toBe(
-      'How can Eve use "shop"?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands at once, in this project only.\n    4  It\'s me: runs as your own prompt, on the whole computer.\n\n  Type its number: peerlink 2',
+      'How can Eve use "shop"?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Read only: answers from this project, and changes nothing.\n    4  Always allow: work and commands at once, in this project only.\n    5  It\'s me: runs as your own prompt, on the whole computer.\n\n  Type its number: peerlink 2',
     );
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
     expect(await types(shop, "2")).toBe("✓ Eve can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare eve");
@@ -541,12 +541,12 @@ describe("three people, one shared session", () => {
     // A chat app's address is never the agent's (M4 of the sixth review): no question either, only the line that the owner types.
     for (const args of ["mcp start it's me", "mcp start ask first"]) expect([(await tool(shop, args)).data.status, (await tool(shop, args)).data.confirm_id], args).toEqual(["not_done", undefined]);
     // With no row the agent only gets the list of the rows. Nothing changes.
-    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["not now share", "share sara ask first", "share sara always allow", "share sara it's me"]);
+    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["not now share", "share sara ask first", "share sara read only", "share sara always allow", "share sara it's me"]);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // A row of that list by its number (the agent says "type peerlink 2"): no row of it is given by a number, the agent
     // made the list (SEL-007). The answer names the words of each row.
     await stop(shop);
-    expect(await types(shop, "2")).toBe("✗ A number does not choose a row of your agent's list\n\n  To choose one, type its words:\n    peerlink not now share\n    peerlink share sara ask first\n    peerlink share sara always allow\n    peerlink share sara it's me");
+    expect(await types(shop, "2")).toBe("✗ A number does not choose a row of your agent's list\n\n  To choose one, type its words:\n    peerlink not now share\n    peerlink share sara ask first\n    peerlink share sara read only\n    peerlink share sara always allow\n    peerlink share sara it's me");
     expect(await types(shop, "1")).toMatch(/^✗ A number does not choose a row of your agent's list/);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // The owner's own sentence: the share happens, as "Ask first". A strong row needs its words in the sentence.

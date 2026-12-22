@@ -294,6 +294,18 @@ const endpointOf = async (thread: string) =>
   Object.values((JSON.parse(await fs.readFile(path.join(home, "endpoints.json"), "utf8")) as { byDir: Record<string, { name: string; shares: string[]; parked?: number; convs?: string[] }> }).byDir).find((e) => e.convs?.includes(thread));
 const asleep = () => wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
 
+it("a slow computer: the helper needs five seconds to start, and the typed command still finds it", async () => {
+  const c = new Codex("01a2837a-2bfe-7ea3-8526-0000000000f1", await folder("slow"));
+  await c.hello();
+  await asleep();
+  // (Stopped: it takes the signal only when it goes on, as a computer that has no time for it.)
+  process.kill(c.p.pid!, "SIGSTOP");
+  spawn("/bin/sh", ["-c", `sleep 5; kill -CONT ${c.p.pid}`], { stdio: "ignore" });
+  expect(c.wake()).toBe(true);
+  expect(await names(/^t-/)).toEqual([`t-${c.thread}`]);
+  await c.close();
+}, 60_000);
+
 it("access belongs to one conversation: a new one sleeps and nobody can reach it, the shared one wakes when it opens again, also after another had the folder", async () => {
   const dir = await folder("shared");
   const start = (c: Codex, source: string) => c.hook(["signal.mjs", "SessionStart"], { hook_event_name: "SessionStart", source });

@@ -6,7 +6,7 @@ runs on your computer for it, and how you stop it.
 
 ## When it happens
 
-Only for a sender that has one of the two strong rows in that session: **Always allow** or **It's me**. That is a person,
+Only for a sender that has **Read only**, **Always allow** or **It's me** in that session. That is a person,
 your own session on another computer, or a chat app (your phone: see "From the phone" below). A sender with **Ask first**
 gets the answer "closed" at once, and so does everybody else. Nothing starts for them.
 
@@ -120,7 +120,7 @@ Your own prompt does not start in that time. What each agent does there, tried w
 
 ## From the phone (a chat app)
 
-A chat app with "It's me" or "Always allow" in a session (`peerlink share with claude chat it's me`) opens that session
+A chat app with "It's me", "Always allow" or "Read only" in a session (`peerlink share with claude chat it's me`) opens that session
 while its window is closed, exactly as a person does. The list in the chat app says `closed, opens when you write`; after
 the message, `opening`, then `works`, then `done`. The answer waits for the chat app, also when you ask in a new chat
 conversation ("is it done?"), until the chat app read it or 24 hours passed. **These answers are in the memory of the

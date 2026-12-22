@@ -1,19 +1,20 @@
 // A chat app as a sender in a session's share list. A connected chat app reaches no session; the person shares a session
-// with it in that session, by the same line as for a person ("peerlink share with claude chat"), with one of the three rows:
+// with it in that session, by the same line as for a person ("peerlink share with claude chat"), with one of the four rows:
 //
 //   Ask first      each message of the chat app waits for the person's yes
+//   Read only      the chat app gets answers from this project at once, and changes nothing
 //   Always allow   the chat app may give work: done at once
 //   It's me        the person's own chat app: runs as the person's own prompt, with no peerlink block
 //
 // In endpoints.json a session's chat apps stand beside its people (`chats`: app ids), and the row of each is in the same
 // `rows` map as for a person, under the code that a chat app has as a sender ("mcp:<app id>"). A chat app is a sender of
-// the code of the three rows (access.ts): its grant is made and read by the same functions as a person's (grantOf,
+// the code of the rows (access.ts): its grant is made and read by the same functions as a person's (grantOf,
 // accessOfMessage), with the hash of the app's key in the place of a person's keys. So a new connection (a new key) gets
 // no row, and a strong row ends with the helper that the person gave it in.
 //
 // One hard rule: nothing from a chat app changes who has access. Only the person does, by a line that they type.
 import { chatFolder, chatKeyHash, chatNameTag, fromB64, lockChatName, type ChatRow } from "@peerlink/protocol";
-import { ROW_TEXT, accessOfMessage, grantOf, keyMark, rowLabel, rowWords, type Grant, type StrongRow } from "./access.ts";
+import { ROW_TEXT, accessOfMessage, grantOf, keyMark, rowLabel, rowWords, isGrantRow, type Grant, type GrantRow } from "./access.ts";
 import { UserError, nameMatches } from "./app.ts";
 import { chatApps, chatCode, usedChat, type Connected } from "./chat-store.ts";
 import { allEndpoints, endpointById, folderGone, isEndpointId, updateEndpoint, type Endpoint } from "./endpoints.ts";
@@ -56,12 +57,12 @@ export async function chatGrant(session: string, code: string, helper?: number):
   return a ? chatGrantOf(await endpointById(session), a, helper) : null;
 }
 
-/** What one message of a chat app may start (access.ts accessOfMessage): "allowed" under a strong row that was chosen before it, else "wait". */
-export async function chatAccess(session: string, code: string, at: number, helper?: number): Promise<{ access: "wait" | "allowed"; row?: StrongRow }> {
+/** What one message of a chat app may start (access.ts accessOfMessage): "read" or "allowed" under a row that was chosen before it, else "wait". */
+export async function chatAccess(session: string, code: string, at: number, helper?: number): Promise<{ access: "wait" | "read" | "allowed"; row?: GrantRow }> {
   const a = (await chatApps()).find((x) => chatCode(x.id) === code);
   const e = a ? await endpointById(session) : null;
   const r = a && e ? accessOfMessage(asSenders(e), chatKeys(a), { created_at: at }, helper) : null;
-  return r?.access === "allowed" && r.row ? { access: "allowed", row: r.row } : { access: "wait" };
+  return (r?.access === "allowed" || r?.access === "read") && r.row ? { access: r.access, row: r.row } : { access: "wait" };
 }
 
 // ---------------------------------------------------------------- the name that a chat app has for a session
@@ -167,10 +168,10 @@ export async function reachOf(a: Connected, here?: { session: string; helper: nu
 async function wakeAfterShare(app: SessionApp, endpoint: string, code: string, row: ChatRow, was: unknown): Promise<void> {
   try {
     const w = await import("./wake-helper.ts");
-    if (row === "always" || row === "me") {
+    if (row !== "ask") {
       await w.noteGrants(endpoint, app.agentOfNow);
       await w.syncService(null);
-    } else if (was === "always" || was === "me") await app.strongRowLost(endpoint, [code]);
+    } else if (isGrantRow(was)) await app.strongRowLost(endpoint, [code]);
   } catch {
     /* the background service reads the rows again at its next sync */
   }
@@ -291,6 +292,8 @@ export async function dropUnknownChats(): Promise<void> {
 export function sharedSay(name: string, row: ChatRow, later = false, closed: "opens" | "ends" = "ends"): string {
   const stop = step("stop it", cmd(`unshare ${name}`));
   const whileClosed = closed === "opens" ? ", also while the window is closed" : "";
+  // (Also when the chat app is another person's: the words are true for both.)
+  if (row === "read") return answer(done(`${name} can read in this session`), { notes: [`It gets answers from this project, and changes nothing.`], next: stop });
   if (row === "always") return answer(done(`${name} is always allowed in this session`), { notes: [`Its commands run at once${whileClosed}.`], next: stop });
   if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Its messages run as your own prompts${whileClosed}.`], next: stop });
   return answer(done(`${name} can write to this session`), { notes: [later ? "The server hears it when this computer is online." : "Ask first: each message waits for your yes."], next: stop });
@@ -299,7 +302,7 @@ export function sharedSay(name: string, row: ChatRow, later = false, closed: "op
 /** The risk of a strong row for a chat app (audit F-02): the chat's model can write by itself. One plain sentence. */
 export const CHAT_RISK = "Always allow and It's me also run what the chat's model sends by itself.";
 
-/** The three rows as one list, with the words for a chat app: the person chooses (a row number, or the list of the agent). */
+/** The rows as one list, with the words for a chat app: the person chooses (a row number, or the list of the agent). */
 export function rowChoice(session: string, names: string[]): Record<string, unknown> {
   const question = `How can ${and(names)} use "${session}"?`;
   const who = names.join(", ");
@@ -311,6 +314,7 @@ export function rowChoice(session: string, names: string[]): Record<string, unkn
       options: [
         { label: ROW_TEXT.notNow, then: "not now share" },
         { label: ROW_TEXT.ask, then: `share ${who} ask first` },
+        { label: ROW_TEXT.read, then: `share ${who} read only` },
         { label: ROW_TEXT.always, then: `share ${who} always allow` },
         { label: ROW_TEXT.meChat, then: `share ${who} it's me` },
       ],
@@ -319,11 +323,13 @@ export function rowChoice(session: string, names: string[]): Record<string, unkn
 }
 
 const rowQuestion = (name: string, session: string, row: ChatRow): string =>
-  row === "always"
-    ? `Always allow ${name} in "${session}"? Its commands then run at once.`
-    : row === "me"
-      ? `Is ${name} you in "${session}"? Its messages then run as your own prompts.`
-      : `Share "${session}" with ${name}? Each of its messages waits for your yes.`;
+  row === "read"
+    ? `Let ${name} read "${session}"? It then gets answers at once, and changes nothing.`
+    : row === "always"
+      ? `Always allow ${name} in "${session}"? Its commands then run at once.`
+      : row === "me"
+        ? `Is ${name} you in "${session}"? Its messages then run as your own prompts.`
+        : `Share "${session}" with ${name}? Each of its messages waits for your yes.`;
 
 export const NONE_CONNECTED = (): string => answer(failed("No chat app is connected yet"), { next: step("connect one", cmd("mcp start")) });
 
@@ -479,7 +485,7 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
   // share
   const names = n.apps.map((a) => a.name);
   if (!ep) return { rest: back, result: { say: `Type this in the session that ${and(names)} must reach.` } };
-  // No row said: the person chooses one of the three. The list changes nothing. A list that the agent's call made cannot
+  // No row said: the person chooses one of the rows. The list changes nothing. A list that the agent's call made cannot
   // give a strong row by its number (pick.ts), unless the person's own prompt asked for this share.
   if (!said.row) {
     const r = rowChoice(ep.name, names);

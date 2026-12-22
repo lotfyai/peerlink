@@ -7,11 +7,11 @@
 import { NO, plainWords } from "./answer.ts";
 import { normalizeName } from "./names.ts";
 import { unwrapPastes } from "./paste.ts";
-import { rowWords } from "./access.ts";
+import { isGrantRow, rowWords, type GrantRow } from "./access.ts";
 
 export type Act = "open" | "accept" | "files" | "unblock" | "webhook" | "mcp";
 /** The row that a call asks for (access.ts). */
-export type WishRow = "ask" | "always" | "me";
+export type WishRow = "ask" | GrantRow;
 /**
  * `who`: the names or links that must be in the prompt, each one exactly. A share ("open", also of a chat app) and "mcp"
  * ALWAYS say the row of the call: the type has no form without it, so no caller can forget it again (M4 of the sixth
@@ -78,7 +78,7 @@ export function wishes(said: string, wish: Wish, people: readonly string[] = [])
   const row = "row" in wish ? (wish.row ?? null) : null;
   // "لو سمحت" is "please"; "لو" alone is "if".
   line = line.replace(/لو سمحت[ي]?/g, " ");
-  // "share with sara, always allow": the row in the person's own words. A strong row needs them: with no row in the
+  // "share with sara, always allow": the row in the person's own words. A row that needs no yes needs them: with no row in the
   // prompt, only "Ask first" is what the person asked for. "mcp start <row>" also shares this session with the first app:
   // every row of it needs the person's own row words ("start mcp" connects, and shares nothing).
   if (act === "open" || act === "mcp") {
@@ -86,7 +86,7 @@ export function wishes(said: string, wish: Wish, people: readonly string[] = [])
     if (said.row && said.names) {
       if (row !== said.row) return false;
       line = said.names;
-    } else if (row === "always" || row === "me" || (act === "mcp" && row !== null)) return false;
+    } else if (isGrantRow(row) || (act === "mcp" && row !== null)) return false;
   }
   if (!line || line.length > 200) return false;
   if (/[?؟？]/.test(line) && !ASKS.test(line)) return false;

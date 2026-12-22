@@ -30,7 +30,7 @@ export function paint(hex, text) {
 //   - A green dot is online and shared with somebody; online and "not shared" has a gray dot. Every other state has
 //     its own sign and its word, so nothing depends on the color.
 //   - The names after the dot are the people who can write to this session. A strong row always has its own word
-//     ("sara always", "laptop is you"); with one in the line, a sender who is asked first has "ask first" too.
+//     ("sara read only", "omar always", "laptop is you"); with one in the line, a sender who is asked first has "ask first" too.
 //   - One thing that happens, in at most three words. Its person is the last name of the list, so no name stands two
 //     times; a person who cannot write here stands with the word ("ali read").
 //   - Longer than 40 signs: a good thing goes (in a session that is not shared it first loses the name of its person);
@@ -47,6 +47,8 @@ export const BAR_NAME = 12;
 export const BAR_GOOD_MS = 10 * 60_000;
 export const BAR_WAIT_MS = 60 * 60_000;
 
+/** The rows that a session's owner gave to a sender (access.ts isGrantRow). Any other value: asked first. */
+const GIVEN = new Set(["read", "always", "me"]);
 /** The sign and the word of a state. Online has no word. */
 const BAR_STATE = { online: ["●", ""], connecting: ["○", "connecting"], lost: ["○", "reconnecting"], failed: ["✗", "not connected"], off: ["–", "off"] };
 
@@ -161,9 +163,9 @@ export function barModel({ ep = null, contacts = [], state = null, live = null, 
   // A strong row only as the helper of this session checked it (the rows code: rowsNow / chatRowOf, in run/state-<id>.json):
   // never worked out here from endpoints.json. No live helper: no strong row (it ended with its helper).
   const checked = live && typeof live === "object" && live.rows && typeof live.rows === "object" ? live.rows : {};
-  const row = (code) => (Object.hasOwn(checked, code) && (checked[code] === "always" || checked[code] === "me") ? checked[code] : null);
+  const row = (code) => (Object.hasOwn(checked, code) && GIVEN.has(checked[code]) ? checked[code] : null);
   for (const code of Array.isArray(ep?.shares) ? ep.shares : []) if (typeof code === "string" && !contact(code)?.blocked) senders.push({ name: nameOf(code), row: row(code) });
-  const strongRow = (r) => (r === "always" || r === "me" ? r : null);
+  const strongRow = (r) => (GIVEN.has(r) ? r : null);
   for (const a of apps) {
     const name = barName(a.name);
     if (name && name !== thing?.app && !senders.some((x) => x.name === name)) senders.push({ name, row: typeof a.id === "string" ? row(`mcp:${a.id}`) : strongRow(door?.row) });
@@ -189,10 +191,10 @@ export function chatDoor(ep, state, now = Date.now()) {
   return { apps, fresh: fresh ? { name: fresh.name, at: Number(fresh.at) } : null };
 }
 
-/** "5 people (2 always, 1 is you)": the senders as a number, with every strong row counted. */
+/** "5 people (1 read only, 2 always, 1 is you)": the senders as a number, with every given row counted. */
 function counted(senders) {
   const n = (row) => senders.filter((x) => x.row === row).length;
-  const strong = [n("always") ? `${n("always")} always` : "", n("me") ? `${n("me")} is you` : ""].filter(Boolean).join(", ");
+  const strong = [n("read") ? `${n("read")} read only` : "", n("always") ? `${n("always")} always` : "", n("me") ? `${n("me")} is you` : ""].filter(Boolean).join(", ");
   return `${senders.length} ${senders.length === 1 ? "person" : "people"}${strong ? ` (${strong})` : ""}`;
 }
 
@@ -206,7 +208,7 @@ export function barParts(model, room = BAR_ROOM) {
   if (model.state !== "online") return { sign, state: model.state, who: word, quiet: model.state === "off", thing: null };
   const { senders, thing } = model;
   const strong = senders.filter((x) => x.row);
-  const label = (x) => (x.row === "me" ? `${x.name} is you` : x.row === "always" ? `${x.name} always` : strong.length ? `${x.name} ask first` : x.name);
+  const label = (x) => (x.row === "me" ? `${x.name} is you` : x.row === "always" ? `${x.name} always` : x.row === "read" ? `${x.name} read only` : strong.length ? `${x.name} ask first` : x.name);
   const forms = [];
   const fits = (f) => signs(barText(f)) <= room;
   // `form`: "full" (a person who is not in the list stands with the word), "word" (the word alone), "short" (the short

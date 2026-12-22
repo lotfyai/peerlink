@@ -251,6 +251,7 @@ describe("contacts vs session access", () => {
     expect(req.data.choose.options.map((o: { label: string; then: string }) => [o.label, o.then])).toEqual([
       ["Not now", "not now inbox"],
       ["Ask first: you say yes or no to each message.", "share omar ask first"],
+      ["Read only: answers from this project, and changes nothing.", "share omar read only"],
       ["Always allow: work and commands at once, in this project only.", "share omar always allow"],
       ["It's me: runs as your own prompt, on the whole computer.", "share omar it's me"],
       ["No: do not share", "deny omar"],

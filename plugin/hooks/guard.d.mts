@@ -67,6 +67,8 @@ export function makesProgramName(command: unknown): boolean;
 export function peerlinkLineWhy(command: unknown, cwd?: string, ps?: boolean): string | null;
 export function readingLine(command: unknown, ps?: boolean): boolean;
 export function yesTurnRuns(from: string): { permissionDecision: string; permissionDecisionReason: string };
+/** The refusal in a turn of a sender with "Read only", with what the agent does instead. */
+export function readTurnOnly(from: string): { permissionDecision: string; permissionDecisionReason: string };
 export function programByPattern(command: unknown): boolean;
 export function reachesPeerlinkPlace(command: unknown, cwd?: string): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;

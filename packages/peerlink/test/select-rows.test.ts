@@ -170,7 +170,7 @@ describe("SEL-021: commands with no name", () => {
 });
 
 describe("SEL-009, SEL-018: a person who asks for access", () => {
-  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands at once, in this project only.\n    4  It\'s me: runs as your own prompt, on the whole computer.\n    5  No: do not share';
+  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Read only: answers from this project, and changes nothing.\n    4  Always allow: work and commands at once, in this project only.\n    5  It\'s me: runs as your own prompt, on the whole computer.\n    6  No: do not share';
   const asks = async () => {
     expect(await typed(desk, "/peer ask anna for access")).toMatch(/anna is asked for access/);
     await until(() => json(annaHome, "state.json"), (s) => (s.requests_in ?? []).some((r: { state: string }) => r.state === "pending"));
@@ -187,7 +187,7 @@ describe("SEL-009, SEL-018: a person who asks for access", () => {
     expect((await typed(anna, "/peer deny")).replace(HINT, "")).toBe("Say no to whom?\n\n    1  Nobody: change nothing\n    2  sarah: do not share");
     // The row "It's me" is the person's own choice: it is done, with no second question.
     await typed(anna, "/peer inbox");
-    expect(await typed(anna, "/peer 4")).toMatch(/^✓ sarah is you in this session\n/);
+    expect(await typed(anna, "/peer 5")).toMatch(/^✓ sarah is you in this session\n/);
     expect((await json(annaHome, "state.json")).requests_in.at(-1).state).toBe("allowed");
     await typed(anna, "/peer unshare sarah");
   }, 60_000);
@@ -217,6 +217,6 @@ describe("SEL-009, SEL-018: a person who asks for access", () => {
     expect(Object.keys(ep.rows ?? {})).toEqual([]);
     // The person's "No" row.
     await typed(anna, "/peer inbox");
-    expect(await typed(anna, "/peer 5")).toMatch(/^✓ sarah gets no access/);
+    expect(await typed(anna, "/peer 6")).toMatch(/^✓ sarah gets no access/);
   }, 60_000);
 });

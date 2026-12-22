@@ -24,13 +24,14 @@ Who can write to a session:
 - A chat app reaches only the sessions that you share with it. A webhook reaches only the session where you made it.
 - Nothing from outside changes who has access: no message, no chat app and no webhook.
 
-When you share a session, you choose one of three rows for the sender:
+When you share a session, you choose one of four rows for the sender:
 
 - **Ask first:** you say yes or no to each message. Your agent gets none of it before your yes.
-- **Always allow:** work and commands at once, in this project only. On macOS each command runs in the system's sandbox, which refuses your home folders, keys and other projects. On Windows, Linux (for now), and in Codex, OpenCode and Antigravity, a contact's commands wait for your yes.
+- **Read only:** your agent answers at once from this project, and changes nothing. The sender can get every normal file of the project, never secret files.
+- **Always allow:** work and commands at once, in this project only. On macOS each command runs in the system's sandbox, which refuses your home folders, keys and other projects. On Windows, Linux (for now), and in Codex, OpenCode and Antigravity, a contact's commands wait for your yes, except plain ones that only read the project. Your agent's own permission questions can still come.
 - **It's me:** runs as your own prompt, on the whole computer. Choose it only for yourself.
 
-With Always allow or It's me, a closed Claude Code or Codex session opens by itself for a message. The computer must be on and awake.
+With Read only, Always allow or It's me, a closed Claude Code or Codex session opens by itself for a message. The computer must be on and awake.
 
 Honest limits:
 

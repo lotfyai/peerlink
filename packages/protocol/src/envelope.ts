@@ -254,8 +254,8 @@ export interface ControlPlain extends BoundFields {
    * A share notice without it takes it away. Never shown to a person or a model.
    */
   wake?: string;
-  /** share: the row that the owner chose for me there ("always": always allow, "me": it is the owner themselves). None: the owner is asked first. */
-  access?: "always" | "me";
+  /** share: the row that the owner chose for me there ("read": read only, "always": always allow, "me": it is the owner themselves). None: the owner is asked first. */
+  access?: "read" | "always" | "me";
 }
 
 export type PeerPlain = PeerMsgPlain | KeyChangePlain | ControlPlain;

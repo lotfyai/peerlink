@@ -361,7 +361,7 @@ async function main() {
           from: state.from || from,
           exposed: state.exposed === true,
           hook: typeof state.hook === "string" ? state.hook : null,
-          ...(["wait", "allowed", "me", "yes"].includes(state.access) ? { access: state.access } : {}),
+          ...(["wait", "read", "allowed", "me", "yes"].includes(state.access) ? { access: state.access } : {}),
           // (The helper's number of this turn, for other programs that read the guard file.)
           ...(typeof state.turn === "number" ? { turn: state.turn } : {}),
         });

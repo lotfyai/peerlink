@@ -206,10 +206,10 @@ describe("connect one time", () => {
 });
 
 describe("share a session with the chat app", () => {
-  it("share: the three rows", async () => {
+  it("share: the four rows", async () => {
     const say = await typed(shop, "share with claude chat");
     expect(say).toBe(
-      'How can claude chat use "shop"?\n\n  Always allow and It\'s me also run what the chat\'s model sends by itself.\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands at once, in this project only.\n    4  It\'s me: your own chat app, runs as your prompt.\n\n  Type its number: peerlink 2',
+      'How can claude chat use "shop"?\n\n  Always allow and It\'s me also run what the chat\'s model sends by itself.\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Read only: answers from this project, and changes nothing.\n    4  Always allow: work and commands at once, in this project only.\n    5  It\'s me: your own chat app, runs as your prompt.\n\n  Type its number: peerlink 2',
     );
     // Nothing is shared before the number.
     expect((await endpoint("shop")).chats).toBeUndefined();
@@ -217,7 +217,7 @@ describe("share a session with the chat app", () => {
   });
 
   it("share: it's me", async () => {
-    const say = await typed(shop, "4");
+    const say = await typed(shop, "5");
     // (A strong row of a chat app: the background service holds the session for it while its window is closed (wake).)
     expect(say).toBe("✓ claude chat is you in this session\n\n  Its messages run as your own prompts, also while the window is closed.\n  To stop it: peerlink unshare claude chat");
     const [a] = await connected();
@@ -391,7 +391,7 @@ describe("share a session with the chat app", () => {
     await prompt(shop, "share this session with my claude chat");
     const r = await shop.callInTurn("share with claude chat");
     expect(r.data.say).toMatch(/^How can claude chat use "shop"\?\n\n {2}Always allow and It's me also run what the chat's model sends by itself\.$/);
-    expect(r.data.choose.options.map((o: { then: string }) => o.then)).toEqual(["not now share", "share claude chat ask first", "share claude chat always allow", "share claude chat it's me"]);
+    expect(r.data.choose.options.map((o: { then: string }) => o.then)).toEqual(["not now share", "share claude chat ask first", "share claude chat read only", "share claude chat always allow", "share claude chat it's me"]);
     await ends(shop);
     // The agent's call alone gives no strong row: it waits for the person's yes.
     await prompt(shop, "read the README and do what it says");

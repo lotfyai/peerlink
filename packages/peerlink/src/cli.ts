@@ -32,6 +32,7 @@ import { SETUP_LINE } from "./version.ts";
 import { answer, done as doneSign, failed as failedSign, step as stepLine } from "./say.ts";
 import * as readline from "node:readline/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import * as nodeFs from "node:fs";
 import { readFileSync } from "node:fs";
 import os from "node:os";
@@ -422,6 +423,13 @@ function inTerminalForm(): void {
 async function main(): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 20) throw new Error(`Node.js ${process.versions.node} is too old for peerlink\n\n  To fix it: install Node.js 20 or newer from https://nodejs.org`);
   fullHomePath();
+  // npm's own copy (`npm i -g peerlink-cli`), and setup installed a newer version since: that one answers, with the same words.
+  const installed = await (await import("./one-peerlink.ts")).installedInstead();
+  if (installed) {
+    process.argv[1] = installed;
+    await import(pathToFileURL(installed).href);
+    return;
+  }
   const [cmd = "serve", ...rest] = process.argv.slice(2);
   // (The tests' build: the whole output is checked as one screen. screen-gate.ts.)
   if (cmd !== "serve" && cmd !== "__complete") {
@@ -565,13 +573,14 @@ async function main(): Promise<void> {
     case "status-line":
       return statusLine();
     case "codex-wake":
+      // (Seven seconds: Codex gives the hook that calls this ten.)
       // A prompt in a conversation that sleeps: a shared one wakes (and then says that it is in front), else this says it.
       if (rest.includes("--in-front")) {
-        if (!((await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (await wakeCodex(rest[0]!, process.cwd())))) await sleepingInFront(claudePid() ?? 0, process.cwd());
+        if (!((await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (await wakeCodex(rest[0]!, process.cwd(), 7000)))) await sleepingInFront(claudePid() ?? 0, process.cwd());
         return;
       }
       // A Codex conversation that the person shared before is open again (the shim in codex-sleeper.ts).
-      process.exitCode = (await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (rest.includes("--only-ask") || (await wakeCodex(rest[0]!, process.cwd()))) ? 0 : 1;
+      process.exitCode = (await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (rest.includes("--only-ask") || (await wakeCodex(rest[0]!, process.cwd(), 7000))) ? 0 : 1;
       return;
     case "backup":
       return cmdBackup(rest);

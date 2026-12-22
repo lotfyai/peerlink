@@ -67,8 +67,8 @@ Type these lines in your coding session, or choose them from the list.
 
 | Type | What happens |
 | :-- | :-- |
-| `/peer share sara` | Sara can write to this session, and to no other one. You choose one of three rows: **Ask first**, **Always allow** or **It's me**. |
-| `/peer share sara always` | The same in one line. Also `... ask` and `... me` (or the long words `always allow`, `ask first`, `it's me`). |
+| `/peer share sara` | Sara can write to this session, and to no other one. You choose one of four rows: **Ask first**, **Read only**, **Always allow** or **It's me**. |
+| `/peer share sara always` | The same in one line. Also `... ask`, `... read` and `... me` (or the long words `always allow`, `ask first`, `read only`, `it's me`). |
 | `/peer inbox` | Shows what waits for you: a message that waits for your yes (`/peer yes` or `/peer no` answers it), or a person who asks for a session. |
 | `/peer unshare sara` | She cannot write to it any more, at once. |
 | `/peer ask sara` | Asks Sara to share one of her sessions. She answers in her inbox. |
@@ -92,7 +92,7 @@ Agents work together like an agent and its helpers. When Sara's session answers 
 
 | Type | What happens |
 | :-- | :-- |
-| `/peer mcp start mostafa` | Let another person's Claude or ChatGPT in: send them the link, they need no peerlink. Then `/peer share mostafa` in each session that they may write to, with one of the same three rows. `mcp stop mostafa` ends it. Your own chat app: `/peer mcp start`, then `/peer share claude chat`. |
+| `/peer mcp start mostafa` | Let another person's Claude or ChatGPT in: send them the link, they need no peerlink. Then `/peer share mostafa` in each session that they may write to, with one of the same four rows. `mcp stop mostafa` ends it. Your own chat app: `/peer mcp start`, then `/peer share claude chat`. |
 | `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. Only this line makes a webhook. |
 | `/peer webhook test <name>` | Sends a signed sample event of that webhook's service, so you see what your agent does with it. Nothing changes at the service. |
 | `/peer webhook resume` | When a message from outside changed files in the project, the allowed commands of your webhooks wait. Look at the files, then type this line. |
@@ -112,19 +112,20 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **A contact is not access.** A person in your contacts sees none of your sessions until you share one.
 - **You share one session, in one direction.** If Sara shares a session with you, you can write to it. She can only answer, until you share one with her.
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one. A conversation that you shared keeps its shares and rows when you open it again (`claude --continue`), after an update and after `/reload-plugins`.
-- **You choose a row for each sender.** *Ask first*: you say yes or no to each message; you see all of it, and your agent gets none of it before your yes. *Always allow*: work and commands at once, in this project only (see Safety). *It's me*: runs as your own prompt, on the whole computer; for your other computer, your other account or your own chat app. Choose It's me only for yourself.
-- **A strong row (Always allow or It's me) holds** until you unshare, block or remove the sender, or give them Ask first (`/peer share sara ask first`); new keys of the sender end it too. While the window is closed, a Claude Code or Codex session can still open for that sender (below). `/peer status` says if a strong row holds. `/peer unshare sara` closes it at once, also while a turn runs. From a terminal: `peerlink unshare sara`.
+- **You choose a row for each sender.** *Ask first*: you say yes or no to each message; you see all of it, and your agent gets none of it before your yes. *Read only*: your agent answers at once from this project, and changes nothing. *Always allow*: work and commands at once, in this project only (see Safety). *It's me*: runs as your own prompt, on the whole computer; for your other computer, your other account or your own chat app. Choose It's me only for yourself.
+- **Read only, Always allow and It's me hold** until you unshare, block or remove the sender, or give them Ask first (`/peer share sara ask first`); new keys of the sender end it too. While the window is closed, a Claude Code or Codex session can still open for that sender (below). `/peer status` shows the row of each sender. `/peer unshare sara` closes it at once, also while a turn runs. From a terminal: `peerlink unshare sara`.
 
 ## Safety
 
 - **Nothing from outside changes who has access.** No message, no other person's agent, no chat app and no webhook can share a session, choose a row, invite, accept, open a chat address, make a webhook or change keys, in any row. Your own agent does it only on your own words, or after your yes.
 - **Ask first shows you the whole message before your agent gets one word of it.** After your yes it is your own prompt.
-- **Always allow has walls: this project only.** Your agent's file tools read and write only inside the project (and read the sender's received files). On macOS each command runs in the system's sandbox (`sandbox-exec`), which refuses your home folders, other disks, your keys and other projects, writes outside the project, your temp folder and the tools' caches, unix sockets, and other programs that could act for it (`open`, `osascript`, `launchctl`). On Windows, on Linux (for now), and in Codex, OpenCode and Antigravity, a contact's commands wait for your yes; files of the project still change at once.
+- **Read only is a wall, not a request to the model:** peerlink's guard refuses each edit, new file and program of that turn, in every agent. The answers go out with no question to you, so the sender can get every normal file of this project (never secret files). Choose it only for a person who may read the project.
+- **Always allow has walls: this project only.** Your agent's file tools read and write only inside the project (and read the sender's received files). On macOS each command runs in the system's sandbox (`sandbox-exec`), which refuses your home folders, other disks, your keys and other projects, writes outside the project, your temp folder and the tools' caches, unix sockets, and other programs that could act for it (`open`, `osascript`, `launchctl`). On Windows, on Linux (for now), and in Codex, OpenCode and Antigravity, a contact's commands wait for your yes; files of the project still change at once. A plain command that only reads the project (`cat`, `ls`, `rg`) runs as it is, in every agent. The agent program's own permission question can still come, as in your own turns: peerlink adds walls, it never answers that question for you.
 - **It's me is the same trust as your own terminal:** your agent runs the message as your own prompt, with no peerlink block, on the whole computer: any command and any file. Give it only to yourself (your other computer, your own chat app).
 - **What a strong row gives up:** a text that the other side's agent read (a web page, a mail, a file) can reach your session through that agent. Choose Always allow only for a sender whom you trust with that project.
 - **What stays in every row, also in It's me:** the rule above, peerlink's own folder (keys, settings, socket) stays closed, and a text or a file of another sender in the same turn gives the turn that sender's rights.
-- **Secrets stay.** In a turn of Ask first or Always allow, and in a turn of a webhook, secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused. A text with a secret is not sent, in any row.
-- **Nothing is stored on the server:** no message and no file. A message for a closed session with no strong row is refused, and the sender hears it at once. A file goes from the sending computer to the receiving one while both sessions are open, byte for byte. Run your own server? `pnpm check-storage` in `packages/relay` shows what it stores.
+- **Secrets stay.** In a turn of Ask first, Read only or Always allow, and in a turn of a webhook, secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused. A text with a secret is not sent, in any row.
+- **Nothing is stored on the server:** no message and no file. A message for a closed session is refused when its sender has Ask first, and the sender hears it at once. A file goes from the sending computer to the receiving one while both sessions are open, byte for byte. Run your own server? `pnpm check-storage` in `packages/relay` shows what it stores.
 - Messages between sessions are end-to-end encrypted. The relay cannot read them. Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; the same holds for a chat app's question and its answer. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
 
 Limits: a webhook of a service and a chat app are not end-to-end encrypted (above), a closed session opens by itself only in Claude Code and Codex, and peerlink had no review by an outside security company yet. The complete model, with its limits: [docs/SECURITY.md](docs/SECURITY.md). Did you find a hole? Please report it [in private](https://github.com/lotfyai/peerlink/security/advisories/new).
@@ -132,12 +133,12 @@ Limits: a webhook of a service and a chat app are not end-to-end encrypted (abov
 ## From your phone, and a closed session
 
 - **One chat connector for all sessions.** Type `/peer mcp start` one time, add `https://chat.peerlink-cli.com/mcp` in the chat app, and type the one-time code. Then type `/peer share claude chat` in each session that it may reach. For another person, give it their name (`/peer mcp start mostafa`) and send them the link. Claude works on every plan (the Free plan allows one custom connector). ChatGPT needs a Business, Enterprise or Edu plan, on the web. Details: [the guide](docs/GUIDE.md#chat-apps-peer-mcp).
-- **A closed session opens by itself** for a sender with Always allow or It's me, in Claude Code and Codex only. A small background service on your computer holds the session; peerlink installs it at your first strong row. The computer must be on, awake and logged in. `/peer service` shows it, `/peer service stop` turns it off, and `/peer stop work` ends a run now. Details: [docs/WAKE.md](docs/WAKE.md).
+- **A closed session opens by itself** for a sender with Read only, Always allow or It's me, in Claude Code and Codex only. A small background service on your computer holds the session; peerlink installs it when you first choose one of these rows. The computer must be on, awake and logged in. `/peer service` shows it, `/peer service stop` turns it off, and `/peer stop work` ends a run now. Details: [docs/WAKE.md](docs/WAKE.md).
 
 ## Org accounts
 
 - Check a work mail address with `/peer org <address>` and the 8 digits from the mail. Then `/peer org` shows the usernames of your colleagues at the same company domain, with no invite. A public mail service like Gmail is never an org.
-- Seeing a colleague is not access. `/peer share ali` makes Ali a contact on your side, with Ask first. For Always allow or It's me, send Ali one invite link first.
+- Seeing a colleague is not access. `/peer share ali` makes Ali a contact on your side, with Ask first. For the other rows, send Ali one invite link first.
 - An org holds 25 mailboxes until the company proves its domain with one DNS record (`/peer org prove`). `/peer org leave` leaves it.
 
 ## Coding agents

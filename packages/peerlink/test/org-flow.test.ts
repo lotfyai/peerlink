@@ -348,7 +348,7 @@ describe("an org member invites a person from outside", () => {
     expect((await typed(sara, "message lina: hi")).say).toBe('✗ Not sent\n\n  No contact is named "lina".\n  To connect with a person: peerlink invite');
   });
 
-  it("ORG-236, omar shares a session with lina and chooses a row: the three rows come, as for every contact with checked keys", async () => {
+  it("ORG-236, omar shares a session with lina and chooses a row: the four rows come, as for every contact with checked keys", async () => {
     const r = await typed(omar, "share with lina");
     expect(r.say).toMatch(/How can lina use "shop"\?/);
     expect((await typed(omar, "share with lina always allow")).say).toMatch(/^✓ lina is always allowed in this session/);
@@ -369,7 +369,7 @@ describe("an org member invites a person from outside", () => {
     expect((await typed(omar, "org")).say).toMatch(/you and 2 others/);
   });
 
-  it("ORG-078/ORG-082, a link checks a colleague: the keys are checked, the mark stays, and the three rows are open", async () => {
+  it("ORG-078/ORG-082, a link checks a colleague: the keys are checked, the mark stays, and the four rows are open", async () => {
     const made = (await typed(omar, "invite ali-k")).say;
     expect(made).toMatch(/^Send this line to ali-k/);
     const link = /https:\/\/\S+/.exec(made)![0];
@@ -441,7 +441,7 @@ describe("more people: another org, the same org later, a block by a list name",
     expect((await typed(omar, "org")).say).toMatch(/\n {4}lina +contact\n/);
     expect((await contacts("lina")).find((c) => c.name === "omar")).toMatchObject({ verified: "invite", org: D });
     expect((await contacts("omar")).find((c) => c.name === "lina")).toMatchObject({ verified: "invite", org: D });
-    // The three rows are open: her keys were checked by the link.
+    // The four rows are open: her keys were checked by the link.
     expect((await typed(omar, "share with lina always allow")).say).toMatch(/^✓ lina is always allowed in this session/);
     expect((await typed(omar, "unshare lina")).say).toMatch(/lina cannot write to this session any more/);
   });

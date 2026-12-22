@@ -17,6 +17,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { Envelope } from "@peerlink/protocol";
+import { isGrantRow, type GrantRow } from "./access.ts";
 import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { testNumber, pidAlive } from "./fsutil.ts";
 import { loadState, updateState, type OutgoingRecord } from "./store.ts";
@@ -39,8 +40,8 @@ export const CMD = {
 
 type Rows = Record<string, { row?: unknown; since?: unknown; key?: unknown; by?: unknown }>;
 const rowsOf = (e: Endpoint | null | undefined): Rows => ((e as (Endpoint & { rows?: Rows }) | null | undefined)?.rows ?? {}) as Rows;
-const isStrong = (r: Rows[string] | undefined): r is { row: "always" | "me"; since: number; key: string; by?: number } =>
-  Boolean(r && (r.row === "always" || r.row === "me") && typeof r.since === "number" && typeof r.key === "string");
+const isStrong = (r: Rows[string] | undefined): r is { row: GrantRow; since: number; key: string; by?: number } =>
+  Boolean(r && isGrantRow(r.row) && typeof r.since === "number" && typeof r.key === "string");
 
 /**
  * The grants that this helper process holds in this session now: of people, and of chat apps ("mcp:<app id>", while the
@@ -93,7 +94,7 @@ export function syncService(forName: string | null = null, host: ServiceHost = s
       if (n.needed) {
         if (st.installed && st.pid) return null;
         const r = await installService(host);
-        if (!r.ok) return `${r.why} "Always allow" and "It's me" work only while the window is open.`;
+        if (!r.ok) return `${r.why} "Read only", "Always allow" and "It's me" work only while the window is open.`;
         await waitService(6000, host);
         return r.fresh ? INSTALLED_LINE(forName) : null;
       }
@@ -159,7 +160,7 @@ export async function newWakeAddress(endpoint: string, lost: string[] = []): Pro
  * there now (held by a living helper, or handed over by one that closed). Everybody else gets a notice with no address,
  * which takes an older one away.
  */
-export async function wakeFor(endpoint: string, code: string): Promise<{ wake?: string; row?: "always" | "me" }> {
+export async function wakeFor(endpoint: string, code: string): Promise<{ wake?: string; row?: GrantRow }> {
   const e = await sessionById(endpoint);
   if (!e || !e.shares.includes(code)) return {};
   const rec = (await loadWake()).sessions[endpoint];
@@ -613,7 +614,7 @@ export async function serviceReport(host: ServiceHost = serviceHost()): Promise<
   const lines = await runLines();
   if (f.off) return answer("Background work: off", { notes: ["A closed session stays closed for everybody."], next: step("turn it on", CMD.start) });
   // (On, and not started yet: the same words as "service on" says, the tour: "on", then "not installed".)
-  if (!s.pid && !s.installed) return answer("Background work: on, not started yet", { notes: ['It starts by itself when a session has "Always allow" or "It\'s me".'] });
+  if (!s.pid && !s.installed) return answer("Background work: on, not started yet", { notes: ["It starts by itself with the rows Read only, Always allow and It's me."] });
   if (!s.pid) return answer(failed("Background work is installed, and it does not run"), { next: step("start it", CMD.start) });
   return answer(`Background work: on, ${mb(typeof st?.rss_mb === "number" ? st.rss_mb : s.rssMb) || "memory not known"}`, {
     facts: [
@@ -650,11 +651,11 @@ export async function serviceStart(host: ServiceHost = serviceHost()): Promise<s
   await updateWake((f) => void delete f.off);
   const n = await needed();
   if (!n.needed)
-    return answer(done("Background work: on"), { notes: ['It starts by itself when a session has "Always allow" or "It\'s me".'] });
+    return answer(done("Background work: on"), { notes: ["It starts by itself with the rows Read only, Always allow and It's me."] });
   const r = await installService(host);
   if (!r.ok) return answer(failed("Background work did not start"), { notes: [r.why] });
   const up = await waitService(8000, host);
-  return up ? answer(done("Background work: on"), { notes: ['A closed session with "Always allow" or "It\'s me" can open now.'] }) : answer(failed("Background work is installed, and it did not answer"), { next: step("see it", CMD.service) });
+  return up ? answer(done("Background work: on"), { notes: ["A closed session can open now for Read only, Always allow and It's me."] }) : answer(failed("Background work is installed, and it did not answer"), { next: step("see it", CMD.service) });
 }
 
 /** `peerlink stop work`: end the run in this session (from a terminal: the run that works now). */

@@ -128,7 +128,7 @@ export function serviceFile(h: ServiceHost, prog = serviceProgram()): { path: st
       const env = [...(homeVar ? [["PEERLINK_HOME", homeVar]] : []), ["PEERLINK_SERVICE_SHELL", "1"]] as Array<[string, string]>;
       const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- peerlink: a session with "Always allow" or "It's me" can work while its window is closed. To turn it off: peerlink service stop -->
+<!-- peerlink: a session with "Read only", "Always allow" or "It's me" can work while its window is closed. To turn it off: peerlink service stop -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>${xml(label)}</string>
@@ -157,7 +157,7 @@ ${env.map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`).join
     case "systemd": {
       const cfg = h.fake ? path.join(h.home, ".config") : h.env.XDG_CONFIG_HOME && path.isAbsolute(h.env.XDG_CONFIG_HOME) ? h.env.XDG_CONFIG_HOME : path.join(h.home, ".config");
       const q = (s: string): string => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
-      const text = `# peerlink: a session with "Always allow" or "It's me" can work while its window is closed.
+      const text = `# peerlink: a session with "Read only", "Always allow" or "It's me" can work while its window is closed.
 # To turn it off: peerlink service stop
 [Unit]
 Description=peerlink background service
@@ -180,7 +180,7 @@ WantedBy=default.target
       const text = `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>peerlink: a session with "Always allow" or "It's me" can work while its window is closed. To turn it off: peerlink service stop</Description>
+    <Description>peerlink: a session with "Read only", "Always allow" or "It's me" can work while its window is closed. To turn it off: peerlink service stop</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>

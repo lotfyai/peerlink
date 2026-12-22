@@ -45,6 +45,7 @@ export function questionRows(question: string): [safe: string, yes: string] {
   let m: RegExpExecArray | null;
   const rows = ((): [string, string] => {
     if ((m = /^Share this session \("(.+)"\) with (.+)\? Each message waits for your yes\.?/.exec(q))) return ["Not now: share nothing", `Yes: ${nm(m[2]!)} can write to "${nm(m[1]!)}" (Ask first)`];
+    if ((m = /^Let (.+?) read this session \("(.+)"\)\?/.exec(q))) return ["Not now: nothing changes", `Yes: ${nm(m[1]!)} can read "${nm(m[2]!)}" (Read only)`];
     if ((m = /^Always allow (.+?) in this session \("(.+)"\)\?/.exec(q))) return ["Not now: nothing changes", `Yes: ${nm(m[1]!)} can write to "${nm(m[2]!)}" (Always allow)`];
     if ((m = /^Let your session (.+?) give work in this session \("(.+)"\)\?/.exec(q))) return ["Not now: nothing changes", `Yes: ${nm(m[1]!)} gives work in "${nm(m[2]!)}" as you`];
     if ((m = /^Is (.+?) you\?/.exec(q))) return [`No: ${nm(m[1]!)} is not me. Nothing changes`, `Yes: ${nm(m[1]!)} is me (It's me)`];

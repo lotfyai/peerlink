@@ -1,6 +1,6 @@
 // The pages of the sign-in (plain HTML) and of the links for one file. One look for all of them: the tokens of the website
 // (peerlink-cli.com, site/i/index.html), system fonts only (the pages load nothing from anywhere), light and dark.
-import { claudeLink } from "@peerlink/protocol";
+import { claudeLink, type ChatRow } from "@peerlink/protocol";
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -99,7 +99,7 @@ const from = (w: Who): string =>
  */
 const ownerOf = (owner: string | null): string => (owner ? esc(owner) : "the owner");
 const Owner = (owner: string | null): string => (owner ? esc(owner) : "The owner");
-type First = { session: string; row: "ask" | "always" | "me" } | null;
+type First = { session: string; row: ChatRow } | null;
 
 /** What the app gets by this sign-in: no session, or (for "peerlink mcp start <row>") the one session where the owner typed it. */
 const gets = (first: First, owner: string | null, done = false): string =>
@@ -109,7 +109,9 @@ const gets = (first: First, owner: string | null, done = false): string =>
       ? `It counts as ${ownerOf(owner)} in "${esc(first.session)}".`
       : first.row === "always"
         ? `It is always allowed in "${esc(first.session)}".`
-        : `It can write to "${esc(first.session)}". ${Owner(owner)} is asked first.`;
+        : first.row === "read"
+          ? `It can read "${esc(first.session)}", and it changes nothing there.`
+          : `It can write to "${esc(first.session)}". ${Owner(owner)} is asked first.`;
 
 const SEES = "Not end-to-end encrypted: the peerlink server sees its messages for a moment, and the company of the chat app keeps them as part of your chat.";
 /** The facts under a sign-in: what the app reaches (when the page does not say it above), and who can read its messages. */

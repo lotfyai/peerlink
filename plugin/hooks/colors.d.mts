@@ -10,7 +10,7 @@ export type BarState = "online" | "connecting" | "lost" | "failed" | "off";
 export type BarKind = "need" | "wrong" | "wait" | "good" | "quiet";
 export interface BarSender {
   name: string;
-  row: "always" | "me" | null;
+  row: "read" | "always" | "me" | null;
 }
 export interface BarThing {
   who: string | null;
@@ -31,7 +31,7 @@ export interface BarLive {
   notice?: { text?: string; at: number; who?: string; short?: string };
   update?: true;
   /** The strong rows that the helper checked (the rows code), by code ("mcp:<id>" for a chat app). The bar shows no other. */
-  rows?: Record<string, "always" | "me">;
+  rows?: Record<string, "read" | "always" | "me">;
 }
 export interface BarParts {
   sign: string;

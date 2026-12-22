@@ -45,7 +45,7 @@ import { helpText } from "./help.ts";
 import { goneAnswer, oldFileAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
 import { shareWish, type Wish } from "./wish.ts";
-import { ROW_TEXT, rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
+import { ROW_TEXT, rowLabel, rowWords, rowsNow, type GrantRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { askedText, codeLine, colleague, colleagueSaved, colleaguesToShare, orgCommand, orgRow, ownLine as ownsLine, sameName } from "./org-command.ts";
@@ -936,7 +936,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     const own = ep ? await ownLink(app, rest) : null;
     if (own) return rowWords(rest).row === "ask" ? null : { what: `Let your session ${own.name} give work in ${here}? Its messages then run as yours, with no peerlink block.`, shows: [app.sessionLabel, own.name], wish: shareWish([own.name], rowWords(rest).row) };
     const asked = await sharePeople(app, rest).catch(() => null);
-    // No row: the answer is the list of the three rows, which changes nothing.
+    // No row: the answer is the list of the rows, which changes nothing.
     if (!ep || !asked?.row || !asked.people.length) return null;
     const names = asked.people.map((c) => c.name);
     const who = and(names);
@@ -947,12 +947,12 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     }
     // ("It's me" for a person: share() asks itself, with who that person is, in every case.)
     if (asked.row === "me") return null;
-    const what = `Always allow ${who} in ${here}? It works at once, in this project only.`;
+    const what = asked.row === "read" ? `Let ${who} read ${here}? Answers go out at once, and nothing here changes.` : `Always allow ${who} in ${here}? It works at once, in this project only.`;
     return { what, shows: [app.sessionLabel, ...names], wish: shareWish(names, asked.row) };
   }
   if (first === "allow") {
     // The yes to a request for access is a share (answerRequest): with a row it asks as a share does; with none it only
-    // lists the three rows.
+    // lists the rows.
     return rowWords(rest).row ? rightsQuestion(app, "share", rest, rawRest) : null;
   }
   if (first === "unblock" && rest) {
@@ -1030,12 +1030,12 @@ async function invite(app: SessionApp, known?: Contact): Promise<Record<string, 
 
 /** share [names]: no names -> choose contacts; after a reopen with no names -> keep sharing. */
 /** "sara", "sara and omar always allow", "laptop it's me": the people and the row. A whole name wins (a contact can be called "always"). */
-async function sharePeople(app: SessionApp, words: string): Promise<{ people: Contact[]; row: StrongRow | "ask" | null }> {
+async function sharePeople(app: SessionApp, words: string): Promise<{ people: Contact[]; row: GrantRow | "ask" | null }> {
   const known = (await loadContacts()).filter((c) => !c.blocked);
   const said = rowWords(words);
   if (said.row && said.names && nameMatches(known, words).exact.length !== 1) return { people: await contactsIn(app, said.names), row: said.row };
   const people = await contactsIn(app, words);
-  // Colleagues from the org list whose keys nobody checked: only "Ask first" is possible, so the three rows are not asked.
+  // Colleagues from the org list whose keys nobody checked: only "Ask first" is possible, so the rows are not asked.
   return { people, row: people.length && people.every((c) => c.org && c.verified === "unverified") ? "ask" : null };
 }
 
@@ -1047,7 +1047,7 @@ async function ownLink(app: SessionApp, words: string): Promise<LocalLink | null
   return app.localLink(name).catch(() => null);
 }
 
-/** The three rows as one list: the person chooses (a row number, or the list of the agent). */
+/** The rows as one list: the person chooses (a row number, or the list of the agent). */
 function rowChoice(session: string, people: Contact[]): Record<string, unknown> {
   const who = and(people.map((c) => c.name));
   const names = people.map(short).join(", ");
@@ -1061,6 +1061,7 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
         // (The row that changes nothing first, then the weakest to the strongest: ROW_TEXT, safeFirst.)
         { label: ROW_TEXT.notNow, then: "not now share" },
         { label: ROW_TEXT.ask, then: `share ${names} ask first` },
+        { label: ROW_TEXT.read, then: `share ${names} read only` },
         { label: ROW_TEXT.always, then: `share ${names} always allow` },
         { label: ROW_TEXT.me, then: `share ${names} it's me` },
       ],
@@ -1069,10 +1070,11 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
 }
 
 /** The answer after a share, by its row. */
-export function sharedSay(names: string[], row: StrongRow | "ask", one: string, more: string | null = null): string {
+export function sharedSay(names: string[], row: GrantRow | "ask", one: string, more: string | null = null): string {
   const who = and(names);
   const stop = step("stop it", `peerlink unshare ${one}`);
   // (Its answers go to that person from this conversation: the person knows it before they choose it. Design section 20.)
+  if (row === "read") return answer(done(`${who} can read in this session`), { notes: ["Answers from this project go out at once. Nothing here changes."], next: stop });
   if (row === "always")
     return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: ["Its work runs at once, in this project only."], next: stop });
   if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent runs ${who}'s messages as yours, with no peerlink block.`], next: stop });
@@ -1154,7 +1156,7 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
     const others = more.join(" ").replace(/^(?:,|&|and\b)\s*/i, "").split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean);
     const several = /^(?:,|&|and\b)/i.test(more.join(" ")) || one.endsWith(",") ? others.every((x) => nameMatches(contacts, x).exact.length === 1) : false;
     if (more.length && !several && nameMatches(contacts, one).exact.length === 1 && !(await ownLink(app, words)))
-      return { status: "not_done", say: answer(failed(`"${cut(more.join(" "), 30)}" is no way to share`), { notes: ["The ways: ask first, always allow, it's me."], next: step("choose one", `peerlink share ${one}`) }) };
+      return { status: "not_done", say: answer(failed(`"${cut(more.join(" "), 30)}" is no way to share`), { notes: ["The ways: ask first, read only, always allow, it's me."], next: step("choose one", `peerlink share ${one}`) }) };
   }
   // "share more 17": the next people of the list (its row "More people"). A contact with that name wins.
   const page = /^more\s+(\d{1,4})$/i.exec(names);
@@ -1171,7 +1173,7 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   if (alone.row && !alone.names && !nameMatches(contacts, names).exact.length) {
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
     if (!open.length) return { say: answer("You have no contacts to share with yet", { next: step("invite someone", "peerlink invite") }) };
-    const words = alone.row === "always" ? "always allow" : alone.row === "me" ? "it's me" : "ask first";
+    const words = alone.row === "read" ? "read only" : alone.row === "always" ? "always allow" : alone.row === "me" ? "it's me" : "ask first";
     // (The row's own name, as the rows of every list say it: SEL-035.)
     const question = `Share "${ep.name}" with whom, as ${rowLabel(alone.row)}?`;
     const r = { say: question, choose: { question, multi: false, options: open.slice(0, 18).map((c) => ({ label: c.name, then: `share ${short(c)} ${words}` })) } };
@@ -1304,12 +1306,13 @@ async function requestRows(app: SessionApp, r: { from: string; name: string }, m
   // (A terminal is no session: the rows of a share say there where to type it.)
   const question = ep ? `${name} asks for access. Share "${ep.name}" with ${name}?${more}` : `${name} asks for access to a session${more}`;
   const strong = !!c && c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm;
-  // (The same words as every list of the three rows: ROW_TEXT.)
+  // (The same words as every list of the rows: ROW_TEXT.)
   const options = [
     { label: ROW_TEXT.notNow, then: "not now inbox" },
     { label: ROW_TEXT.ask, then: `share ${who} ask first` },
     ...(strong
       ? [
+          { label: ROW_TEXT.read, then: `share ${who} read only` },
           { label: ROW_TEXT.always, then: `share ${who} always allow` },
           { label: ROW_TEXT.me, then: `share ${who} it's me` },
         ]
@@ -1403,7 +1406,7 @@ async function sessionGroups(app: SessionApp) {
     reach.filter((x) => isPerson(x, c.code)).map((r): Entry => {
       const now = String(states[i]!.find((x) => x.session === r.name)?.status ?? "hidden");
       // What its owner chose for me there: asked first (no word needed), always allowed, or it is me.
-      const mine = r.access === "always" ? ", you are always allowed" : r.access === "me" ? ", it is you there" : `, ${c.name} is asked first`;
+      const mine = r.access === "read" ? ", you can only read there" : r.access === "always" ? ", you are always allowed" : r.access === "me" ? ", it is you there" : `, ${c.name} is asked first`;
       return [`${short(c)}/${r.name}`, now === "hidden" ? mine.slice(2) || null : `${now === "closed" || now === "offline" ? off("closed") : on(now)}${mine}`];
     }),
   );

@@ -289,7 +289,7 @@ async function toolRuns(input: Rec): Promise<void> {
     const outside = listed.length ? outsideWrites(cwd) : [];
     const allow = outside.length ? [] : listed;
     // The state of the turn is the helper's word (access.ts); the file alone never gives a strong row.
-    let access = state.tainted === true && ["wait", "allowed", "me", "yes"].includes(str(state.access)) ? str(state.access) : str((file as Rec | null)?.access) === "wait" ? "wait" : null;
+    let access = state.tainted === true && ["wait", "read", "allowed", "me", "yes"].includes(str(state.access)) ? str(state.access) : ["wait", "read"].includes(str((file as Rec | null)?.access)) ? str((file as Rec | null)?.access) : null;
     // A received file in a turn with the rights of a strong row or of a yes: the helper decides by its sender (M-B).
     const [, opened] = asKnown(tool, args);
     if ((access === "allowed" || access === "me" || access === "yes") && helper && opensInbox(opened, cwd)) {

@@ -184,6 +184,8 @@ export function programsProblem(programs: Program[], ref: { version: string; kin
     (ref.file != null && path.resolve(p.file) === path.resolve(ref.file)) || (ref.root != null && p.root !== null && real(p.root) === real(ref.root));
   for (const [i, p] of programs.entries()) {
     if (same(p)) continue;
+    // (npm's copy starts this installed version itself: one peerlink answers, whatever a terminal finds first.)
+    if (ref.kind === "launcher" && startsTheInstalled(p, ref.version)) continue;
     if (p.kind === "other") {
       if (i === 0) return foreignFirstLine(p.file);
       continue;
@@ -199,6 +201,31 @@ export async function versionNote(): Promise<string | null> {
   const kind = selfKind();
   const mine = programs.find((p) => isSelf(p));
   return programsProblem(programs, { version: VERSION, kind, file: mine?.file ?? (kind === "launcher" ? ((await readRecord())?.launcher ?? null) : null), root: packageRoot() });
+}
+
+/**
+ * From this version on, the program of a global npm install starts the version that setup installed, when that one is
+ * newer (startInstalled). An npm copy from before it needs its own line (programsProblem).
+ */
+const STARTS_INSTALLED = "0.3.6";
+/** Is this the program of a global npm install that starts the installed version (`version`) in its place? */
+export const startsTheInstalled = (p: Program, version: string): boolean =>
+  p.kind === "npm" && p.version !== null && olderRelease(p.version, version) && !olderRelease(p.version, STARTS_INSTALLED);
+
+/**
+ * `npm i -g peerlink-cli`, `peerlink setup`, and later `peerlink update`: the update installs the new version in
+ * peerlink's own folder, and a terminal still finds npm's copy, which is the old one now. So that copy starts the
+ * installed version, in this process and with the same words: the person has nothing to repair and nothing to uninstall.
+ * null: this copy is no npm install, or nothing newer is installed. Else the file to start.
+ */
+export async function installedInstead(root = packageRoot()): Promise<string | null> {
+  if (process.env.PEERLINK_HANDED_OVER === "1" || selfKind(root) !== "npm") return null;
+  const app = (await readRecord())?.app;
+  if (!app || selfKind(app) !== "launcher") return null;
+  const version = await versionIn(app);
+  const file = path.join(app, "dist", "cli.js");
+  if (!version || !olderRelease(VERSION, version) || !(await fs.stat(file).then((s) => s.isFile(), () => false))) return null;
+  return file;
 }
 
 /**

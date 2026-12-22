@@ -13,13 +13,14 @@ import { promises as fs, readFileSync, readdirSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { GrantRow } from "./access.ts";
 import { homeFile, peerlinkHome, pidAlive, readJson, updateJson, writeFileAtomic } from "./fsutil.ts";
 
 /** The agents that peerlink knows. Which of them can be woken: wake.ts, CAN_WAKE. */
 export type WakeAgent = "claude-code" | "codex" | "opencode" | "antigravity";
 
-/** A strong row, as access.ts has it ("Always allow", "It's me"). */
-export type WakeRow = "always" | "me";
+/** A row that the owner gave, as access.ts has it ("Read only", "Always allow", "It's me"). In this file "strong" means these three. */
+export type WakeRow = GrantRow;
 
 /** A grant that a helper handed over: the row, since when, and the sender's keys then (access.ts, keyMark). */
 export interface HeldGrant {

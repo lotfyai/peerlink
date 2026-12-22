@@ -1,4 +1,4 @@
-// More cases of the three rows (see access-rows.test.ts): a contact whose name is a row's word, several people in one
+// More cases of the rows (see access-rows.test.ts): a contact whose name is a row's word, several people in one
 // line, the yes to an access request, many waiting messages and the end of a share, one message to several people.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
@@ -80,7 +80,7 @@ afterAll(async () => {
   for (const h of homes) await fs.rm(h, { recursive: true, force: true });
 });
 
-describe("more cases of the three rows", () => {
+describe("more cases of the rows", () => {
   it("ACCESSKIND-008: a contact whose name is a word of a row: the whole name is the contact, and the question for the row comes", async () => {
     expect(await types(shop, "share with always")).toMatch(/^How can Always use "shop"\?\n\n +1 {2}Not now\n +2 {2}Ask first: /);
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
@@ -109,7 +109,7 @@ describe("more cases of the three rows", () => {
     await until(() => types(shop, "requests"), (s) => s.includes("Sara"));
     expect(await types(shop, "allow sara")).toMatch(/^How can Sara use "shop"\?\n\n +1 {2}Not now\n +2 {2}Ask first: /);
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
-    expect(await types(shop, "3")).toMatch(/^✓ Sara is always allowed in this session\n/);
+    expect(await types(shop, "4")).toMatch(/^✓ Sara is always allowed in this session\n/);
     expect((await endpoint(omar, "shop")).rows![sara.code]).toMatchObject({ row: "always" });
     expect(await types(shop, "requests")).not.toContain("Sara, who asks");
     // The row in the line.

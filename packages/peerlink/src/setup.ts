@@ -73,7 +73,7 @@ import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 import { PACKAGE_URL, SETUP_LINE, VERSION, compareVersions, olderRelease, setupLine } from "./version.ts";
 import { newerVersion, updateLine } from "./update-check.ts";
-import { peerlinkPrograms, programAt, programsProblem } from "./one-peerlink.ts";
+import { peerlinkPrograms, programAt, programsProblem, startsTheInstalled } from "./one-peerlink.ts";
 import type { LeaveReason } from "@peerlink/protocol";
 export { VERSION, compareVersions, olderRelease };
 const PKG_NAME = "peerlink-cli";
@@ -539,7 +539,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   const programs = await peerlinkPrograms();
   const ref = { version: VERSION, kind: "launcher" as const, file: launcher, root: app };
   const front = programs[0];
-  const firstIsRight = front !== undefined && (path.resolve(front.file) === path.resolve(launcher) || (front.kind !== "other" && front.version === VERSION));
+  const firstIsRight = front !== undefined && (path.resolve(front.file) === path.resolve(launcher) || (front.kind !== "other" && front.version === VERSION) || startsTheInstalled(front, VERSION));
   const found = (await shellFinds(launcher)) || firstIsRight;
   // Windows: new terminals find the command after this; the one that is open now gets a line that works at once.
   const now = `npx -y ${PACKAGE_URL}`;
@@ -638,7 +638,7 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
     const programs = await peerlinkPrograms();
     const mine = exists ? await programAt(launcher) : null;
     const version = mine?.version ?? rec?.version ?? VERSION;
-    const sameFirst = programs[0] !== undefined && programs[0].kind !== "other" && programs[0].version === version;
+    const sameFirst = programs[0] !== undefined && ((programs[0].kind !== "other" && programs[0].version === version) || startsTheInstalled(programs[0], version));
     checks.push({
       name: "The peerlink command",
       ok: exists && (launcherOnPath(launcher) || sameFirst),

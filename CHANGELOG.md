@@ -2,6 +2,11 @@
 
 ## 0.3.6
 
+- **A new row, Read only:** a person or a chat app gets answers from your project at once, and changes nothing. `/peer share sara read only`, or in one line for another person's chat app: `/peer mcp start mostafa read only`.
+  - Your agent reads the project's normal files and replies with no question to you. The guard refuses each edit, new file, patch and program of that turn, in Claude Code, Codex, OpenCode and Antigravity.
+  - The limit holds for the whole turn: no other message, no helper agent and no restart gives it more.
+  - The answers go out with no look from you. Choose it only for somebody who may read this project; secret files stay closed.
+  - A peerlink older than 0.3.6 that opens such a session treats the row as Ask first.
 - **A chat app can belong to another person.** `/peer mcp start mostafa` gives one link to send. Mostafa opens it, adds it to Claude or ChatGPT and connects: no peerlink and no account needed. The pages and the texts for the chat's model now say whose sessions these are and who shares them, and never "your session".
   - The other person sees the name and the state of a shared session, no folder any more (only when two shared sessions have one name).
   - They can sign in later: any open session on your computer takes the sign-in, not only the one where you typed the start.
@@ -9,6 +14,12 @@
 - `/peer mcp` lists the codes that wait, and for each name the app behind it (`claude.ai`).
 - A name that a contact, a session or another connection has is refused. When a contact with that name comes later, a line with the name chooses nobody.
 - The same text two times while the first one is still on its way: the answer says that it goes by itself, no longer that the person "got this text".
+- **Always allow: a plain command that only reads the project (`cat`, `ls`, `rg`, `find`) runs as it is.** Before, on macOS, Claude Code could ask you about each one, because it cannot look into the sandbox program; and Codex, OpenCode and Antigravity refused them, so Codex could read no file for that sender. Every other command keeps its walls.
+- **A command that names another folder to run in is refused** in a turn of Ask first, Read only and Always allow, when that folder is outside the project. Before, in Codex and Antigravity, a reading command such as `cat notes.md` could read a file there. Commands of a webhook too.
+- **`npm install -g peerlink-cli` stays right after an update.** npm's copy from 0.3.6 on starts the newer version that `peerlink setup` or `peerlink update` installed, so there is no old copy in front of it.
+- **Codex on a slow computer:** a typed peerlink line waits up to 12 seconds for a helper that Codex put to sleep (before: 4 seconds, and then "not connected"), and sends its signal again when the first one was missed.
+
+(0.3.5 was tagged, but its release build failed two times, on that wait and on two tests that depended on luck. It was never published: 0.3.6 has everything of it.)
 
 ## 0.3.5
 

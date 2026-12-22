@@ -401,12 +401,13 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
       ["Read", { file_path: path.join(proj, "src", "x.ts") }, "AAAA"],
       ["Edit", { file_path: path.join(proj, "src", "x.ts"), old_string: "x", new_string: "y" }, "AAAA"],
       ["Write", { file_path: path.join(proj, "src", "new.ts"), content: "x" }, "AAAA"],
-      ["Bash", { command: "ls" }, "ASAA"],
+      ["Bash", { command: "ls" }, "AAAA"],
       // (No git after one yes: a setting that points into the work tree could run a program, as in a webhook's turn.)
       ["Bash", { command: "git status" }, "DSAD"],
       ["Bash", { command: "git diff --stat" }, "DSAD"],
       ["Bash", { command: "git log --oneline -n 5" }, "DSAD"],
-      ["Bash", { command: "cat src/x.ts" }, "ASAA"],
+      ["Bash", { command: "cat src/x.ts" }, "AAAA"],
+      ["Bash", { command: "npm test" }, "DSAD"],
       ["mcp__plugin_peerlink_peerlink__reply", { msg_id: "x", text: "hi" }, "AAAA"],
     ];
     // (A: no decision; D: refused; S: runs in the OS sandbox, the hook's changed command. The hook of Claude Code can change a

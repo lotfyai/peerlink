@@ -183,7 +183,7 @@ const afterStoppedRun = async (): Promise<void> => {
 /** The service holds Bob's closed session and is connected at its second address (a moment after the window closed). */
 const heldOnline = (): Promise<boolean> => until(() => ((svc?.state() as { sessions?: Array<{ online: boolean }> } | undefined)?.sessions ?? []).some((x) => x.online), 15_000);
 
-/** Alice gets "Always allow" in Bob's session: the person's own typed line, as the three rows take it (fast path). */
+/** Alice gets "Always allow" in Bob's session: the person's own typed line, as the rows take it (fast path). */
 async function giveStrongRow(p: Peer): Promise<void> {
   const r = await p.signal({ event: "RunCommand", args: "share with Alice always allow", prefixed: true });
   expect(String(r?.say)).toMatch(/Alice is always allowed in this session/);
@@ -447,6 +447,31 @@ describe("wake: the whole way with real helpers", () => {
     expect(String((r as { data?: { say?: string }; text: string }).data?.say ?? (r as { text: string }).text)).not.toMatch(/is opening for you/);
     await sleep(800);
     expect(runs.length).toBe(n);
+  }, 60_000);
+
+  it("READ-032: a sender with Read only opens the closed session too, and the turn of that run is read only", async () => {
+    const win = await openBob();
+    expect(String((await win.signal({ event: "RunCommand", args: "share with Alice read only", prefixed: true }))?.say)).toMatch(/^✓ Alice can read in this session/);
+    // (With no grant left, the unshare before stopped the service: this row installs it again, as the first one did.)
+    expect(readFileSync(path.join(mgr, "Library", "LaunchAgents", "com.peerlink-cli.service.plist"), "utf8")).toContain("service.js");
+    await until(() => Object.keys((JSON.parse(readFileSync(path.join(homeA, "state.json"), "utf8")) as { wake_to?: Record<string, string> }).wake_to ?? {}).length === 1);
+    await closeWindow(win);
+    await startService();
+    expect(Object.values((await loadWake()).sessions[session]!.grants).map((g) => g.row)).toEqual(["read"]);
+    expect(await heldOnline()).toBe(true);
+    let turn: unknown = null;
+    script = async ({ peer }) => {
+      turn = await peer.signal({ event: "TurnState" });
+    };
+    const n = runs.length;
+    const r = await alice.send("Bob", "READ-ONLY-5520 which tests are there?");
+    expect(String(r.data?.say ?? r.text)).toContain("the session is opening for you on Bob's computer.");
+    await until(() => runs.length === n + 1);
+    await until(() => turn !== null);
+    expect(runs.at(-1)!.context).toContain("READ-ONLY-5520 which tests are there?");
+    expect(runs.at(-1)!.context).toContain('has "Read only" here');
+    expect(turn).toMatchObject({ tainted: true, access: "read" });
+    await until(() => runsNow().length === 0);
   }, 60_000);
 
   it("stop all: `peerlink service stop` ends the service; a closed session opens for nobody", async () => {

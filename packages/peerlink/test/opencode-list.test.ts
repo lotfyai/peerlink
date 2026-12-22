@@ -54,27 +54,27 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-const THREE = ["share sara ask first", "share sara always allow", "share sara it's me"];
+const FOUR = ["share sara ask first", "share sara read only", "share sara always allow", "share sara it's me"];
 
 describe("OpenCode: the person's own share list is OpenCode's own list", () => {
   it("the rows, their words, and 'Not now' marked; the list's own 'not now' row is the marked one", async () => {
-    const own = ownRows(THREE);
-    expect(own).toEqual({ own: true, labels: ["Ask first", "Always allow", "It's me"], question: "How can sara use this session?" });
+    const own = ownRows(FOUR);
+    expect(own).toEqual({ own: true, labels: ["Ask first", "Read only", "Always allow", "It's me"], question: "How can sara use this session?" });
     const w = fakeWindow();
     const stop = tui.peerlinkLists(w.ctx, dir, Date.now() - 1000);
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     await until(() => w.dialogs.length === 1);
     const d = w.dialogs[0]!.d;
     expect(d.title).toBe("How can sara use this session?");
     // (The row that changes nothing comes first: the one order of every list.)
-    expect(d.options.map((o) => o.title)).toEqual(["Not now: change nothing", "1  Ask first", "2  Always allow", "3  It's me"]);
+    expect(d.options.map((o) => o.title)).toEqual(["Not now: change nothing", "1  Ask first", "2  Read only", "3  Always allow", "4  It's me"]);
     expect(d.current).toBe(d.options[0]!.value);
     w.dialogs[0]!.answer(undefined);
-    await savePicks(SESSION, [...THREE, "not now"], false);
+    await savePicks(SESSION, [...FOUR, "not now"], false);
     await until(() => w.dialogs.length === 2);
     const d4 = w.dialogs[1]!.d;
-    expect(d4.options).toHaveLength(4);
-    expect(d4.options[0]!.title).toBe("4  Not now");
+    expect(d4.options).toHaveLength(5);
+    expect(d4.options[0]!.title).toBe("5  Not now");
     expect(d4.current).toBe(d4.options[0]!.value);
     // (Its own "not now" row runs nothing here: nothing to tell the agent.)
     w.dialogs[1]!.answer(d4.current);
@@ -86,9 +86,9 @@ describe("OpenCode: the person's own share list is OpenCode's own list", () => {
   it("the chosen row goes back as the person's own line, once; the list must still be the newest", async () => {
     const w = fakeWindow();
     const stop = tui.peerlinkLists(w.ctx, dir, Date.now() - 1000);
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     await until(() => w.dialogs.length === 1);
-    w.dialogs[0]!.answer("1");
+    w.dialogs[0]!.answer("2");
     await until(() => w.prompts.length === 1);
     expect(w.prompts[0]).toEqual({ sessionID: "ses_1", text: "peerlink share sara always allow" });
     await sleep(600);
@@ -99,14 +99,14 @@ describe("OpenCode: the person's own share list is OpenCode's own list", () => {
   it("'Not now', Esc and a newer list send nothing", async () => {
     const w = fakeWindow();
     const stop = tui.peerlinkLists(w.ctx, dir, Date.now() - 1000);
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     await until(() => w.dialogs.length === 1);
     w.dialogs[0]!.answer(w.dialogs[0]!.d.current);
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     await until(() => w.dialogs.length === 2);
     w.dialogs[1]!.answer(undefined);
     // A newer list while the dialog is open: the old dialog's row runs nothing.
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     await until(() => w.dialogs.length === 3);
     const old = w.dialogs[2]!;
     await savePicks(SESSION, ["share sara ask first"], false);
@@ -120,16 +120,16 @@ describe("OpenCode: the person's own share list is OpenCode's own list", () => {
     const w = fakeWindow();
     const stop = tui.peerlinkLists(w.ctx, dir, Date.now() - 1000);
     // The agent's call (no prompt of the person asked for it): no dialog.
-    await savePicks(SESSION, THREE, true);
+    await savePicks(SESSION, FOUR, true);
     await sleep(600);
     expect(w.dialogs).toEqual([]);
     // Another folder's session.
-    await savePicks("e0000000000000000002", THREE, false);
+    await savePicks("e0000000000000000002", FOUR, false);
     await sleep(600);
     expect(w.dialogs).toEqual([]);
     stop();
     // Made before this window opened.
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     const later = fakeWindow();
     const stop2 = tui.peerlinkLists(later.ctx, dir);
     await sleep(600);
@@ -138,14 +138,14 @@ describe("OpenCode: the person's own share list is OpenCode's own list", () => {
     // The window shows no session (its home screen).
     const homeView = fakeWindow({ type: "home" });
     const stop3 = tui.peerlinkLists(homeView.ctx, dir, Date.now() - 60_000);
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     await sleep(600);
     expect(homeView.dialogs).toEqual([]);
     stop3();
   });
 
   it("a number still answers none of it (the list stays the agent's)", async () => {
-    await savePicks(SESSION, THREE, false);
+    await savePicks(SESSION, FOUR, false);
     const p = JSON.parse(await fs.readFile(path.join(home, "state.json"), "utf8")).picks[SESSION];
     expect(p).toMatchObject({ agent: true, own: true });
   });
@@ -164,7 +164,7 @@ describe("OpenCode: a list that the window opens is not printed a second time", 
   /** The command tool's answer of a share with no row, as command.ts gives it. */
   const answer = (rows: string[]) => ({ say: "How can sara use \"shop\"?", choose: { question: "How can sara use \"shop\"?", options: rows.map((then, i) => ({ label: `row ${i}`, then })) } });
   // (The order of the rows is the list's own: the row that changes nothing first.)
-  const ROWS = ["not now share", ...THREE];
+  const ROWS = ["not now share", ...FOUR];
   let cfg = "";
   beforeEach(async () => {
     cfg = await fs.mkdtemp(path.join(os.tmpdir(), "pl-oclist-cfg-"));
@@ -190,7 +190,7 @@ describe("OpenCode: a list that the window opens is not printed a second time", 
     await until(() => w.dialogs.length === 1);
     const d = w.dialogs[0]!.d;
     // (The share list's own row has the short text "Not now": fix-no-double-rows; pick.ts ownRows.)
-    expect(d.options.map((o) => o.title)).toEqual(["1  Not now", "2  Ask first", "3  Always allow", "4  It's me"]);
+    expect(d.options.map((o) => o.title)).toEqual(["1  Not now", "2  Ask first", "3  Read only", "4  Always allow", "5  It's me"]);
     expect(d.current).toBe(d.options[0]!.value);
     w.dialogs[0]!.answer(undefined);
     stop();

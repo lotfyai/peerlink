@@ -16,7 +16,7 @@ peerlink is installed on this computer, but it is not loaded in this session, so
 - Let Claude, ChatGPT or another chat app ask this session: `/peer mcp start`
 - Make a webhook: `/peer webhook start` (peerlink then says how to load it in this session)
 - See contacts and last messages: `/peer status`
-- Share this session or rename it: `/peer share ali`, `/peer rename <name>`. With the user's own row words: `/peer share ali always allow` (or `ask first`, or `it's me` for the user's other computer). peerlink then says how to load it in this session.
+- Share this session or rename it: `/peer share ali`, `/peer rename <name>`. With the user's own row words: `/peer share ali always allow` (or `ask first`, or `read only` when they may ask and change nothing, or `it's me` for the user's other computer). peerlink then says how to load it in this session.
 - What waits for the user's yes: `/peer inbox`. Test a webhook: `/peer webhook test <name>`.
 
 Example of a full answer: To connect with Ali, type: /peer invite

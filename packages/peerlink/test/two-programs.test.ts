@@ -341,3 +341,35 @@ describe("A1: setup from a global npm install, with npm's folder first on PATH",
     expect((await exec(launcher, ["--version"], env)).err).toBe(`${line}\n`);
   }, 120_000);
 });
+
+describe("npm i -g peerlink-cli, peerlink setup, and later peerlink update", () => {
+  it("npm's copy is the old one then: it starts the version that setup installed, with the same words, and nothing is said", async () => {
+    const env0 = envFor("npm-first", []);
+    const npmPeerlink = await npmInstall(path.join(tmp, "npm-first", "npm"));
+    // (~/.local/bin is not on PATH: only npm's folder is.)
+    const env = envFor("npm-first", [path.dirname(npmPeerlink)]);
+    // The update put a newer version in peerlink's own folder, and its launcher where no terminal looks.
+    const app = path.join(env0.PEERLINK_HOME, "app", NEWER);
+    await fs.mkdir(path.join(app, "dist"), { recursive: true });
+    await fs.writeFile(path.join(app, "package.json"), JSON.stringify({ name: "peerlink-cli", version: NEWER, type: "module" }));
+    await fs.writeFile(path.join(app, "dist", "cli.js"), `console.log(${JSON.stringify(`peerlink ${NEWER}:`)}, process.argv.slice(2).join(" "));\n`);
+    const record = (v: Record<string, unknown>) => fs.writeFile(path.join(env0.PEERLINK_HOME, "install.json"), JSON.stringify({ v: 1, version: NEWER, app, launcher: path.join(env0.PEERLINK_BIN_DIR, "peerlink"), agents: ["claude-code"], ...v }));
+    await record({});
+    for (const words of [["--version"], ["status"], ["setup", "--agent", "codex"], ["update"]]) expect(await exec(npmPeerlink, words, env), words.join(" ")).toEqual({ code: 0, out: `peerlink ${NEWER}: ${words.join(" ")}\n`, err: "" });
+    // Nothing newer, a folder that is not peerlink's own, a file that is gone: npm's copy answers itself.
+    const outside = path.join(tmp, "npm-first", "elsewhere");
+    await fs.cp(app, outside, { recursive: true });
+    for (const v of [{ app: outside }, { app: path.join(env0.PEERLINK_HOME, "app", "98.0.0") }, { app: "" }]) {
+      await record(v);
+      expect((await exec(npmPeerlink, ["--version"], env)).out, JSON.stringify(v)).toBe(`${VERSION}\n`);
+    }
+  }, 60_000);
+
+  it("such a copy is no problem for the newer launcher; one from before 0.3.6 cannot do it and gets the one command", () => {
+    const at = (kind: "npm" | "launcher", version: string): Program => ({ file: `/${kind}/peerlink`, kind, root: `/${kind}`, version });
+    const ref = { version: NEWER, kind: "launcher" as const, file: "/launcher/peerlink" };
+    expect(programsProblem([at("npm", "0.3.6"), at("launcher", NEWER)], ref, false)).toBeNull();
+    expect(programsProblem([at("npm", "0.3.4")], ref, false)).toMatch(/run: npm uninstall -g peerlink-cli$/);
+    expect(programsProblem([at("npm", "0.3.6")], { ...ref, version: "0.3.5" }, false)).toContain("another peerlink first: 0.3.6");
+  });
+});

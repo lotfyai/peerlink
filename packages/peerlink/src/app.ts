@@ -66,7 +66,7 @@ import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.t
 import { FileRefused, agentInstructionLines, classify, pdfText, prepareFile, sizeText, textAsFile, textSummary, type CheckedFile } from "./files.ts";
 import { textSize } from "./paste.ts";
 import { wishes, type Wish } from "./wish.ts";
-import { accessOfMessage, keyMark, rowOf, shownText, type StrongRow, type TurnAccess } from "./access.ts";
+import { accessOfMessage, isGrantRow, keyMark, rowOf, shownText, type GrantRow, type TurnAccess } from "./access.ts";
 import { FileCheckError, FileGone, LivePull, checkManifest, cleanInbox, downloadFile, downloadFileBytes, dropOutbox, keepForPeer, outboxPieces, saveInInbox, saveOutsideFile, signManifest } from "./file-transfer.ts";
 import { inProject, isSecretPath, noProject, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
@@ -3179,7 +3179,7 @@ export class PeerApp {
    * Tell a contact about a share, an unshare or an answer. What is true on this computer applies at once; a
    * notice that cannot go now (no connection, or their keys changed and are not confirmed) waits for later.
    */
-  async tellContact(c: Contact, op: "share" | "unshare" | "access_answer", extra: { endpoint?: string; name?: string; allowed?: boolean; access?: StrongRow }): Promise<void> {
+  async tellContact(c: Contact, op: "share" | "unshare" | "access_answer", extra: { endpoint?: string; name?: string; allowed?: boolean; access?: GrantRow }): Promise<void> {
     // A share or an unshare for a person on my own server: the server's list says it (sayList). It reaches an open helper at
     // once and a closed one at its next login, and no notice waits anywhere. Said again here, because the name or the row
     // can be what changed; the same list again costs one small frame and changes nothing.
@@ -3327,7 +3327,7 @@ export class PeerApp {
     this.sharesAsked.set(c.code, Date.now());
     for (const ep of (await allEndpoints()).filter((e) => e.shares.includes(c.code) && !e.parked && !(e.window && folderGone(e)))) {
       const row = ep.rows && Object.hasOwn(ep.rows, c.code) ? ep.rows[c.code]?.row : undefined;
-      await this.tellContact(c, "share", { endpoint: ep.id, name: ep.name, ...(row === "always" || row === "me" ? { access: row } : {}) });
+      await this.tellContact(c, "share", { endpoint: ep.id, name: ep.name, ...(isGrantRow(row) ? { access: row } : {}) });
     }
   }
 
@@ -3375,7 +3375,7 @@ export class PeerApp {
       s.wake_to = w;
       const r = s.reachable!.find((x) => x.code === c.code && x.endpoint === endpoint)!;
       // What I have there, as its owner said it (their computer decides; this is only for my lists).
-      if (access === "always" || access === "me") r.access = access;
+      if (isGrantRow(access)) r.access = access;
       else delete r.access;
       since = r.since!;
       shown = r.name;
@@ -3417,7 +3417,7 @@ export class PeerApp {
    * give it back to its owner as an entry of the other person (both can open what the pair's key sealed). (`w`: the
    * session's second address, only for a person with a strong row there (WAKE). Sealed like the name.)
    */
-  private sealShare(c: { code: string; box_pk: string }, session: string, name: string, access: StrongRow | null, wake?: string): string {
+  private sealShare(c: { code: string; box_pk: string }, session: string, name: string, access: GrantRow | null, wake?: string): string {
     const text = utf8(JSON.stringify({ s: session, o: this.identity.code, r: c.code, n: name, ...(access ? { a: access } : {}), ...(wake ? { w: wake } : {}) }));
     const key = this.sharedKey(c);
     const nonce = new Uint8Array(createHmac("sha256", key).update("peerlink share entry\n").update(text).digest().subarray(0, 24));
@@ -3428,7 +3428,7 @@ export class PeerApp {
     return toB64(out);
   }
 
-  private openShare(c: { code: string; box_pk: string }, session: string, sealed: string): { name: string; access: StrongRow | null; wake?: string } | null {
+  private openShare(c: { code: string; box_pk: string }, session: string, sealed: string): { name: string; access: GrantRow | null; wake?: string } | null {
     try {
       const all = fromB64(sealed);
       const [nonce, ct] = [all.subarray(0, 24), all.subarray(24)];
@@ -3438,7 +3438,7 @@ export class PeerApp {
         const p = JSON.parse(fromUtf8(pt)) as { s?: unknown; o?: unknown; r?: unknown; n?: unknown; a?: unknown; w?: unknown };
         // (Made by that person, for me, for this session: anything else is no entry.)
         if (p.s !== session || p.o !== c.code || p.r !== this.identity.code) return null;
-        return typeof p.n === "string" ? { name: p.n, access: p.a === "always" || p.a === "me" ? p.a : null, ...(isWakeId(p.w) ? { wake: p.w } : {}) } : null;
+        return typeof p.n === "string" ? { name: p.n, access: isGrantRow(p.a) ? p.a : null, ...(isWakeId(p.w) ? { wake: p.w } : {}) } : null;
       }
     } catch {
       /* not for these keys, or not an entry */
@@ -3454,7 +3454,7 @@ export class PeerApp {
       const c = contacts.find((x) => isPerson(x, code));
       if (!c || c.blocked || c.key_mismatch || c.key_confirm) continue;
       // (WAKE: a row that the background service holds for this session is the person's row too, with the second address.)
-      const w: { wake?: string; row?: StrongRow } = await wakeFor(ep.id, code).catch(() => ({}));
+      const w: { wake?: string; row?: GrantRow } = await wakeFor(ep.id, code).catch(() => ({}));
       const own = rowOf(ep, c, process.pid);
       const row = own === "ask" ? (w.row ?? "ask") : own;
       out[code] = this.sealShare(c, ep.id, ep.name, row === "ask" ? null : row, row === "ask" ? undefined : w.wake);
@@ -3478,7 +3478,7 @@ export class PeerApp {
     if (!force && (await loadState()).shared_rev === rev) return;
     const r = (await this.requireConn().request("shared_list", {}, 8000)) as { rev: number; list: Array<{ code: string; session: string; name: string }> };
     const contacts = await loadContacts();
-    const open: Array<{ c: Contact; session: string; name: string; access: StrongRow | null; wake?: string }> = [];
+    const open: Array<{ c: Contact; session: string; name: string; access: GrantRow | null; wake?: string }> = [];
     for (const x of r.list ?? []) {
       const c = contacts.find((y) => isPerson(y, x.code));
       const p = c && !c.blocked && isEndpointId(x.session) && typeof x.name === "string" ? this.openShare(c, x.session, x.name) : null;
@@ -3618,9 +3618,9 @@ export class PeerApp {
 
   /**
    * Share this session. `row`: "ask" (each message waits for the owner's yes; this also takes a strong row back),
-   * "always" or "me" (access.ts). A strong row is for keys that are not in doubt, and it ends with the session.
+   * "read", "always" or "me" (access.ts). Such a row is for keys that are not in doubt, and it ends with the session.
    */
-  async shareWith(contacts: Contact[], row: StrongRow | "ask" = "ask", endpointId = this.session): Promise<string[]> {
+  async shareWith(contacts: Contact[], row: GrantRow | "ask" = "ask", endpointId = this.session): Promise<string[]> {
     if (row !== "ask")
       for (const c of contacts) {
         // (A share sends nothing: the answer says what was not given.)
@@ -4222,6 +4222,8 @@ export class PeerApp {
     // that person answers either way.)
     const to = answerTo ?? sendTo;
     if (to !== undefined && (v.access === "allowed" || v.access === "yes") && v.by === to && !hookIn && !v.sources.some((x) => x.kind === "peer" && x.code !== to)) return null;
+    // ("Read only": the owner chose that this sender gets answers with no question; the turn holds nobody else's text.)
+    if (to !== undefined && v.access === "read" && v.sources.length && v.sources.every((s) => s.kind === "peer" && s.code === to)) return null;
     if (answerTo === undefined) return `this turn handles a message from ${this.turnView.from || "a peer"}`;
     if (this.turnView.sources.length && this.turnView.sources.every((s) => s.kind === "peer" && s.code === answerTo)) return null;
     return "this turn also has text from somebody else";
@@ -5441,7 +5443,7 @@ export class PeerApp {
   private async myRowAt(t: { name: string; code: string }, session: string | null): Promise<string | null> {
     const x = ((await loadState()).reachable ?? []).find((r) => r.code === t.code && r.endpoint === (session ?? "").split("~")[0]);
     if (!x) return null;
-    return x.access === "always" ? `${t.name} always allows you there.` : x.access === "me" ? "It is you there." : `${t.name} is asked first.`;
+    return x.access === "read" ? `You can only read there: ${t.name} gets no change from you.` : x.access === "always" ? `${t.name} always allows you there.` : x.access === "me" ? "It is you there." : `${t.name} is asked first.`;
   }
 
   /** Extension points (session-app.ts): a message with no connection waits, and goes out later. A terminal command ends, so it keeps nothing. */

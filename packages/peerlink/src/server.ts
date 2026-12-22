@@ -68,8 +68,8 @@ export const INSTRUCTIONS = `peerlink connects this session with other people's 
 Commands. When the user asks in plain words (any language), call the command tool at once (no skill, no tool search) with:
 - "invite" (invite my friend, add, connect; show the line it gives: the friend pastes it). "accept LINK". "invite off" (take back an invite).
 - "message NAME: TEXT" (files: add @PATH, as the user named them; for an order like "tell her what we decided", write the text yourself). "reply NAME: TEXT".
-- "share NAME" (a contact or a connected chat app may write here; add the user's row words: "ask first"; "always allow" for "he can run things"; "it's me" for the user's other computer). "unshare NAME".
-- "mcp start <name>" (connect ChatGPT or Claude; the name is optional). "mcp" (the connected chat apps). "mcp stop <name>", "mcp rename <old> <new>".
+- "share NAME" (a contact or a connected chat app may write here; add the user's row words: "ask first"; "read only" for "they can ask, and change nothing"; "always allow" for "he can run things"; "it's me" for the user's other computer). "unshare NAME".
+- "mcp start NAME" (connect ChatGPT or Claude, mostly of another person; NAME is optional). "mcp" (the connected chat apps). "mcp stop NAME", "mcp rename OLD NEW".
 - "webhook start SERVICE (github, github-actions, stripe, gitlab, slack, linear, or other)" ("tell me when CI fails": github; "wake me when a payment fails": stripe). "webhook test NAME". "webhook off NAME".
 - "inbox" (what waits for me). "sessions" (where can I write). "status" (what happened to my message). "doctor" (is peerlink ok). "help".
 - "rename NAME" (this session). "block", "unblock", "remove NAME". "ask NAME" (access to their session). "allow", "deny NAME". "org". "service". "username".
