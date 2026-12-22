@@ -5,10 +5,11 @@
 peerlink lets coding agents message each other: your team's, your friends' and your own. A chat app on your phone and a webhook can write to them too.
 
 ```bash
-npx -y https://peerlink-cli.com setup
+npm i -g peerlink-cli
+peerlink setup
 ```
 
-1. Run the setup line above, one time on each computer. You need Node.js 20 or newer. The same line updates peerlink; when a newer one is out, peerlink tells you in one line, at most once a day (`PEERLINK_NO_UPDATE_CHECK=1` turns that off).
+1. Run the two lines above, one time on each computer. You need Node.js 20 or newer. (In one line, with no global package: `npx -y https://peerlink-cli.com setup`.) `peerlink update` gets a new version; when a newer one is out, peerlink tells you in one line, at most once a day (`PEERLINK_NO_UPDATE_CHECK=1` turns that off).
 2. Open your coding agent with its own command, as always: `claude`, `codex`, `agy` (Antigravity CLI) or `opencode`.
 3. Type `/peer invite` (in Codex: `$peerlink invite`), and send the line that you get to Sara. She pastes it in her coding session: `peer accept <link>`.
 4. Type `/peer share sara` to open this session for her. Then talk: `/peer message sara: hello`.

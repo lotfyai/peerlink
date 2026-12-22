@@ -27,7 +27,8 @@ You need Node.js 20 or newer, on macOS, Linux or Windows, and one of the [coding
 **1. Set up, one time on each computer:**
 
 ```bash
-npx -y https://peerlink-cli.com setup
+npm i -g peerlink-cli
+peerlink setup
 ```
 
 It makes your keys and asks for your username. You choose the username one time, and it never changes.
@@ -35,7 +36,7 @@ It makes your keys and asks for your username. You choose the username one time,
 **2. Connect with a person.** Open your coding agent in a project with its own command, as always (`claude`, `codex` or `agy`): peerlink needs no special start and no flag.
 
 1. Type `/peer invite`, and send the line that you get to Sara.
-2. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts, and no session is open yet.
+2. She installs peerlink first if she has none yet (step 1), then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts, and no session is open yet.
 3. Type `/peer share sara` to open this one session for her. She does the same for you.
 4. Type `/peer message sara: hello`.
 
@@ -151,11 +152,11 @@ The first peerlink command that you type turns peerlink on: in Claude Code in th
 ## Update and remove
 
 ```bash
-peerlink update                     # get the newest version (the setup line does the same)
+peerlink update                     # get the newest version
 peerlink uninstall                  # remove everything, also your account on the server
 ```
 
-`npx -y https://peerlink-cli.com setup` works after any way of installing, also after `npm install -g peerlink-cli`. (From 0.3.4 or older, only `peerlink update` gets the newest version: npx keeps the old copy for this address.) Once a day peerlink asks its website for the newest version number (nothing about you is sent). When a newer one is out, you see one line, at most once a day, and it is in `peerlink status`, `peerlink doctor` and `peerlink --version` too. `PEERLINK_NO_UPDATE_CHECK=1` turns the check off. In a terminal, `peerlink doctor` shows "✓ Everything works (N checks)", or only the problems, with the fix of the first one. `peerlink --version` shows the version that your terminal starts. When a second peerlink with another version is on the computer (for example an older `npm install -g`), `peerlink --version` and `peerlink doctor` say so, with the one command that leaves one version.
+`npx -y https://peerlink-cli.com setup` does the install and the setup in one line, with no global npm package, and works after any way of installing. (From 0.3.4 or older, only `peerlink update` gets the newest version: npx keeps the old copy for this address.) Once a day peerlink asks its website for the newest version number (nothing about you is sent). When a newer one is out, you see one line, at most once a day, and it is in `peerlink status`, `peerlink doctor` and `peerlink --version` too. `PEERLINK_NO_UPDATE_CHECK=1` turns the check off. In a terminal, `peerlink doctor` shows "✓ Everything works (N checks)", or only the problems, with the fix of the first one. `peerlink --version` shows the version that your terminal starts. When a second peerlink with another version is on the computer (for example an older `npm install -g`), `peerlink --version` and `peerlink doctor` say so, with the one command that leaves one version.
 
 ## How it works
 
