@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.8
+
+- **The list asks for the name of a chat app.** In `/peer mcp` and in `/peer share`, the row that connects a chat app now waits for a name in the box ("Whose chat app? Type a name, for example mostafa."); Enter alone connects your own. Before, that row ran at once, and the connection had no name. `/peer mcp rename` is in the list too.
+- **The screen of a start with no name shows the line with one**: `/peer mcp start <name>`. So do all other lines that connect a chat app.
+- **The screen says that the link is an MCP address.** `/peer mcp start mostafa` shows "Send this MCP link": Mostafa opens it in a browser, or adds it as an MCP server in Claude, ChatGPT or another app.
+- **The first line in a new project works at once.** In a project where peerlink was never used, `/peer mcp start mostafa` and `/peer webhook start` were refused with "Type the line alone", also when you typed it alone. Now they run, in Claude Code and in Codex.
+- **Links are real links in Claude Code:** a click opens the complete address, also when the window breaks it over two lines. A link or a secret that is too long for its line stands alone at the left edge (also in Codex and Antigravity), so a copy has no spaces in it.
+- **Every webhook takes a name at the start:** `/peer webhook start github muse`, `/peer webhook start stripe muse <the secret>`, `/peer webhook start github-actions muse acme/shop`. Before, only your own script could have one: for a service the name was dropped, or taken as the secret. The list asks for it.
+- **A window that is still open from before an update says so:** "This window still runs 0.3.8. For 0.3.9: /reload-plugins, or open it again." Before, such a window refused what only the new version knows, and gave no reason.
+
 ## 0.3.7
 
 - **Always allow: the commands of the project run with no question** (git, npm, tests, a build), in this project only. On macOS they run in the system's sandbox, and Claude Code no longer asks you about each one; edits of the project's files neither. Your own "deny" and "ask" rules in Claude Code's settings still hold.

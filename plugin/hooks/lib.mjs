@@ -9,10 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
 import { screenLine, shapeLog } from "./screen-rule.mjs";
-import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, knownFirstWord, shown as shownAs, shownInTerminal, typedRoot, unknownWord } from "./root.mjs";
+import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, knownFirstWord, linksApart, shown as shownAs, shownInTerminal, typedRoot, unknownWord } from "./root.mjs";
 export { knownFirstWord, unknownWord };
 
-export { ROOT, ROOT_TAKEN };
+export { ROOT, ROOT_TAKEN, linksApart };
 
 export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 

@@ -7,6 +7,8 @@ export declare const GONE: RegExp;
 export declare const TERMINAL_WORDS: string[];
 export declare const PROGRAMS: string[];
 export declare function shown<T>(text: T, root: string | null | undefined, terminal?: string): T;
+/** A link that does not fit behind its label stands alone on the next line, from the left edge. */
+export declare function linksApart<T>(text: T, columns?: number): T;
 export declare function shownInTerminal<T>(text: T, terminal: string, under?: { head: number | null }): T;
 export declare function typedRoot(text: unknown, roots?: { slash?: string[]; dollar?: string[] }): { sign: string; root: string; sep: string; name: string; rest: string } | null;
 export declare const SIGNED: Record<"claude" | "opencode" | "antigravity" | "codex" | "terminal", { slash?: string[]; dollar?: string[] }>;

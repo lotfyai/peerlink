@@ -28,6 +28,8 @@ export function namesFrom(files: { contacts?: unknown; state?: unknown; endpoint
 /** What can follow `before` (from the word peerlink on): where the replaced part starts, and the rows. null: nothing. */
 export function complete(before: string, names: Names, opts?: { terminal?: boolean }): { start: number; rows: Row[]; exact: boolean } | null;
 export function commonStart(rows: Row[]): string;
+/** What the person can still type behind the line of a question's row ("mcp start": a name), or null. */
+export function needOf(line: string): string | null;
 
 /** Words that peerlink had and has no more (the task words), after the root. */
 export const GONE: RegExp;

@@ -162,7 +162,7 @@ describe("every slash command", () => {
       ["/peer share a webhook", /^Which service sends the events\?/],
       ["/peer share a service", /^Which service sends the events\?/],
       // (No chat app is connected on this computer: the answer says how to connect one. chat-share.test.ts has the rows.)
-      ["/peer share with mcp", /^✗ No chat app is connected yet\n\n {2}To connect one: peerlink mcp start$/],
+      ["/peer share with mcp", /^✗ No chat app is connected yet\n\n {2}To connect one: peerlink mcp start <name>$/],
       ["/peer mcp stop", /^No chat app is connected/],
       ["/peer webhook list", /^You have no webhooks/],
       // (access-rows 0bddc2c: the person looked at the files that messages from outside changed; the webhooks' commands run again.)
@@ -400,7 +400,7 @@ describe("every slash command", () => {
       // What is for a terminal stays the program's own line, in every place. (Codex: its own list in that place.)
       expect(await typed(ali, `${first} help all`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peerlink" : "To remove peerlink, in a terminal: peerlink uninstall");
       // The line that goes to another person is the same in every place, and every place takes it as it is.
-      expect(await typed(ali, `${first} invite`, where), root).toMatch(/\n {2}peer accept https:\/\//);
+      expect(await typed(ali, `${first} invite`, where), root).toMatch(/\n(?: {2})?peer accept https:\/\/\S+\n/);
     }
     // The mod keeps its root for the other hooks of this Claude Code process (run/mod-<process id>): a line with no word of the mod has its form too.
     const mark = path.join(ali.home, "run", `mod-${process.pid}`);
@@ -465,7 +465,7 @@ describe("every slash command", () => {
     expect(shownInTerminal("Usage: peerlink hook send --data '<text>'", "peer")).toBe("Usage: peer hook send --data '<text>'");
     // A line for another computer stays as it is: the program there is "npx -y peerlink-cli".
     expect(shown("run: npx -y peerlink-cli@0.3.0 hook send --wait 60", "/peer")).toBe("run: npx -y peerlink-cli@0.3.0 hook send --wait 60");
-    const exact = "run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.7.tgz hook send --wait 60";
+    const exact = "run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.8.tgz hook send --wait 60";
     expect(shown(exact, "/peer")).toBe(exact);
     // A command of the terminal alone keeps the name of the program on that computer (the short one, where setup added it),
     // never the slash.

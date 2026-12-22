@@ -293,29 +293,65 @@ it("a /peer word with something missing says what the box needs: a row only wher
 });
 
 describe("a list whose rows run at once has Not now first (Enter by accident runs nothing)", () => {
-  it("the services of a webhook: Enter at once keeps the box and runs nothing; a list narrowed by letters has no Not now", async () => {
-    expect((await typed("/peer webhook start ")).slice(0, 2)).toEqual(["Choose one:", "❯ Not now"]);
+  it("the contacts of a share: Enter at once keeps the box and runs nothing; a list narrowed by letters has no Not now", async () => {
+    expect((await typed("/peer share "))[1]).toBe("❯ Not now");
     expect(await key("return")).toBe(false);
-    expect(box.text).toBe("/peer webhook start ");
+    expect(box.text).toBe("/peer share ");
     expect(ran).toEqual([]);
-    expect((await typed("/peer webhook start git"))[1]).not.toBe("❯ Not now");
+    expect((await typed("/peer share l"))[1]).not.toBe("❯ Not now");
+  });
+
+  it("the services of a webhook: no row runs at once (each can get a name), so the list has no Not now", async () => {
+    expect((await typed("/peer webhook start "))[1]).toMatch(/^❯ github /);
   });
 });
 
 describe("a row whose line needs one more value (the owner's webhook finding)", () => {
   it("github-actions in the list of services: the box holds the line, nothing ran, and the line over the box says what to type", async () => {
-    // (The services' rows run at once: "Not now" comes first and is marked.)
-    expect((await typed("/peer webhook start ")).slice(0, 2)).toEqual(["Choose one:", "❯ Not now"]);
-    expect(await key("down")).toBe(false);
+    expect((await typed("/peer webhook start "))[1]).toMatch(/^❯ github /);
     expect(await key("down")).toBe(false);
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("/peer webhook start github-actions ");
     expect(ran).toEqual([]);
-    expect(await shown()).toEqual(["Type the repository: owner/name. Enter alone: the one of this folder."]);
+    expect(await shown()).toEqual(["Type a name, owner/repository, or both. Enter alone: this folder's own."]);
     // The person types the value: the line stays.
-    expect(await typed("/peer webhook start github-actions sara/shop")).toEqual(["Type the repository: owner/name. Enter alone: the one of this folder."]);
+    expect(await typed("/peer webhook start github-actions sara/shop")).toEqual(["Type a name, owner/repository, or both. Enter alone: this folder's own."]);
     // Another line: the hint goes.
     expect(await typed("/peer status")).toEqual([]);
+  });
+
+  it("the owner's case: /peer mcp, the row start: the box waits for the name, and nothing ran; Enter sends the line with it", async () => {
+    const hint = "Whose chat app? Type a name, for example mostafa. Enter alone: your own.";
+    expect((await typed("/peer mcp "))[1]).toMatch(/^❯ start +connect a chat app: type its name/);
+    expect(await key("return")).toBe(false);
+    expect([box.text, ran, await shown()]).toEqual(["/peer mcp start ", [], [hint]]);
+    expect(await typed("/peer mcp start mostafa")).toEqual([hint]);
+    // (The list is closed: Enter belongs to the box, which runs the whole line.)
+    expect(await key("return")).toBe(true);
+    await enter("mcp start mostafa");
+    expect(ran).toEqual(["peerlink mcp start mostafa"]);
+    // The same from "/peer share": a chat app that is not connected yet.
+    expect((await typed("/peer share a c"))[1]).toMatch(/^❯ a chat app /);
+    expect(await key("return")).toBe(false);
+    expect([box.text, await shown()]).toEqual(["/peer mcp start ", [hint]]);
+  });
+
+  it("the rows of a question do the same: a new chat app and a service fill the box, a webhook that needs its list runs", async () => {
+    const rows: Array<[string, string]> = [["Not now", "not now share"], ["A chat app (Claude, ChatGPT): connect one first", "mcp start"], ["A webhook (GitHub, Stripe, a script)", "webhook start"]];
+    helper = () => ({ say: "Share with whom?", list: list("Share with whom?", rows) });
+    // (The second page of the list of people: a question of the helper.)
+    await enter("share more 8");
+    expect(await shown()).toHaveLength(5);
+    await key("down");
+    expect(await key("return")).toBe(false);
+    expect([box.text, await shown()]).toEqual(["/peer mcp start ", ["Whose chat app? Type a name, for example mostafa. Enter alone: your own."]]);
+    // The question ended: an empty box shows it no more.
+    expect(await typed("")).toEqual([]);
+    helper = () => ({ say: "Which service sends the events?", list: list("Which service sends the events?", [["Not now", "not now"], ["GitHub", "webhook start github"]]) });
+    await enter("webhook");
+    await key("down");
+    expect(await key("return")).toBe(false);
+    expect([box.text, await shown()]).toEqual(["/peer webhook start github ", ["Type a name for it, for example muse. Enter alone: the service's name."]]);
   });
 
   it("an answer that asks for one more value puts the line so far back into the box; a step of another command does not", async () => {

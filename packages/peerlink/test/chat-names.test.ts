@@ -53,7 +53,7 @@ describe("a name for each connection", () => {
     const said = await typed("mcp start mostafa");
     if (process.env.SHOW) console.log(said);
     // One link to send, the code beside it, and the next step with the name.
-    expect(said).toMatch(/^mostafa can connect a chat app now\n\n {2}Send this link: +http\S+\/m\/[\w-]{22}\n {2}Or this code: +[0-9A-Z]{4}-[0-9A-Z]{4} [^\n]*\n/);
+    expect(said).toMatch(/^mostafa can connect a chat app now\n\n {2}Send this MCP link: +http\S+\/m\/[\w-]{22}\n {2}They can: +open it, or add it as an MCP server in their app\n {2}Or this code: +[0-9A-Z]{4}-[0-9A-Z]{4} [^\n]*\n/);
     expect(said).toMatch(/\n {2}To share a session after that: \S+ share mostafa$/);
     expect(await typed("mcp start muse")).toMatch(/^muse can connect a chat app now\n/);
     expect(await typed("mcp")).toMatch(/^No chat app is connected\n\n {2}Codes that wait:\n {4}mostafa {3}code works until (?:tomorrow )?\d\d:\d\d\n {4}muse {6}code works until (?:tomorrow )?\d\d:\d\d\n/);

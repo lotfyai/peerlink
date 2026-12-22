@@ -122,11 +122,17 @@ export const webhookOpens = (rest: string): boolean =>
   rest !== "" && !/^(?:list|start|off|delete|remove|stop|rotate|new|test)$/i.test(rest) && !/^(?:off|delete|remove|stop|test)\s/i.test(rest) && !/^\S+\s+test(?:\s|$)/i.test(rest);
 /** The lines about requests with a wrong signature or refused ones (hooks.ts hookTrouble), for these webhooks. */
 const troubles = (hooks: Array<Record<string, unknown>>): string[] => hooks.map((h) => hookTrouble(h)).filter((l): l is string => l !== null);
-/** The name that `rest` makes or changes, for the question before it. */
-export function webhookName(rest: string): { name: string; rotate: boolean } {
+/**
+ * The name that `rest` makes or changes, for the question before it. `who`: the words that the person's own line must have
+ * when no question is asked (the service, and the name when there is one: an agent never adds a name by itself).
+ */
+export function webhookName(rest: string): { name: string; rotate: boolean; who?: string[] } {
   const rotate = /^(?:rotate|new)\s+(\S.*)$/i.exec(rest);
   if (rotate) return { name: rotate[1]!, rotate: true };
-  const start = /^start\s+(\S+)/i.exec(rest);
+  const start = /^start\s+(\S+)\s*([\s\S]*)$/i.exec(rest);
+  const s = start ? serviceOf(start[1]!) : undefined;
+  const called = !start || !start[2] ? "" : !s ? start[2] : s.provider === "hmac-sha256" ? start[2] : nameAndValue(s, start[2]).name;
+  if (start && called) return s ? { name: called, rotate: false, who: [start[1]!, called] } : { name: `${start[1]} ${called}`, rotate: false };
   return { name: start ? start[1]! : rest, rotate: false };
 }
 
@@ -160,7 +166,7 @@ export async function webhookCommand(app: SessionApp, rest: string, list: boolea
   const name = more.join(" ");
   if (list || /^list$/i.test(rest)) return everyWebhook(app);
   if (!rest) return report(app);
-  if (/^start$/i.test(verb)) return name ? start(app, more[0]!, more.slice(1).join(" "), byPerson) : { say: "Which service sends the events?", choose: { question: "Which service sends the events?", multi: false, options: SERVICES.map((s) => ({ label: s.name, then: `webhook start ${s.word}` })) } };
+  if (/^start$/i.test(verb)) return name ? start(app, more[0]!, more.slice(1).join(" "), byPerson) : { say: answer("Which service sends the events?", { notes: [`Type a name behind the service if you want one: webhook start github muse`] }), choose: { question: "Which service sends the events?", multi: false, options: SERVICES.map((s) => ({ label: s.name, then: `webhook start ${s.word}` })) } };
   if (/^stop$/i.test(verb)) return stop(app, name);
   if (/^(?:off|delete|remove)$/i.test(verb)) return name ? off(app, name) : stop(app, "");
   if (/^(?:rotate|new)$/i.test(verb)) return rotate(app, name, byPerson);
@@ -191,7 +197,9 @@ async function unknownWebhook(app: SessionApp, verb: string, more: string[]): Pr
   if (near) return { say: answer(failed(`peerlink webhook does not know "${w}"`), { next: `Did you mean: peerlink webhook ${[near, ...more].join(" ")}` }) };
   const here = (await listHooks(app)).filter((h) => h.session === app.session).map((h) => String(h.name));
   const what = [verb, ...more].join(" ").slice(0, 40);
-  return { say: answer(failed(`No webhook "${what}"`), { notes: [here.length ? `Webhooks here: ${here.join(", ")}.` : null], next: step("make one", "peerlink webhook start") }) };
+  // ("webhook muse": the line that makes one with this name.)
+  const named = !more.length && NAME_ALONE.test(verb) ? ` ${w}` : "";
+  return { say: answer(failed(`No webhook "${what}"`), { notes: [here.length ? `Webhooks here: ${here.join(", ")}.` : null], next: step(named ? "make one with this name" : "make one", `peerlink webhook start${named}`) }) };
 }
 
 const mine = async (app: SessionApp): Promise<{ here: string[]; elsewhere: number }> => {
@@ -230,30 +238,56 @@ async function freeName(app: SessionApp, word: string): Promise<string> {
   for (let i = 1; ; i++) if (!used.has(i === 1 ? word : `${word}-${i}`)) return i === 1 ? word : `${word}-${i}`;
 }
 
-async function start(app: SessionApp, word: string, rest: string, byPerson: boolean): Promise<Say> {
-  const moved = rest ? null : await takeHookHere(app, word);
+/** A signing secret or token of a service, or a long random word: never a name (a name shows in every list). */
+const looksSecret = (w: string): boolean => /^(?:whsec_|lin_wh_|glpat-|sk_|rk_|xox[a-z]-)/i.test(w) || /^[0-9a-f]{24,}$/i.test(w) || w.length > 24;
+/** One short word of letters, digits and "-": a name, when it stands alone behind a service that needs a secret. */
+const NAME_ALONE = /^[a-z][a-z0-9-]{0,19}$/i;
+
+/**
+ * "webhook start github muse", "webhook start stripe muse whsec_...", "webhook start github-actions muse acme/shop": the
+ * name that the person gives this webhook, and the value that the service needs (a secret, a repository), in any order.
+ */
+export function nameAndValue(s: Service, rest: string): { name: string; value: string } {
+  const words = rest.trim().split(/\s+/).filter(Boolean);
+  const split = (is: (w: string) => boolean): { name: string; value: string } => ({ name: words.filter((w) => !is(w)).join(" "), value: words.filter(is).join(" ") });
+  if (s.provider === "github-actions") {
+    const found = split((w) => w.includes("/"));
+    // (Two words and no repository: "my shop" is a repository in the wrong form, as before, and no name.)
+    return found.value || words.length === 1 ? found : { name: "", value: rest.trim() };
+  }
+  if (!s.secret && !s.ownServer) return { name: words.join(" "), value: "" };
+  if (words.some(looksSecret)) return split(looksSecret);
+  // One short word alone is the name. Two words: the name, then the secret.
+  if (words.length === 1) return NAME_ALONE.test(words[0]!) ? { name: words[0]!, value: "" } : { name: "", value: words[0]! };
+  return { name: words.slice(0, -1).join(" "), value: words.at(-1) ?? "" };
+}
+
+async function start(app: SessionApp, word: string, said: string, byPerson: boolean): Promise<Say> {
+  const moved = said ? null : await takeHookHere(app, word);
   if (moved) return { say: answer(done(`The webhook ${moved} comes to this session now`), { notes: ["The URL is the same."], next: step("stop it", `peerlink webhook stop ${moved}`) }) };
   const s = serviceOf(word);
   // "webhook start deploy": a name for a service of their own.
-  if (!s) return signed(app, [word, rest].filter(Boolean).join(" "), byPerson);
-  if (s.provider === "hmac-sha256") return signed(app, rest || (await freeName(app, "events")), byPerson);
+  if (!s) return signed(app, [word, said].filter(Boolean).join(" "), byPerson);
+  if (s.provider === "hmac-sha256") return signed(app, said || (await freeName(app, "events")), byPerson);
+  const { name: called, value: rest } = nameAndValue(s, said);
+  const line = `peerlink webhook start ${s.word}${called ? ` ${called}` : ""}`;
   // The service makes the secret: the question for it, with where it is, and the line with the value to add.
-  if (s.secret && !rest) return { say: answer(s.secret.question, { notes: numbered(s.secret.where), next: step("give it", `peerlink webhook start ${s.word} <the ${s.secret.word}>`) }) };
+  if (s.secret && !rest) return { say: answer(s.secret.question, { notes: numbered(s.secret.where), next: step("give it", `${line} <the ${s.secret.word}>`) }) };
   // A secret in the wrong form never makes a webhook: no real event of the service would pass its check (the tour: "start
   // stripe not-a-secret" made one). Stripe's starts with whsec_; Slack's is 32 hexadecimal signs.
   const form = s.word === "stripe" ? /^whsec_[A-Za-z0-9+/=_-]{16,}$/ : s.word === "slack" ? /^[0-9a-f]{32}$/i : null;
   if (s.secret && rest && form && !form.test(rest.trim()))
-    return { say: answer(failed(`This is not a ${s.name.split(" ")[0]} ${s.secret.word}`), { notes: [s.word === "stripe" ? "It starts with whsec_." : "It is 32 letters and digits."], next: step("give it", `peerlink webhook start ${s.word} <the ${s.secret.word}>`) }) };
+    return { say: answer(failed(`This is not a ${s.name.split(" ")[0]} ${s.secret.word}`), { notes: [s.word === "stripe" ? "It starts with whsec_." : "It is 32 letters and digits."], next: step("give it", `${line} <the ${s.secret.word}>`) }) };
   // GitHub Actions: the repository whose runs may send. A missing one is a question, never a failure.
   let repository: string | undefined;
   if (s.provider === "github-actions") {
-    const which = await actionsRepository(rest);
+    const which = await actionsRepository(rest, called);
     if (typeof which.repo !== "string") return which;
     repository = which.repo;
   }
   app.markExposed();
   const h = await createHook(app, {
-    name: await freeName(app, s.provider === "gitlab" ? "gitlab" : s.word),
+    name: called || (await freeName(app, s.provider === "gitlab" ? "gitlab" : s.word)),
     provider: s.provider,
     ...(s.secret || (s.ownServer && rest) ? { signing_secret: rest } : {}),
     ...(s.ownServer ? { own_server: true } : {}),
@@ -272,8 +306,8 @@ export const REPOSITORY_QUESTION = "Which GitHub repository sends the events?";
  * The repository of a GitHub Actions webhook: the one the person typed, else the one remote of this folder that points to
  * GitHub. Several: rows. None, or words that name no repository: the question, and the line to type with the value.
  */
-async function actionsRepository(rest: string): Promise<Say> {
-  const line = "peerlink webhook start github-actions <owner>/<name>";
+async function actionsRepository(rest: string, called = ""): Promise<Say> {
+  const line = `peerlink webhook start github-actions ${called ? `${called} ` : ""}<owner>/<name>`;
   if (rest) {
     const repo = repositoryOf(rest);
     if (repo) return { repo };
@@ -282,7 +316,7 @@ async function actionsRepository(rest: string): Promise<Say> {
   const here = await reposHere();
   if (here.length === 1) return { repo: here[0]!.repo };
   if (here.length > 1)
-    return { say: REPOSITORY_QUESTION, choose: { question: REPOSITORY_QUESTION, multi: false, options: here.map((r) => ({ label: r.remote ? `${r.repo}   remote ${r.remote}` : r.repo, then: `webhook start github-actions ${r.repo}` })) } };
+    return { say: REPOSITORY_QUESTION, choose: { question: REPOSITORY_QUESTION, multi: false, options: here.map((r) => ({ label: r.remote ? `${r.repo}   remote ${r.remote}` : r.repo, then: `webhook start github-actions ${called ? `${called} ` : ""}${r.repo}` })) } };
   return { say: answer(REPOSITORY_QUESTION, { notes: ["This folder has no GitHub remote. Type the repository as owner/name."], next: step("give it", line) }) };
 }
 

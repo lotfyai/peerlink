@@ -107,6 +107,26 @@ export function shown(text, root, terminal = "peerlink") {
     .join("\n");
 }
 
+/** What a person copies as one piece: a link, the line of an invite with its link, or one long word (a secret, a path). */
+const COPIED = /^(.*?)((?:(?:\/|\$)?peer(?:link)? accept |npx (?:-y )?)?https?:\/\/\S+|(?<!\S)\S{40,})$/;
+
+/**
+ * A link or a secret that does not fit behind its label: alone on the next line, from the left edge. An agent folds a long line by
+ * itself and starts the rest of it under the text, so what was copied got spaces in the middle. At the left edge there are
+ * none, and a browser or an app takes both parts as one address. `columns`: the signs that fit in a line of this window.
+ * (A line of a message that the screen quotes stays as it is.)
+ */
+export function linksApart(text, columns = 80) {
+  if (typeof text !== "string") return text;
+  return text
+    .split("\n")
+    .flatMap((line) => {
+      const m = line.length > columns && !/^\s*(?:│|>)/.test(line) ? COPIED.exec(line) : null;
+      return m ? [...(m[1].trim() ? [m[1].trimEnd()] : []), m[2]] : [line];
+    })
+    .join("\n");
+}
+
 /** A colour or a style of a terminal stands before the word (a command in bold). */
 const TYPED_ON_A_SCREEN = typed([...WORDS, ...TERMINAL_WORDS], "(?<=^|[^\\w./$@:-]|\\x1b\\[[0-9;]*m)");
 /** "In the chat box of that session, type: peerlink share sara": a line for a session, read in a terminal. */

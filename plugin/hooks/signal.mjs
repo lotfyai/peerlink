@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, personLine, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint, waitForHelpers, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, linksApart, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, personLine, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint, waitForHelpers, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -46,9 +46,12 @@ function runCommandRequest(args, prefixed) {
 /** A prompt as one value: the helper knows the prompts that an agent scheduled, and such a prompt is not "typed by the person". */
 const promptHash = (text) => (typeof text === "string" && text.trim() ? createHash("sha256").update(text.trim()).digest("hex") : undefined);
 
-/** What a person reads has the form of this window ("/peer status", "$peerlink status"); what the model reads stays as it is. */
+/**
+ * What a person reads has the form of this window ("/peer status", "$peerlink status"); what the model reads stays as it is.
+ * (A long link stands alone in Codex. In Claude Code, register.js draws it by the width of the window.)
+ */
 let root = "peerlink";
-const show = (o) => out({ ...o, ...Object.fromEntries(["systemMessage", "stopReason", "reason"].filter((k) => typeof o[k] === "string").map((k) => [k, shown(o[k], root)])) });
+const show = (o) => out({ ...o, ...Object.fromEntries(["systemMessage", "stopReason", "reason"].filter((k) => typeof o[k] === "string").map((k) => [k, isCodexHook() ? linksApart(shown(o[k], root)) : shown(o[k], root)])) });
 
 const event = process.argv[2];
 

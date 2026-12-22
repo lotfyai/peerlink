@@ -9,6 +9,8 @@ const NEED = {
   text: "Type your message, then press Enter.",
   link: "Paste the invite link, then press Enter.",
   name: "Type the new name, then press Enter.",
+  /** A chat app is mostly the one of another person: its connection gets their name. */
+  app: "Whose chat app? Type a name, for example mostafa. Enter alone: your own.",
   /** (A command whose list of names opens next; shown only where that list has no rows.) */
   who: "Type a name, then press Enter.",
 };
@@ -64,26 +66,38 @@ export const SLASH = {
  * opens next. `word`: a contact with this name has the row of its own (the line "share <word>" is that contact).
  */
 const OTHERS = [
-  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start", about: "Claude, ChatGPT: connect it, then share" },
+  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start ", about: "Claude, ChatGPT: connect it, then share", need: NEED.app },
   { text: "a webhook", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script wakes this session" },
 ];
 
 /**
- * What "webhook start" can make (SERVICES in webhook-command.ts). `need`: the service needs one more value from the
- * person: its row only puts the line into the box, and this line says what to type (register.js). Enter with no value
- * still runs: peerlink then says where to find it, and the line comes back into the box.
+ * What "webhook start" can make (SERVICES in webhook-command.ts). `need`: every webhook can get a name, and some services
+ * need one more value: the row only puts the line into the box, and this line says what to type (register.js). Enter with
+ * nothing more still runs: the webhook gets the name of its service, or peerlink says where to find the value and the line
+ * comes back into the box.
  */
-const SECRET = "Paste the signing secret, then press Enter. Enter alone: where to find it.";
+const CALLED = "Type a name for it, for example muse. Enter alone: the service's name.";
+const SECRET = "Type a name if you want, then paste the secret. Enter alone: where it is.";
 const SERVICES = [
-  ["github", "events of a repository"],
-  ["github-actions", "a workflow step, checked with GitHub's token", "Type the repository: owner/name. Enter alone: the one of this folder."],
+  ["github", "events of a repository", CALLED],
+  ["github-actions", "a workflow step, checked with GitHub's token", "Type a name, owner/repository, or both. Enter alone: this folder's own."],
   ["stripe", "payments", SECRET],
-  ["gitlab", "GitLab.com: pipelines, pushes", "Paste the signing token, then press Enter. Enter alone: where to find it."],
-  ["gitlab-server", "a GitLab on your own server"],
+  ["gitlab", "GitLab.com: pipelines, pushes", SECRET.replace("secret", "token")],
+  ["gitlab-server", "a GitLab on your own server", CALLED],
   ["slack", "events of your Slack app", SECRET],
   ["linear", "issues", SECRET],
-  ["other", "any script that signs with curl"],
+  ["other", "any script that signs with curl", "Type a name for it, for example deploy. Enter alone: events."],
 ];
+/**
+ * A row of a question ("Share with whom?", "Which service sends the events?") gives the same lines as the rows here: what
+ * can the person still type behind this line? null: nothing, the row runs at once.
+ */
+export function needOf(line) {
+  const words = low(line).trim();
+  if (words === "mcp start") return NEED.app;
+  const service = /^webhook start (\S+)$/.exec(words)?.[1];
+  return SERVICES.find(([text]) => text === service)?.[2] ?? null;
+}
 const TERMINAL = [
   ["doctor", "check peerlink on this computer"],
   ["setup", "connect peerlink to your agents"],
@@ -236,7 +250,7 @@ export function complete(before, names, { terminal = false } = {}) {
         ...plain(people.filter((c) => !c.shared)),
         ...list(names.colleagues).map((n) => ({ text: n, about: "colleague, Ask first" })),
         ...chats(false),
-        ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.word)).map(({ text, more, line, about }) => ({ text: more && list(names.chats).length ? more : text, line, about })),
+        ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.word)).map(({ text, more, line, about, need }) => ({ text: more && list(names.chats).length ? more : text, line, about, ...(need ? { need } : {}) })),
       ]);
     case "unshare":
       return rows(rest, [...plain(people.filter((c) => c.shared)), ...chats(true)]);
@@ -257,7 +271,12 @@ export function complete(before, names, { terminal = false } = {}) {
     case "mcp":
       if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), list(names.chats).map((a) => ({ text: a.name, about: "chat app" })));
       if (terminal) return rows(rest, [{ text: "stop ", about: "disconnect a chat app" }]);
-      return rows(rest, [{ text: "start", about: "connect a chat app: get the address" }, { text: "stop ", about: "disconnect a chat app" }]);
+      if (/^rename +/i.test(rest)) return rows(rest.replace(/^rename +/i, ""), list(names.chats).map((a) => ({ text: `${a.name} `, about: "chat app", need: NEED.name })));
+      return rows(rest, [
+        { text: "start ", about: "connect a chat app: type its name", need: NEED.app },
+        { text: "stop ", about: "disconnect a chat app", need: NEED.who },
+        ...(list(names.chats).length ? [{ text: "rename ", about: "another name for a chat app", need: NEED.name }] : []),
+      ]);
     default:
       return null;
   }

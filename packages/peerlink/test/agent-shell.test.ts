@@ -49,6 +49,9 @@ describe("what the person asked for (wishes)", () => {
     expect(asks("allow files from lotfy", "files", "lotfy")).toBe(true);
     expect([asks("unblock eve", "unblock", "eve"), asks("block eve", "unblock", "eve")]).toEqual([true, false]);
     expect([asks("make a webhook for github", "webhook", "github"), asks("make a webhook", "webhook", "github")]).toEqual([true, false]);
+    // The service and the name that the person gives it: both must be in their words.
+    for (const said of ["make a github webhook named muse", "make a webhook for github called muse", "webhook start github muse"]) expect(wishes(said, { act: "webhook", who: ["github", "muse"] }), said).toBe(true);
+    for (const said of ["make a github webhook", "make a webhook named muse", "make a github webhook named museum", "do not make a github webhook named muse"]) expect(wishes(said, { act: "webhook", who: ["github", "muse"] }), said).toBe(false);
     expect([asks("open the mcp of this session", "mcp"), asks("what is mcp", "mcp")]).toEqual([true, false]);
   });
 });

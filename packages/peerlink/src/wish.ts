@@ -130,8 +130,9 @@ export function wishes(said: string, wish: Wish, people: readonly string[] = [])
     const t = plain[i]!;
     const name = nameAt(i);
     if (name) {
-      // "sara and omar", never "share sara's session with omar".
-      if (names && !AND.test(plain[i - 1]!)) return false;
+      // "sara and omar", never "share sara's session with omar". (A webhook's two words are its service and its own name:
+      // "make a github webhook named muse". Both are in `who`, so both are the person's own words.)
+      if (names && !AND.test(plain[i - 1]!) && !(act === "webhook" && name.who !== null)) return false;
       names++;
       if (name.who !== null) found.add(name.who);
       i += name.size;

@@ -429,7 +429,7 @@ describe("pure parts", () => {
     expect(rows("peerlink share with c")).toEqual([["chatgpt chat", "chat app"]]);
     expect(rows("peerlink unshare ")).toEqual([["claude chat", "chat app"]]);
     expect(rows("peerlink mcp stop ")).toEqual([["claude chat", "chat app"], ["chatgpt chat", "chat app"]]);
-    expect(rows("peerlink mcp ")).toEqual([["start", "connect a chat app: get the address"], ["stop ", "disconnect a chat app"]]);
+    expect(rows("peerlink mcp ")).toEqual([["start ", "connect a chat app: type its name"], ["stop ", "disconnect a chat app"], ["rename ", "another name for a chat app"]]);
   });
 
   it("the line and the wrapped text", () => {

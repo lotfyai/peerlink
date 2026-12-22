@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { NEXT_SCREEN } from "../../../plugin/hooks/screen-rule.mjs";
 import { LONG_SCREENS, broken, shapeOf } from "../src/screen-gate.ts";
 import { answer, done, failed, step, waits } from "../src/say.ts";
 import { SHAPE_LOG } from "./fixtures/shape-log.ts";
@@ -39,6 +40,17 @@ describe("the rule of a screen", () => {
     expect(broken(shapeOf(`${failed("x".repeat(60))}`))).toEqual([]);
     expect(broken(shapeOf(`${failed("x".repeat(61))}`))).toEqual(["line 1 has 61 signs (at most 60)"]);
     expect(broken(shapeOf("✓ Done\n\n  To stop it: peerlink unshare sara\n  To see it: peerlink status"))).toEqual(["2 next steps (at most 1)"]);
+  });
+
+  it("a link or a secret alone at the left edge is a row of its screen, never the start of a new one", () => {
+    const link = `https://peerlink-cli.com/i/#${"a".repeat(60)}`;
+    for (const copy of [`peer accept ${link}`, link, "ab".repeat(32)]) {
+      const screen = `Send this line to one person\n\n${copy}\n\n  It works one time, for 24 hours.`;
+      expect(screen.split(NEXT_SCREEN), copy).toHaveLength(1);
+      expect(broken(shapeOf(screen)), copy).toEqual([]);
+    }
+    // Two notices in one text are still two screens.
+    expect("✓ Sent to sara\n\npeerlink: Ali is a contact now\n\n✗ Not sent".split(NEXT_SCREEN)).toHaveLength(3);
   });
 
   it("every text of a row in the completion list is at most 45 signs (plugin-anywhere/hooks/complete.mjs)", () => {

@@ -122,14 +122,14 @@ What the official pages of the chat companies say (read 2026-12-18; peerlink did
 
 **You connect a chat app one time. After that you share sessions with it, like with a person.**
 
-1. In any session, type `/peer mcp start`, or with a name for this connection: `/peer mcp start mostafa`. You get a one-time code (it works once, for 24 hours), and a link for Claude. Keep one session open on this computer until the chat app is connected: it can be another one than that session.
+1. In any session, type `/peer mcp start`, or with a name for this connection: `/peer mcp start mostafa`. (In the list of Claude Code, choose `mcp`, then `start`: the box waits for the name. Enter alone: no name.) You get a one-time code (it works once, for 24 hours), and a link for Claude. Keep one session open on this computer until the chat app is connected: it can be another one than that session.
 2. Claude: open the link, then press **Add** and **Connect**, and type the code on our page. ChatGPT: open [chatgpt.com/plugins](https://chatgpt.com/plugins), press **+** and **Add custom MCP server**, add `https://chat.peerlink-cli.com/mcp`, press **Connect**, and type the code on our page. (Your own address, `https://chat.peerlink-cli.com/m/...`, works in place of the code: paste it there, or add it as the server address.)
 3. The session says in one line that `claude chat` is connected, and the bar shows `new: claude chat` for 10 minutes. Was it not you? Type `/peer mcp stop claude chat`.
 4. In each session that the chat app must reach, type `/peer share claude chat`, and choose one of the four rows: **Ask first** (you see each message and say yes or no), **Read only** (it gets answers and changes nothing), **Always allow** (the chat app may give work), **It's me** (your own chat app). In one line: `peerlink share with claude chat it's me`.
 
 You add nothing in the chat app again: one connector reaches every session that you shared with it. (`/peer mcp start it's me` does steps 1 and 4 for the session where you type it.)
 
-- **For another person: give the connection their name.** `/peer mcp start mostafa` gives you one link to send. Mostafa opens it, presses **Add to Claude** (or pastes the address in ChatGPT) and **Connect**: they need no peerlink and no account here. It is then `mostafa` everywhere: `/peer share mostafa`, `/peer unshare mostafa`, `/peer mcp stop mostafa`. They reach nothing until you share a session, they see its name and its state only, and **Ask first** shows you each message before your agent gets it. With **Read only** they get answers at once and change nothing, in one line: `/peer mcp start mostafa read only`. **It's me** is only for your own chat app.
+- **For another person: give the connection their name.** `/peer mcp start mostafa` gives you one MCP link to send. Mostafa opens it, presses **Add to Claude** and **Connect**, or adds the same link as an MCP server in ChatGPT or another app: they need no peerlink and no account here. It is then `mostafa` everywhere: `/peer share mostafa`, `/peer unshare mostafa`, `/peer mcp stop mostafa`. They reach nothing until you share a session, they see its name and its state only, and **Ask first** shows you each message before your agent gets it. With **Read only** they get answers at once and change nothing, in one line: `/peer mcp start mostafa read only`. **It's me** is only for your own chat app.
 - **Names.** One code waits for each name, so you can start several at the same time; the same name again ends the code before. `/peer mcp stop mostafa` also ends a code that nobody used yet. Another name later: `/peer mcp rename claude chat mostafa`. A name that a contact, a session or another connection has already is refused.
 - **The name without yours.** Then a chat app has a name that ends with `chat`: `claude chat`, `chatgpt chat`. It comes from the address of the app that the sign-in checked, never from what an app says about itself. `claude` alone still means your own other Claude Code session. A second app from the same company is `claude chat-2`. A session cannot be renamed to the name of a chat app.
 - **The address works for one sign-in, for ever.** The first chat app that uses it in 24 hours gets in; after that the address opens nothing, also when somebody copies it later. For ChatGPT after Claude, type `/peer mcp start` again: each chat app has its own address. If a chat app lost its sign-in (you pressed "disconnect" there, or 90 days with no use), connect again with a new address, and share again.
@@ -153,7 +153,7 @@ You add nothing in the chat app again: one connector reaches every session that 
 
 ## Webhooks
 
-In a session, `/peer webhook` shows its webhooks, `/peer webhook start` makes one (choose the service in a list), and `/peer webhook stop` ends one. Each webhook belongs to one session. Only `/peer webhook start` makes a webhook: another word after `webhook`, also a typing mistake, makes nothing and names the nearest command. Or use your own words:
+In a session, `/peer webhook` shows its webhooks, `/peer webhook start` makes one (choose the service in a list), and `/peer webhook stop` ends one. Give it a name of your own behind the service: `/peer webhook start github muse`. With a secret or a repository, the name comes first: `/peer webhook start stripe muse <the secret>`, `/peer webhook start github-actions muse acme/shop`. With no name it is called like its service. Each webhook belongs to one session. Only `/peer webhook start` makes a webhook: another word after `webhook`, also a typing mistake, makes nothing and names the nearest command. Or use your own words:
 
 > tell me when CI fails
 
@@ -183,7 +183,7 @@ steps:
       PEERLINK_HOOK_KEY: <your public key>
       PEERLINK_HOOK_STATUS: ${{ job.status }}
     # One fixed version of peerlink. To update it, change the number.
-    run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.7.tgz hook send --wait 60
+    run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.8.tgz hook send --wait 60
 ```
 
 The step runs peerlink's own sender. It seals the event for your public key on GitHub's computer, so the peerlink server cannot read it. GitHub signs an identity token for each run ([OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)), and your helper checks that it comes from your repository and was made for this URL and this one event. Nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send a status (`PEERLINK_HOOK_STATUS`) and a short text (`PEERLINK_HOOK_TEXT`); a pull request from a fork gets no token from GitHub, so nothing arrives for it. To send a file too, for example a test report, add `--file report.xml` to the last line. `continue-on-error` keeps your job green when the session is closed.

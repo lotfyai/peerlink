@@ -55,7 +55,7 @@ export function bareCode(prompt: unknown): boolean;
 export function codeWaits(sessionId: unknown, now?: number): boolean;
 /** A typed command in any of its forms ("/peerlink x", "$peerlink-x"), as "peerlink x". `say`: the answer when it cannot run. */
 export function typedCommand(prompt: unknown, place?: "" | "antigravity"): { text: string; say?: string };
-export { ROOT, ROOT_TAKEN } from "./root.mjs";
+export { ROOT, ROOT_TAKEN, linksApart } from "./root.mjs";
 export declare const LAUNCHER_MARKER: string;
 export declare function terminalRoot(homeDir?: string): string;
 export declare function terminalRootChanged(): void;

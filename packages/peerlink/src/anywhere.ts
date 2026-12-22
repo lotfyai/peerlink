@@ -10,7 +10,7 @@
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
 import { agentPpid } from "./parent.ts";
-import { PRIVATE_LINE, typedCommand, clearLines, codexFit, hookJson, personLine, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, typedCommand, clearLines, codexFit, hookJson, linksApart, personLine, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { onlyCode, waitsForCode } from "./org.ts";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { anyShell, hookShimPath, shimCommand } from "./install.ts";
@@ -316,7 +316,15 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
   // The person typed it: a new user turn (the turn guard is clean in a one-shot app).
   app.lastUserPromptAt = Date.now();
   // "peerlink add logging": the word peerlink makes it clear that this is an invite, not a coding task.
-  let r = await runCommand(app, form.kind === "invite" ? form.words.replace(/^add\b/i, "invite") : form.words, true);
+  // (promptRun: this hook proved that the person typed the line, and its answer goes only to the person, as in a session
+  // with the helper. Without it, the first line of a new project, "/peer mcp start mostafa", was refused.)
+  app.promptRun = true;
+  let r: Record<string, unknown>;
+  try {
+    r = await runCommand(app, form.kind === "invite" ? form.words.replace(/^add\b/i, "invite") : form.words, true);
+  } finally {
+    app.promptRun = false;
+  }
   // A question about the person, not about a text: one more line to type, because this run ends with its answer.
   if (r.status === "needs_confirmation" && typeof r.yes === "string") return `${String(r.change).replace(/\? (?=\S)/, "?\n\n  ")}\n  To do it: peerlink ${r.yes}`;
   if (r.status === "needs_confirmation") {
@@ -472,7 +480,8 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // (Notices that waited, laterNotes: Codex draws them as an entry of their own above the answer, systemMessage, only for the
   // person; Claude Code reads them under the answer.)
   const notes = (): string => laterNotes.map((n) => shown(personLine(n), rootHere(input, codex))).join("\n");
-  const block = (say: string, reason = shown(clearLines(say), rootHere(input, codex))): string =>
+  const fit = (text: string): string => (codex ? linksApart(text) : text);
+  const block = (say: string, reason = fit(shown(clearLines(say), rootHere(input, codex)))): string =>
     // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
     // is blocked: a stopped prompt stays in the model's history.
     hookJson(codex || (String(input.prompt).length <= 2000 && !(form?.kind === "email" && PRIVATE_LINE.test(form.words))) ? { continue: false, stopReason: codex || !notes() ? reason : `${reason}\n\n${notes()}`, ...(codex && notes() ? { systemMessage: notes() } : {}) } : { decision: "block", reason: notes() ? `${reason}\n\n${notes()}` : reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });

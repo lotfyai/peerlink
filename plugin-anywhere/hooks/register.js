@@ -3,9 +3,9 @@
 // the left). "/peer ..." is a command of Claude Code (and the long form "peerlink ..." + Enter becomes it), so the answer looks
 // like an answer (not like "Operation stopped by hook"), and the model never reads it. Where this module does not run (an
 // older Claude Code, safe mode), the normal hooks of peerlink answer the long form "peerlink ...".
-import { SLASH, answers, complete, hereIn, homeRows, namesFrom, secret } from "./complete.mjs";
-import { AZURE, markOf, pieces } from "./paint.mjs";
-import { WORDS, shown, unknownWord } from "./root.mjs";
+import { SLASH, answers, complete, hereIn, homeRows, namesFrom, needOf, secret } from "./complete.mjs";
+import { AZURE, links, markOf, pieces } from "./paint.mjs";
+import { WORDS, linksApart, shown, unknownWord } from "./root.mjs";
 
 /** The root as a person can type it in the box: "/peer", and the long word, with a slash or not (root.mjs). */
 const R = "(?:\\/?peerlink|\\/peer)";
@@ -266,6 +266,18 @@ async function take($) {
       if (row.prompt) await $.prompt.fill({ text: row.prompt, cursor: row.prompt.length });
       $.ui.invalidate("ui.render");
       return row.prompt ?? null;
+    }
+    // A row that can get a name (a chat app, a webhook), as in the list of a typed line: the box holds the line, and the
+    // person types the name, or presses Enter with none.
+    const more = menu.ask.words ? null : needOf(row.then);
+    if (more) {
+      endQuestion(menu.ask.at);
+      const text = `${box()}${row.then} `;
+      hint = { text, say: more };
+      await $.prompt.fill({ text, cursor: text.length });
+      await refresh($).catch(() => {});
+      $.ui.invalidate("ui.render");
+      return null;
     }
     const kept = !menu.ask.words && row.then.endsWith(":") ? menu.ask.text : null;
     const needs = !menu.ask.words && row.then.endsWith(":") && !kept;
@@ -709,18 +721,24 @@ const placed = new Map();
 let placedNo = 0;
 
 /** An answer of peerlink as Claude Code shows it after a "/peer" line: the mark and the head, then the indented lines. */
-function answerTree(h, Box, Text, text) {
+function answerTree(h, { Box, Text, Link }, text, columns) {
   const [head = "", ...lines] = String(text).replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
-  const draw = (parts) => parts.map(([t, style]) => (style ? h(Text, style, t) : t));
+  // (A Claude Code without the link element draws the words of the link.)
+  const draw = (parts) => links(parts).map(([t, style, href]) => (href && Link ? h(Link, { href }, h(Text, style, t)) : style ? h(Text, style, t) : t));
+  // A link or a secret that does not fit stands alone at the left edge (linksApart), every other line 2 signs from it.
+  const own = new Set(lines);
+  const edge = (l) => /^\S/.test(l) && (!own.has(l) || /^https?:/.test(l));
+  const room = (Number.isInteger(columns) && columns > 20 ? columns : 80) - 3;
+  const body = linksApart(lines.join("\n"), room).split("\n");
   const { sign, color, line } = markOf(head);
   // (The head inside the mark, its parts with " · " as the bar shows them: "peer>● shop · shared with nobody<link". The owner:
   // "the name and anything should be inside peer ... link, not outside".)
   const head1 = pieces(line, true).map(([t, style]) => (t === "   " && style === null ? [" · ", { dimColor: true }] : [t, style]));
   return h(
     Box,
-    { flexDirection: "column", paddingLeft: 2 },
-    h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), " ", ...draw(head1), h(Text, { bold: true }, "<link")),
-    ...lines.map((l) => h(Text, null, ...draw(pieces(l)))),
+    { flexDirection: "column" },
+    h(Box, { paddingLeft: 2 }, h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), " ", ...draw(head1), h(Text, { bold: true }, "<link"))),
+    ...(lines.length ? body : []).map((l) => (edge(l) ? h(Text, null, ...draw(pieces(l))) : h(Box, { paddingLeft: 2 }, h(Text, null, ...draw(pieces(l)))))),
   );
 }
 
@@ -1094,15 +1112,13 @@ export const register = (on) => {
   // A private line's answer (quietly): one row, drawn as every answer of peerlink.
   on("ui.render", { component: "Placed" }, async ($, e, next) => {
     if (!placed.has(e.props?.id)) return next(e);
-    const { Box, Text } = $.ui.resolve(e);
-    return answerTree(h, Box, Text, placed.get(e.props.id) ?? "○ one moment…");
+    return answerTree(h, $.ui.resolve(e), placed.get(e.props.id) ?? "○ one moment…", e.viewport?.columns);
   });
 
   // peerlink's answer in the transcript: the mark, the text, and what to type in blue.
   on("ui.render", { component: "CommandOutput", props: { command: /^peer(?:link)?(?:-|$)/ } }, async ($, e, next) => {
     if (e.props.isErrored || !own(e.props.command)) return next(e);
-    const { Box, Text } = $.ui.resolve(e);
-    return answerTree(h, Box, Text, e.props.text);
+    return answerTree(h, $.ui.resolve(e), e.props.text, e.viewport?.columns);
   });
 
   // Esc before the first word of an answer: Claude Code puts the prompt back into the box, runs no hook and writes nothing

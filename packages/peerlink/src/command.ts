@@ -962,7 +962,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
   // ("username" and "mcp" ask by themselves: app.ts usernameCommand, mcp.ts.)
   if ((first === "webhook" || first === "webhooks") && webhookOpens(rest)) {
     const x = webhookName(rest);
-    return webhookQuestion(app, x.name, x.rotate);
+    return webhookQuestion(app, x.name, x.rotate, [], x.who ? { who: x.who } : {});
   }
   return null;
 }
@@ -975,13 +975,13 @@ export const acceptQuestion = (link: string): { what: string; shows: string[]; w
 };
 
 /** Also for the create_hook and rotate_hook tools. */
-export const webhookQuestion = (app: SessionApp, name: string, rotate: boolean, commands: readonly string[] = [], more: { instruction?: string; session?: string } = {}): { what: string; shows: string[]; wish?: Wish } => ({
+export const webhookQuestion = (app: SessionApp, name: string, rotate: boolean, commands: readonly string[] = [], more: { instruction?: string; session?: string; who?: string[] } = {}): { what: string; shows: string[]; wish?: Wish } => ({
   what: rotate
     ? `Make a new URL for the webhook "${name}"? The old URL works for 24 more hours.`
     : `Make a URL for the webhook "${name}"? ${more.instruction?.trim() ? `Then your agent does this:\n  │ ${more.instruction.trim().replace(/\s+/g, " ")}` : `Each event wakes ${more.session ? `the session "${more.session}"` : `"${app.sessionLabel}"`}.`}${commands.length ? `\nIts events may run these exact commands with no question:\n${commands.map((c) => `  ${c}`).join("\n")}` : ""}`,
   shows: ["webhook", name, ...(more.instruction?.trim() ? [more.instruction] : []), ...commands],
   // What the agent adds (commands, an instruction, another session) is not in the person's words.
-  ...(commands.length || more.instruction?.trim() || more.session || rotate ? {} : { wish: { act: "webhook" as const, who: [name] } }),
+  ...(commands.length || more.instruction?.trim() || more.session || rotate ? {} : { wish: { act: "webhook" as const, who: more.who ?? [name] } }),
 });
 
 /** An invite link, copied to the clipboard when possible. `known`: a contact with new keys connects again. */

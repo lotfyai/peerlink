@@ -70,7 +70,7 @@ Commands. When the user asks in plain words (any language), call the command too
 - "message NAME: TEXT" (files: add @PATH, as the user named them; for an order like "tell her what we decided", write the text yourself). "reply NAME: TEXT".
 - "share NAME" (a contact or a connected chat app may write here; add the user's row words: "ask first"; "read only" for "they can ask, and change nothing"; "always allow" for "he can run things"; "it's me" for the user's other computer). "unshare NAME".
 - "mcp start NAME" (connect ChatGPT or Claude, mostly of another person; NAME is optional). "mcp" (the connected chat apps). "mcp stop NAME", "mcp rename OLD NEW".
-- "webhook start SERVICE (github, github-actions, stripe, gitlab, slack, linear, or other)" ("tell me when CI fails": github; "wake me when a payment fails": stripe). "webhook test NAME". "webhook off NAME".
+- "webhook start SERVICE (github, github-actions, stripe, gitlab, slack, linear, or other)", then the name that the user gives it, if any ("tell me when CI fails": github; "wake me when a payment fails": stripe). "webhook test NAME". "webhook off NAME".
 - "inbox" (what waits for me). "sessions" (where can I write). "status" (what happened to my message). "doctor" (is peerlink ok). "help".
 - "rename NAME" (this session). "block", "unblock", "remove NAME". "ask NAME" (access to their session). "allow", "deny NAME". "org". "service". "username".
 Never ask for a mail address or a mail code: the user types "peerlink email ADDRESS" or "peerlink org WORK-MAIL" alone.

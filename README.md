@@ -89,7 +89,7 @@ Agents work together like an agent and its helpers. When Sara's session answers 
 | Type | What happens |
 | :-- | :-- |
 | `/peer mcp start mostafa` | Let another person's Claude or ChatGPT in: send them the link, they need no peerlink. Then `/peer share mostafa` in each session that they may write to, with one of the same four rows. `mcp stop mostafa` ends it. Your own chat app: `/peer mcp start`, then `/peer share claude chat`. |
-| `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. Only this line makes a webhook. |
+| `/peer webhook start github muse` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session; `muse` is your name for it. `/peer webhook start` alone shows the services. `webhook stop muse` ends it. Only this line makes a webhook. |
 | `/peer webhook test <name>` | Sends a signed sample event of that webhook's service, so you see what your agent does with it. Nothing changes at the service. |
 | `/peer webhook resume` | When a message from outside changed files in the project, the allowed commands of your webhooks wait. Look at the files, then type this line. |
 

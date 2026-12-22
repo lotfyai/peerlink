@@ -122,7 +122,7 @@ describe("connect one time", () => {
   let url = "";
 
   it("start: a fresh address, no session", async () => {
-    expect(await typed(shop, "mcp")).toBe("No chat app is connected\n\n  To connect one: peerlink mcp start");
+    expect(await typed(shop, "mcp")).toBe("No chat app is connected\n\n  To connect one: peerlink mcp start <name>");
     const say = await typed(shop, "mcp start");
     url = await lastUrl();
     // 128 random bits, made on this computer.
@@ -133,8 +133,8 @@ describe("connect one time", () => {
     expect(lines.slice(0, 2)).toEqual(["Add peerlink in your chat app", ""]);
     expect(lines[2]).toMatch(/^ {2}Code: +[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
     expect(say).not.toContain(url);
-    expect(say).toMatch(/\n {2}It lets in: +one chat app, one time, for 24 hours\. Keep one session open\n {2}It reaches: +no session until you share one with it\n\n {2}Not end-to-end encrypted: our server and the chat company can read it\.$/);
-    expect(say).toContain(`\n  In ChatGPT:   chatgpt.com/plugins > + > Add custom MCP server: ${shared}\n`);
+    expect(say).toMatch(/\n {2}It lets in: +one chat app, one time, for 24 hours\. Keep one session open\n {2}It reaches: +no session until you share one with it\n {2}With a name: +peerlink mcp start <name> {3}\(for another person\)\n\n {2}Not end-to-end encrypted: our server and the chat company can read it\.$/);
+    expect(say.replace(/ +/g, " ")).toContain(`\n In ChatGPT: chatgpt.com/plugins > + > Add custom MCP server: ${shared}\n`);
     // "the link names the account": never a session. It names the shared address: the code says whose it is.
     const link = new URL(/https:\/\/claude\.ai\/\S+/.exec(say)![0]);
     expect([link.pathname, link.searchParams.get("modal"), link.searchParams.get("connectorName"), link.searchParams.get("connectorUrl")]).toEqual(["/customize/connectors", "add-custom-connector", "peerlink omar", shared]);
@@ -144,7 +144,7 @@ describe("connect one time", () => {
     // No session is shared, and no key is here yet.
     expect((await endpoint("shop")).chats).toBeUndefined();
     expect(Object.values((await chatFile()).apps)).toMatchObject([{ url, key: "", name: "" }]);
-    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}Code that waits:\n {4}no name {3}code works until (?:tomorrow )?\d\d:\d\d\n\n {2}To connect one: peerlink mcp start$/);
+    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}Code that waits:\n {4}no name {3}code works until (?:tomorrow )?\d\d:\d\d\n\n {2}To connect one: peerlink mcp start <name>$/);
   });
 
   it("start two times", async () => {
@@ -641,7 +641,7 @@ describe("more than one chat app, and the end", () => {
   }, 60_000);
 
   it("another app's name", async () => {
-    expect(await typed(payments, "share with gemini chat")).toBe("✗ No chat app with the name gemini chat is connected\n\n  Nothing was shared. Connected: claude chat and chatgpt chat.\n  To connect one more: peerlink mcp start");
+    expect(await typed(payments, "share with gemini chat")).toBe("✗ No chat app with the name gemini chat is connected\n\n  Nothing was shared. Connected: claude chat and chatgpt chat.\n  To connect one more: peerlink mcp start <name>");
     expect((await endpoint("payments")).chats).toBeUndefined();
   });
 
@@ -778,10 +778,10 @@ describe("more than one chat app, and the end", () => {
 
   it("share, nothing connected", async () => {
     for (const a of await connected()) await typed(shop, `mcp stop ${a.name}`);
-    for (const words of ["claude chat", "chat", "mcp", "gemini chat it's me"]) expect(await typed(shop, `share with ${words}`)).toBe("✗ No chat app is connected yet\n\n  To connect one: peerlink mcp start");
+    for (const words of ["claude chat", "chat", "mcp", "gemini chat it's me"]) expect(await typed(shop, `share with ${words}`)).toBe("✗ No chat app is connected yet\n\n  To connect one: peerlink mcp start <name>");
     // (A fresh address of an earlier start still waited: the stop ends it.)
     expect(await typed(shop, "mcp stop")).toMatch(/^(?:No chat app is connected\n|✓ The code of your last start does not work any more$)/);
-    expect(await typed(shop, "mcp stop all")).toMatch(/^No chat app is connected\n\n {2}Nothing was changed\.\n {2}To connect one: peerlink mcp start$/);
+    expect(await typed(shop, "mcp stop all")).toMatch(/^No chat app is connected\n\n {2}Nothing was changed\.\n {2}To connect one: peerlink mcp start <name>$/);
     expect((await endpoint("shop")).chats).toBeUndefined();
   }, 30_000);
 });

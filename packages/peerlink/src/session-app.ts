@@ -13,7 +13,7 @@ import { CHAT_CODE, dropOldLevels, type Source } from "../../../plugin/hooks/app
 import { goneAnswer, oldFileAnswer } from "./gone.ts";
 import { noteNow as keeperNote } from "./keep.ts";
 import { FENCE_AFTER_MS, READS_ONLY, fenceSay, fencedSomewhere, passesFence, waitsForOwnTurn, type Fence } from "./fence.ts";
-import { SETUP_LINE } from "./version.ts";
+import { SETUP_LINE, VERSION, olderRelease } from "./version.ts";
 
 /** The source of a pushed or held event. */
 function sourceOfMeta(meta: Record<string, string>): Source {
@@ -41,7 +41,7 @@ import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } 
 import { AWAY, Front, beside, codexWindows, nowInFront, startsAgent, watchStarts, type Other } from "./codex-front.ts";
 import { ASLEEP, codexOwnWindow } from "./codex-sleeper.ts";
 import { WAKE_LINE, agyServer, stoppedTurn } from "./antigravity.ts";
-import { agyBin, codexBin, pidAlive } from "./install.ts";
+import { agyBin, codexBin, pidAlive, readRecord } from "./install.ts";
 import { findAttachments, mayAttach } from "./attach.ts";
 import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
@@ -2628,6 +2628,24 @@ export class SessionApp extends PeerApp {
     return line ? { ...r, say: `${clearLines(r.say)}\n\n${line}` } : r;
   }
 
+  /** The installed version that this window told the person about (withOlder). */
+  private toldInstalled = "";
+
+  /**
+   * peerlink was updated while this window is open: its helper is still the old one, and it does not know what is new (the
+   * owner, 2026-12-22: "mcp start mostafa" in such a window was refused, after the update). One line under the answer: the
+   * first time, and under each answer that refuses a line.
+   */
+  private async withOlder<R extends { handled: boolean; say?: string }>(r: R): Promise<R> {
+    // (A question, or a line with a value to complete, stays the last line: pick.ts, refillOf in register.js.)
+    if (!r.handled || !r.say || OPEN_QUESTION.test(r.say) || /<[^<>\n]+>\s*$/.test(clearLines(r.say))) return r;
+    const installed = (await readRecord().catch(() => null))?.version;
+    if (!installed || !olderRelease(VERSION, installed)) return r;
+    if (this.toldInstalled === installed && !/^(?:✗|Type )/.test(clearLines(r.say))) return r;
+    this.toldInstalled = installed;
+    return { ...r, say: `${r.say}\n\n  This window still runs ${VERSION}. For ${installed}${this.agentNow === "claude-code" ? ": /reload-plugins, or open it again." : ", open it again."}` };
+  }
+
   /** Fast commands that run now (the typed words). */
   private hookRuns = new Set<string>();
 
@@ -3303,6 +3321,7 @@ export class SessionApp extends PeerApp {
         const asked = Date.now();
         return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true || s.bare_code === true, proof: this.endProven(s), rid: typeof s.rid === "string" && /^[0-9a-f]{8,64}$/.test(s.rid) ? s.rid : null })
           .then((r) => this.withState(r))
+          .then((r) => this.withOlder(r))
           .then((r) => {
             // The hook asks for the notices right after this answer: they never stand under it (TakeNotices). (Not after an
             // answer that came too late for the hook: nobody waits under it.)

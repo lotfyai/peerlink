@@ -13,7 +13,7 @@
 // Errors: Antigravity goes on when a hook fails or is too slow, so a guarded turn answers "deny" for each error in here.
 // Outside a guarded turn an error ends in silence. No network.
 import net from "node:net";
-import { PRIVATE_LINE, bareCode, clearLines, clearTaint, codeWaits, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, shown as typedHere, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, bareCode, clearLines, clearTaint, codeWaits, fastCommand, findHelpers, hookJson, linksApart, processInfo, readInput, readTaint, request, shown as typedHere, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
 import { decide, exposes, hookCommands, inboxPathOf, noteOutsideWrite, noteOwnWork, opensInbox, outsideReason, outsideWrites, ownTool } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
@@ -44,7 +44,7 @@ const say = (o: Rec): void => {
 };
 
 /** A line that the person sees and the model does not get. Its lines to type have the form of this window ("/peer status": root.mjs). */
-const shown = (text: string): Rec => ({ errorMessage: { userMessage: typedHere(text, agyRoot()) } });
+const shown = (text: string): Rec => ({ errorMessage: { userMessage: linksApart(typedHere(text, agyRoot())) } });
 const forModel = (text: string): Rec => ({ systemMessage: { systemMessage: text } });
 
 /** The typed line stays in the conversation: without this the model does it again in its next turn. */

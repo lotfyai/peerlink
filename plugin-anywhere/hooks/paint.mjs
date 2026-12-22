@@ -44,7 +44,31 @@ export function pieces(line, first = false) {
   if ((m = /^( *)(.*?\b(?:type(?: there| in it| one of them)?|run|line): )(.+)$/i.exec(line))) return [[m[1], null], [m[2], QUIET], [m[3], TYPE]];
   if ((m = /^( *)([^:]{2,70}: )(.+)$/.exec(line)) && COMMAND.test(m[3])) return [[m[1], null], [m[2], QUIET], [m[3], TYPE]];
   if ((m = /^( *)(.+)$/.exec(line)) && (COMMAND.test(m[2]) || /^https:\/\/\S+$/.test(m[2]))) return [[m[1], null], [m[2], TYPE]];
+  // (A secret that stands alone: root.mjs linksApart.)
+  if (/^\S{40,}$/.test(line)) return [[line, STRONG]];
   return [[line || " ", null]];
+}
+
+/** A link: blue and underlined, as in a browser. */
+const LINK = { color: AZURE, underline: true };
+
+/**
+ * The same pieces, each link apart as [text, style, address]: register.js draws it as a real link, so a click opens the
+ * complete address, also when the window breaks it over two lines. (A shortened link, "https://.../h/…", is no address.)
+ */
+export function links(parts) {
+  return parts.flatMap(([t, style]) => {
+    const out = [];
+    let at = 0;
+    for (const m of t.matchAll(/https?:\/\/[^\s"'<>]+/g)) {
+      const url = m[0].replace(/[.,;:!?)\]]+$/, "");
+      if (url.includes("…") || url.length > 2000) continue;
+      if (m.index > at) out.push([t.slice(at, m.index), style]);
+      out.push([url, LINK, url]);
+      at = m.index + url.length;
+    }
+    return at < t.length || !out.length ? [...out, [t.slice(at), style]] : out;
+  });
 }
 
 /**

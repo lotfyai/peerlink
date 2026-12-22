@@ -49,7 +49,7 @@ const GROUPS = (session: string | null): Group[] => [
     rows: [
       ["mcp start mostafa", "connect a chat app (Claude, ChatGPT) with this name"],
       ["mcp stop mostafa", "disconnect it, or end its code"],
-      ["webhook start", "GitHub, Stripe or a script can wake it"],
+      ["webhook start github muse", "GitHub, Stripe or a script can wake it"],
       ["webhook resume", "your webhooks' commands run again"],
     ],
   },

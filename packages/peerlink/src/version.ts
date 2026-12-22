@@ -1,7 +1,7 @@
 // This version, and the one line that installs or updates peerlink. Nothing else here: every module can import it.
 
 /** This version. (docs/RELEASING.md lists every place that carries it.) */
-export const VERSION = "0.3.7";
+export const VERSION = "0.3.8";
 
 /** The npm tag of a version's kind: a test version (with a dash, 0.3.0-rc.1) is under "next", a release under "latest". */
 export const npmTag = (version: string = VERSION): string => (version.includes("-") ? "next" : "latest");

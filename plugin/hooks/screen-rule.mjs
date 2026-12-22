@@ -14,13 +14,19 @@ export const LINE_MAX = 76;
 const SIGN = /^(?:[✓✗○●] )/u;
 const cols = (s) => [...s].length;
 
+/** Something to copy that stands alone at the left edge, because it does not fit behind its label (root.mjs linksApart). */
+const TO_COPY = "(?:(?:(?:\\/|\\$)?peer(?:link)? accept )?https?:\\/\\/\\S+|\\S{40,})(?=\\n|$)";
+const COPY_LINE = new RegExp(`^${TO_COPY}`);
+/** Where a new screen starts in a text with several. */
+export const NEXT_SCREEN = new RegExp(`\\n+(?=peerlink: )|\\n\\n(?=\\S)(?!${TO_COPY})`);
+
 /**
  * A row of a list: a fact ("  label:   value"), a group's title ("  Title:", or a line that ends with ":" and opens the
  * rows under it), a name in a group (4 spaces), a numbered row ("  1  ..." or "1. ..."), a line of data to copy (a link,
  * alone or after two words: "  peer accept https://..."), or a line of a message that the screen quotes ("  │ ...", "> ...").
  */
 export const isRow = (l) =>
-  /^ {4,}\S/.test(l) || /^\s*(?:❯\s*)?\d{1,3}(?:\s{2}|\. )\S/.test(l) || /^ {0,2}[^ :][^:]{0,40}:(?: {3,}\S.*)?$/.test(l) || /^ {0,2}\S.*:$/.test(l) || /^\s+(?:\S+ ){0,2}https?:\/\/\S+$/.test(l) || /^\s*(?:│|> )/.test(l);
+  /^ {4,}\S/.test(l) || /^\s*(?:❯\s*)?\d{1,3}(?:\s{2}|\. )\S/.test(l) || /^ {0,2}[^ :][^:]{0,40}:(?: {3,}\S.*)?$/.test(l) || /^ {0,2}\S.*:$/.test(l) || /^\s+(?:\S+ ){0,2}https?:\/\/\S+$/.test(l) || COPY_LINE.test(l) || /^\s*(?:│|> )/.test(l);
 /**
  * A next step: what it does, then the exact line to type ("To stop it: peerlink unshare sara", "Type its number: peerlink
  * 2"), or the line alone.
@@ -74,7 +80,7 @@ export function logBroken(origin, kind, text, why) {
 
 /** A text that a hook shows the person: checked inside the tests, returned unchanged. */
 export function screenLine(text, where) {
-  // (Several notices in one text: each one that starts with "peerlink: " is a screen of its own.)
-  if (typeof text === "string" && shapeLog()) for (const one of text.split(/\n+(?=peerlink: )|\n\n(?=\S)/)) logBroken(`hook:${where}`, null, one, broken(shapeOf(one)));
+  // (Several notices in one text: each one that starts with "peerlink: " is a screen of its own. A link at the left edge is not.)
+  if (typeof text === "string" && shapeLog()) for (const one of text.split(NEXT_SCREEN)) logBroken(`hook:${where}`, null, one, broken(shapeOf(one)));
   return text;
 }

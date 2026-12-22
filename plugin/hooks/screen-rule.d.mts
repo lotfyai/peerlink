@@ -6,6 +6,8 @@ export interface Shape {
   notes: string[];
   steps: string[];
 }
+/** Where a new screen starts in a text with several. */
+export const NEXT_SCREEN: RegExp;
 export function isRow(l: string): boolean;
 export function isStep(l: string): boolean;
 export function broken(s: Shape): string[];

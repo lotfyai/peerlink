@@ -2,7 +2,7 @@
 // command (SEL-004, SEL-010, SEL-042, owner finding "share mcp gives mcp start"). A row can never again say one thing
 // and run another: a new row fails here until its line is in the table.
 import { describe, expect, it } from "vitest";
-import { COMMANDS_FOR_TEST, SLASH, complete, homeRows, namesFrom } from "../../../plugin-anywhere/hooks/complete.mjs";
+import { COMMANDS_FOR_TEST, SLASH, complete, homeRows, namesFrom, needOf } from "../../../plugin-anywhere/hooks/complete.mjs";
 import { ROWS, WORDS, knownFirstWord } from "../../../plugin-anywhere/hooks/root.mjs";
 import { wantedSkills } from "../src/codex-skills.ts";
 
@@ -51,17 +51,40 @@ const nexts = (before: string, n = names()) => {
 };
 
 describe("a row whose line needs one more value never runs: it fills the box and says what is missing", () => {
-  it('the owner\'s case: "github-actions" in the list of services fills the box, runs nothing, and says to type the repository', () => {
+  it("every service of a webhook can get a name: its row fills the box, runs nothing, and says what to type", () => {
     expect(nexts("peerlink webhook start ")).toEqual([
-      ["github", "webhook start github", "runs"],
-      ["github-actions", "webhook start github-actions", "needs: Type the repository: owner/name. Enter alone: the one of this folder."],
-      ["stripe", "webhook start stripe", "needs: Paste the signing secret, then press Enter. Enter alone: where to find it."],
-      ["gitlab", "webhook start gitlab", "needs: Paste the signing token, then press Enter. Enter alone: where to find it."],
-      ["gitlab-server", "webhook start gitlab-server", "runs"],
-      ["slack", "webhook start slack", "needs: Paste the signing secret, then press Enter. Enter alone: where to find it."],
-      ["linear", "webhook start linear", "needs: Paste the signing secret, then press Enter. Enter alone: where to find it."],
-      ["other", "webhook start other", "runs"],
+      ["github", "webhook start github", "needs: Type a name for it, for example muse. Enter alone: the service's name."],
+      ["github-actions", "webhook start github-actions", "needs: Type a name, owner/repository, or both. Enter alone: this folder's own."],
+      ["stripe", "webhook start stripe", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
+      ["gitlab", "webhook start gitlab", "needs: Type a name if you want, then paste the token. Enter alone: where it is."],
+      ["gitlab-server", "webhook start gitlab-server", "needs: Type a name for it, for example muse. Enter alone: the service's name."],
+      ["slack", "webhook start slack", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
+      ["linear", "webhook start linear", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
+      ["other", "webhook start other", "needs: Type a name for it, for example deploy. Enter alone: events."],
     ]);
+  });
+
+  it("the owner's case: a chat app gets its name in the list, everywhere where a chat app is connected", () => {
+    const app = "needs: Whose chat app? Type a name, for example mostafa. Enter alone: your own.";
+    expect(nexts("peerlink mcp ")).toEqual([
+      ["start", "mcp start", app],
+      ["stop", "mcp stop", "list"],
+      ["rename", "mcp rename", "list"],
+    ]);
+    // No chat app is connected: nothing to rename; "stop" ends a code that waits, by its name.
+    expect(nexts("peerlink mcp ", names([]))).toEqual([["start", "mcp start", app], ["stop", "mcp stop", "needs: Type a name, then press Enter."]]);
+    expect(nexts("peerlink mcp rename ")).toEqual([["claude chat", "mcp rename claude chat", "needs: Type the new name, then press Enter."]]);
+    for (const n of [names(), names([])]) expect(nexts("peerlink share ", n).find(([, line]) => line === "mcp start")?.[2]).toBe(app);
+    // A line with a name in it has no list over it, and Enter runs it.
+    expect(complete("peerlink mcp start mostafa", names())).toBeNull();
+  });
+
+  it("the rows of a question give the same hints as the list, and only for a line that can get more", () => {
+    expect(needOf("mcp start")).toBe("Whose chat app? Type a name, for example mostafa. Enter alone: your own.");
+    for (const [service, , need] of nexts("peerlink webhook start ")) expect(`needs: ${needOf(`webhook start ${service}`)}`, service).toBe(need);
+    for (const line of ["webhook start", "webhook start github-actions acme/shop", "webhook start github muse", "mcp start mostafa", "mcp stop mostafa", "share sara", "not now", ""]) expect(needOf(line), line).toBeNull();
+    // Each hint is one line of a small terminal.
+    for (const line of ["mcp start", ...nexts("peerlink webhook start ").map(([s]) => `webhook start ${s}`)]) expect(needOf(line)!.length, line).toBeLessThanOrEqual(76);
   });
 
   it("the list of all commands: each row runs, opens its list, or says what to type", () => {
@@ -90,7 +113,7 @@ describe("a row whose line needs one more value never runs: it fills the box and
 
   it("every row of every list and of the home screen: no row runs while it needs a value, and none leaves the box silent", () => {
     const n = names();
-    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop "];
+    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop ", "peerlink mcp rename "];
     const silent: string[] = [];
     for (const before of lists) for (const [t, line, x] of nexts(before, n)) if (x === "box with nothing said") silent.push(`${before}-> ${t} (${line})`);
     for (const r of homeRows(n) as Array<Row & { need?: string }>) if (nextOf("peerlink ", 0, r, n) === "box with nothing said") silent.push(`home -> ${r.text}`);
@@ -156,7 +179,7 @@ describe("each row gives the line that its words say", () => {
 
   it("every row of every list gives a real command: its first word is one that peerlink knows", () => {
     const n = names();
-    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop "];
+    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop ", "peerlink mcp rename "];
     let seen = 0;
     for (const before of lists)
       for (const [text, line] of table(before, n)) {

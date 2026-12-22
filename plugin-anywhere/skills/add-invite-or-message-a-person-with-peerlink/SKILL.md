@@ -13,8 +13,8 @@ peerlink is installed on this computer, but it is not loaded in this session, so
 - Send Sara a message: `/peer message sara: <the text>`
 - Answer Sara: `/peer reply sara: <the text>`
 - Use an invite link: `/peer accept <the link>`
-- Let Claude, ChatGPT or another chat app ask this session: `/peer mcp start`
-- Make a webhook: `/peer webhook start` (peerlink then says how to load it in this session)
+- Let Claude, ChatGPT or another chat app ask this session: `/peer mcp start <name>` (the name of the person or the app, for example `mostafa`)
+- Make a webhook: `/peer webhook start`, or with a name `/peer webhook start github <name>` (peerlink then says how to load it in this session)
 - See contacts and last messages: `/peer status`
 - Share this session or rename it: `/peer share ali`, `/peer rename <name>`. With the user's own row words: `/peer share ali always allow` (or `ask first`, or `read only` when they may ask and change nothing, or `it's me` for the user's other computer). peerlink then says how to load it in this session.
 - What waits for the user's yes: `/peer inbox`. Test a webhook: `/peer webhook test <name>`.

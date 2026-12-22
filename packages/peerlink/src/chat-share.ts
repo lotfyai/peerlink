@@ -331,7 +331,7 @@ const rowQuestion = (name: string, session: string, row: ChatRow): string =>
         ? `Is ${name} you in "${session}"? Its messages then run as your own prompts.`
         : `Share "${session}" with ${name}? Each of its messages waits for your yes.`;
 
-export const NONE_CONNECTED = (): string => answer(failed("No chat app is connected yet"), { next: step("connect one", cmd("mcp start")) });
+export const NONE_CONNECTED = (): string => answer(failed("No chat app is connected yet"), { next: step("connect one", cmd("mcp start <name>")) });
 
 /** The words of an agent that mean the person's own other session of that agent ("claude" alone is never the chat app). */
 const AGENT_WORDS = ["claude", "codex", "opencode", "antigravity"];
@@ -423,7 +423,7 @@ const notConnected = (said: string, apps: Connected[], changed: string): string 
     ? NONE_CONNECTED()
     : /^(?:chat|mcp|chat app)$/.test(normalizeName(said))
       ? answer(`${apps.length} chat apps are connected`, { notes: [`${changed} Type the name of one: ${and(apps.map((a) => a.name))}.`] })
-      : answer(failed(`No chat app with the name ${said} is connected`), { notes: [`${changed} Connected: ${and(apps.map((a) => a.name))}.`], next: step("connect one more", cmd("mcp start")) });
+      : answer(failed(`No chat app with the name ${said} is connected`), { notes: [`${changed} Connected: ${and(apps.map((a) => a.name))}.`], next: step("connect one more", cmd("mcp start <name>")) });
 
 export interface ChatWords {
   /** The answer for the chat apps of the line. */
@@ -498,7 +498,7 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
     for (const a of n.apps) {
       const r = await shareChat(app, a, row);
       if (r.full) lines.push(answer(failed(`${a.name} reaches 50 sessions, the most`), { notes: ["Nothing was shared."], next: step("end one, type in it", cmd(`unshare ${a.name}`)) }));
-      else if (r.gone) lines.push(answer(failed(`${a.name} is not connected any more`), { notes: ["Nothing was shared."], next: step("connect a chat app", cmd("mcp start")) }));
+      else if (r.gone) lines.push(answer(failed(`${a.name} is not connected any more`), { notes: ["Nothing was shared."], next: step("connect a chat app", cmd("mcp start <name>")) }));
       else lines.push(sharedSay(a.name, row, !r.told, (await serviceHolds(app)) ? "opens" : "ends"));
     }
     return { say: lines.join("\n\n") };

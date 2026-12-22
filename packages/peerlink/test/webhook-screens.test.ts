@@ -209,6 +209,58 @@ describe("the screens of each service", () => {
     expect(await typed("/peer webhook stop stripe")).toBe("✓ The webhook stripe is off\n\n  Delete it at Stripe too: Workbench > Webhooks, the destination, then Delete.");
   });
 
+  it("the owner's case: each webhook takes a name at the start, also with a secret or a repository, in any order", async () => {
+    const rows = async () => [...String(await typed("/peer webhook")).matchAll(/^ {4}(\S+) +(?:○|last)/gm)].map((m) => m[1]);
+    const secret = "whsec_abcdefghijklmnopqrstuvwxyz012345";
+    expect(await typed("/peer webhook start github muse")).toMatch(/^✓ Webhook muse is ready\n\n {2}At GitHub: /);
+    expect(await typed("/peer webhook start gitlab-server lab")).toMatch(/^✓ Webhook lab is ready\n[\s\S]*Secret token: +[0-9a-f]{64}/);
+    expect(await typed(`/peer webhook start stripe shop-pay ${secret}`)).toMatch(/^✓ Webhook shop-pay is ready\n/);
+    expect(await typed(`/peer webhook start stripe ${secret} second`)).toMatch(/^✓ Webhook second is ready\n/);
+    expect(await typed("/peer webhook start slack team 0123456789abcdef0123456789abcdef")).toMatch(/^✓ Webhook team is ready\n/);
+    expect(await typed("/peer webhook start linear issues lin_wh_0123456789abcdef0123456789")).toMatch(/^✓ Webhook issues is ready\n/);
+    expect(await typed("/peer webhook start github-actions ci acme/shop")).toMatch(/^✓ Webhook ci is ready\n\n {2}Only runs of: +acme\/shop\n/);
+    expect(await typed("/peer webhook start github-actions acme/shop nightly")).toMatch(/^✓ Webhook nightly is ready\n\n {2}Only runs of: +acme\/shop\n/);
+    expect(await typed("/peer webhook start other deploy")).toMatch(/^✓ Webhook deploy is ready\n/);
+    expect(await rows()).toEqual(["ci", "deploy", "issues", "lab", "muse", "nightly", "second", "shop-pay", "team"]);
+    // The name works in every other line.
+    expect(await typed("/peer webhook muse")).toMatch(/^Webhook muse\n/);
+    expect(await typed("/peer webhook rotate muse")).toMatch(/^✓ New URL for muse\n/);
+    // The same name again: not made, and the first one stays.
+    expect(await typed("/peer webhook start github muse")).toMatch(/^✗ Not made\n\n {2}You have a webhook "muse" already\./);
+    for (const n of ["muse", "lab", "shop-pay", "second", "team", "issues", "ci", "nightly", "deploy"]) expect(await typed(`/peer webhook stop ${n}`)).toContain(`The webhook ${n} is off`);
+  });
+
+  it("the list of services (Codex, OpenCode and Antigravity show it as text) says how a webhook gets a name", async () => {
+    expect(await typed("/peer webhook start")).toMatch(/^Which service sends the events\?\n\n {2}Type a name behind the service if you want one: webhook start github muse\n\n {4}1 {2}Not now\n {4}2 {2}GitHub /);
+  });
+
+  it("a name with no secret yet: the question keeps the name in its last line; a secret is never taken for a name", async () => {
+    expect(await typed("/peer webhook start stripe shop-pay")).toMatch(/^What is the signing secret of your Stripe webhook\?\n[\s\S]*\n {2}To give it: \/peer webhook start stripe shop-pay <the secret>$/);
+    expect(await typed("/peer webhook start gitlab lab")).toMatch(/\n {2}To give it: \/peer webhook start gitlab lab <the token>$/);
+    expect(await typed("/peer webhook start github-actions ci")).toBe("Which GitHub repository sends the events?\n\n  This folder has no GitHub remote. Type the repository as owner/name.\n  To give it: /peer webhook start github-actions ci <owner>/<name>");
+    // Two words, and no secret in them: the last one is taken as the secret, and it is refused. Nothing shows it.
+    for (const line of ["stripe shop-pay whsec_x", "stripe shop-pay hunter2hunter2", "slack 0123456789abcdef0123456789abcdeZ9"]) {
+      const said = (await typed(`/peer webhook start ${line}`))!;
+      expect(said, line).toMatch(/^✗ This is not a (?:Stripe|Slack) secret\n/);
+      expect(said, line).not.toContain(line.split(" ").at(-1)!);
+    }
+    expect(await typed("/peer webhook")).toMatch(/^No webhook wakes this session/);
+    // "webhook muse" makes nothing, and its last line makes one with that name.
+    expect(await typed("/peer webhook muse")).toBe('✗ No webhook "muse"\n\n  To make one with this name: /peer webhook start muse');
+  });
+
+  it("an agent's call: the question says the name; it is made at once only when the person typed the service and the name", async () => {
+    const says = (said: string) => p.signal({ event: "UserPromptSubmit", user_typed: true, said, tells_last: true, exact: true, msg_ids: [] });
+    await says("make a github webhook");
+    const added = await p.callInTurn("webhook start github evil");
+    expect([added.data.status, String(added.data.say ?? added.data.ask ?? added.text)]).toEqual(["needs_confirmation", expect.stringContaining('Make a URL for the webhook "evil"?')]);
+    expect(await typed("/peer webhook")).toMatch(/^No webhook wakes this session/);
+    await says("make a github webhook named muse");
+    const own = await p.callInTurn("webhook start github muse");
+    expect(String(own.data.say)).toMatch(/^✓ Webhook muse is ready\n\n {2}Its URL and secret show only to the user/);
+    await stop("muse");
+  });
+
   it("a name that exists: not made, and the line that shows it", async () => {
     await typed("/peer webhook start deploy");
     expect(await typed("/peer webhook start deploy")).toBe('✗ Not made\n\n  You have a webhook "deploy" already.\n  To see its URL and steps: /peer webhook deploy');
