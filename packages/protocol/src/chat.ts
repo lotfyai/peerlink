@@ -25,6 +25,11 @@ export const CHAT_TAG_RE = /^[0-9a-f]{64}$/;
  */
 export const CHAT_TOOLS = ["peerlink_list_sessions", "peerlink_ask_session", "peerlink_send_file", "peerlink_get_answer"] as const;
 
+/**
+ * How long the address (and the one-time code) of one "peerlink mcp start" lets a chat app in, one time: 24 hours (owner's
+ * decision, 2026-12-22; 10 minutes before). One number for the relay, the chat Worker and the person's helper.
+ */
+export const CHAT_START_MS = 24 * 3_600_000;
 /** A chat app's message that is older than this by the helper's own clock is refused. */
 export const CHAT_MESSAGE_MAX_AGE_MS = 10 * 60_000;
 /** The same text from the same chat app for the same session in this time is the same message. */

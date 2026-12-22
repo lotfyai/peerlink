@@ -144,9 +144,10 @@ afterAll(async () => {
 });
 
 describe("the one line that installs and updates peerlink", () => {
-  it("names the npm tag of the version's kind: a test version says @next, a release says @latest", () => {
-    expect(setupLine("0.3.0")).toBe("npx -y peerlink-cli@latest setup");
-    expect(setupLine("0.3.0-rc.20")).toBe("npx -y peerlink-cli@next setup");
+  it("one exact version: 0.3 and newer from the website, each at its own address (npx keeps one copy for each address); older ones from npm", () => {
+    expect(setupLine("0.3.5")).toBe("npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.5.tgz setup");
+    expect(setupLine("0.3.0-rc.20")).toBe("npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.0-rc.20.tgz setup");
+    expect(setupLine("0.2.6")).toBe("npx -y peerlink-cli@0.2.6 setup");
     expect(npmTag("1.2.3")).toBe("latest");
     expect(SETUP_LINE).toBe("npx -y https://peerlink-cli.com setup");
   });
@@ -224,10 +225,10 @@ describe("the one command that leaves one version", () => {
     // The launcher is new, the npm install old (before or after it on PATH).
     expect(oneVersionFix(npm(OLD), { version: VERSION, kind: "launcher" }, false)).toBe("npm uninstall -g peerlink-cli");
     // The npm install is newer than the launcher (A2): setup of exactly that version.
-    expect(oneVersionFix(npm(NEWER), { version: VERSION, kind: "launcher" }, false)).toBe(`npx -y peerlink-cli@${NEWER} setup`);
+    expect(oneVersionFix(npm(NEWER), { version: VERSION, kind: "launcher" }, false)).toBe(`npx -y https://peerlink-cli.com/dl/peerlink-cli-${NEWER}.tgz setup`);
     // This program is the npm install: the same two cases from its side.
     expect(oneVersionFix(launcher(NEWER), { version: VERSION, kind: "npm" }, false)).toBe("npm uninstall -g peerlink-cli");
-    expect(oneVersionFix(launcher(OLD), { version: VERSION, kind: "npm" }, false)).toBe(`npx -y peerlink-cli@${VERSION} setup`);
+    expect(oneVersionFix(launcher(OLD), { version: VERSION, kind: "npm" }, false)).toBe(`npx -y https://peerlink-cli.com/dl/peerlink-cli-${VERSION}.tgz setup`);
     // Two launchers (an older setup wrote one in another folder).
     expect(oneVersionFix(launcher(OLD, "/usr/local/bin/peerlink"), { version: VERSION, kind: "launcher", file: "/Users/omar/.local/bin/peerlink" }, false)).toBe("rm /usr/local/bin/peerlink");
     expect(oneVersionFix(launcher(OLD, "C:\\Users\\nogli\\AppData\\Roaming\\npm\\peerlink.cmd"), { version: VERSION, kind: "launcher", file: "x" }, true)).toBe("del C:\\Users\\nogli\\AppData\\Roaming\\npm\\peerlink.cmd");
@@ -245,7 +246,7 @@ describe("the one command that leaves one version", () => {
 });
 
 describe("A2: an older launcher stands first on PATH", () => {
-  it("the launcher's setup and update never run its own copy: a newer peerlink later on PATH does it, else npm's newest (npx)", async () => {
+  it("the launcher's setup and update never run its own copy: a newer peerlink later on PATH does it, else the newest of the website (npx)", async () => {
     const env0 = envFor("a2-handover", []);
     const npmBin = path.dirname(await npmInstall(path.join(tmp, "a2-handover", "global"), NEWER));
     const env = { ...envFor("a2-handover", [env0.PEERLINK_BIN_DIR, npmBin]) };
@@ -255,11 +256,11 @@ describe("A2: an older launcher stands first on PATH", () => {
     // The npm install (99.0.0) comes after the launcher (this version): it does the setup, with the same words.
     expect((await exec(launcher, ["setup", "--agent", "codex"], env)).out).toBe(`peerlink ${NEWER}: setup --agent codex\n`);
     expect((await exec(launcher, ["update"], env)).out).toBe(`peerlink ${NEWER}: setup\n`);
-    // No newer one on PATH: npm's newest, with the tag of this version's kind.
-    const alone = { ...env, PATH: [env.PEERLINK_BIN_DIR, "/usr/bin", "/bin"].join(path.delimiter) };
-    expect((await exec(launcher, ["setup", "--no-anywhere"], alone)).out).toBe(`npx -y peerlink-cli@${npmTag()} setup --no-anywhere\n`);
+    // No newer one on PATH: the newest of the website, at its own address.
+    const alone = { ...env, PATH: [env.PEERLINK_BIN_DIR, "/usr/bin", "/bin"].join(path.delimiter), PEERLINK_TEST_NEWEST: "98.0.0" };
+    expect((await exec(launcher, ["setup", "--no-anywhere"], alone)).out).toBe(`${setupLine("98.0.0")} --no-anywhere\n`);
     // In a terminal, one line first says what runs.
-    expect(lastScreen((await screen(["setup"], alone, path.join(env.PEERLINK_HOME, "app", VERSION, "dist", "cli.js"))).out)).toBe(`\n  Getting the newest peerlink: ${setupLine()}\nnpx -y peerlink-cli@${npmTag()} setup\n`);
+    expect(lastScreen((await screen(["setup"], alone, path.join(env.PEERLINK_HOME, "app", VERSION, "dist", "cli.js"))).out)).toBe(`\n  Getting the newest peerlink, 98.0.0\n${setupLine("98.0.0")}\n`);
     // The copy of this launcher is gone (a Node.js switch): the file of this version on the website does the setup.
     await fs.writeFile(launcher, (await fs.readFile(launcher, "utf8")).replace(/^NODE=.*$/m, "NODE='/gone/node'"));
     const npxDir = path.join(tmp, "a2-handover", "npx-dir");

@@ -3,14 +3,15 @@
 // each one is and which version it has (read from its files, never started), the one command that leaves one version,
 // and `peerlink setup` / `peerlink update` from the installed copy: they start the newest code, never this copy's own
 // setup (an older launcher that stands first on PATH would else set the old version up again).
-import { npmNewest } from "./update-check.ts";
+import { readJson } from "./fsutil.ts";
+import { newestVersion } from "./update-check.ts";
 import { spawn } from "node:child_process";
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import { appsDir, isOwnLauncher, packageRoot, readRecord } from "./install.ts";
 import { startable } from "./program.ts";
 import { TEST_BUILD } from "./test-build.ts";
-import { SETUP_LINE, VERSION, npmTag, olderRelease, setupLine } from "./version.ts";
+import { PACKAGE_URL, SETUP_LINE, VERSION, olderRelease, packageOf, setupLine } from "./version.ts";
 
 const WIN = process.platform === "win32";
 
@@ -157,7 +158,7 @@ export function oneVersionFix(other: Program & { version: string }, ref: { versi
   const older = otherNewer ? { kind: ref.kind, file: ref.file ?? null } : { kind: other.kind, file: other.file };
   const newer = otherNewer ? { kind: other.kind, version: other.version } : { kind: ref.kind, version: ref.version };
   if (older.kind === "npm") return "npm uninstall -g peerlink-cli";
-  if (newer.kind === "npm" || newer.kind === "npx" || !older.file) return `npx -y peerlink-cli@${newer.version} setup`;
+  if (newer.kind === "npm" || newer.kind === "npx" || !older.file) return setupLine(newer.version);
   return `${windows ? "del" : "rm"} ${quoted(older.file)}`;
 }
 
@@ -200,6 +201,18 @@ export async function versionNote(): Promise<string | null> {
   return programsProblem(programs, { version: VERSION, kind, file: mine?.file ?? (kind === "launcher" ? ((await readRecord())?.launcher ?? null) : null), root: packageRoot() });
 }
 
+/**
+ * Did npx start this copy from the website's address with no version? npx keeps one copy for each address
+ * (<cache>/_npx/<key>/node_modules/peerlink-cli) and never asks again, so this copy can be an old one.
+ */
+async function keptByNpx(root: string): Promise<boolean> {
+  const cache = /^(.*[\\/]_npx[\\/][^\\/]+)[\\/]node_modules[\\/]peerlink-cli$/.exec(real(root))?.[1];
+  if (!cache) return false;
+  const p = (await readJson(path.join(cache, "package.json")).catch(() => null)) as { dependencies?: Record<string, unknown> } | null;
+  const spec = p?.dependencies?.["peerlink-cli"];
+  return typeof spec === "string" && [PACKAGE_URL, `${PACKAGE_URL}/`, `${PACKAGE_URL}/latest`].includes(spec);
+}
+
 /** The newest peerlink on PATH that is newer than this copy, or null. */
 async function newerOnPath(): Promise<Program | null> {
   const newer = (await peerlinkPrograms()).filter((p): p is Program & { version: string; root: string } => p.kind !== "other" && p.root !== null && p.version !== null && !isSelf(p) && olderRelease(VERSION, p.version));
@@ -208,25 +221,29 @@ async function newerOnPath(): Promise<Program | null> {
 
 /**
  * `peerlink setup` from the copy that setup installed (the launcher), and `peerlink update` from any copy that stays on
- * this computer: the newest code does the setup. A newer peerlink on PATH (just installed with npm), else the fresh line
- * of npm (npx -y peerlink-cli@<tag> setup); the other words go with it. true: it ran (its exit code is this one's).
+ * this computer: the newest code does the setup. A newer peerlink on PATH (just installed with npm), else the newest
+ * version of the website, by its own address; the other words go with it. So does the setup line of the website
+ * (SETUP_LINE) when npx starts the old copy that it keeps for that address. true: it ran (its exit code is this one's).
  */
-export async function handOver(word: "setup" | "update", rest: string[]): Promise<boolean> {
+export async function handOver(word: "setup" | "update", rest: string[], root = packageRoot()): Promise<boolean> {
   if (process.env.PEERLINK_HANDED_OVER === "1") return false;
-  const kind = selfKind();
-  // npx, or a project's own copy: it is the code that the person chose. A global npm install: its setup is the version
-  // that the person installed.
-  if (kind === "npx" || (word === "setup" && kind !== "launcher")) return false;
-  const newer = await newerOnPath();
-  // npm's newest of this kind, asked now: never a hand-over to an OLDER version (a test build, or a release that is newer
-  // than npm's tag, would go back: the tour of 2026-12-19). Not newer: this copy does the setup. Newer: exactly that
-  // version. npm did not answer: its tag, as before.
-  const onNpm = newer ? "unknown" : await npmNewest(Date.now(), fetch, true).catch(() => "unknown" as const);
-  if (!newer && onNpm !== "unknown" && !olderRelease(VERSION, onNpm)) return false;
+  const kind = selfKind(root);
+  const kept = kind === "npx" && (await keptByNpx(root));
+  // Another npx copy (an address or a tag with a version), or a project's own copy: it is the code that the person chose. A
+  // global npm install: its setup is the version that the person installed.
+  if (kind === "npx" ? !kept : word === "setup" && kind !== "launcher") return false;
+  const newer = kept ? null : await newerOnPath();
+  // The newest version of this kind, asked now: never a hand-over to an OLDER version (a test build would go back: the tour
+  // of 2026-12-19). Not newer, or no answer: this copy does the setup. Newer: exactly that version.
+  const newest = newer ? "unknown" : await newestVersion(Date.now(), fetch, true).catch(() => "unknown" as const);
+  if (!newer && (newest === "unknown" || !olderRelease(VERSION, newest))) {
+    if (newest === "unknown" && word === "update" && process.stdout.isTTY) process.stdout.write(`\n  The newest version is not known now, so this peerlink ${VERSION} does the setup\n`);
+    return false;
+  }
   const [file, args] = newer
     ? [process.execPath, [path.join(newer.root!, "dist", "cli.js"), "setup", ...rest]]
-    : [process.env.PEERLINK_NPX || "npx", ["-y", `peerlink-cli@${onNpm !== "unknown" ? onNpm : npmTag()}`, "setup", ...rest]];
-  if (process.stdout.isTTY) process.stdout.write(newer ? `\n  The newer peerlink ${newer.version} on this computer does the setup\n` : `\n  Getting the newest peerlink: ${setupLine()}\n`);
+    : [process.env.PEERLINK_NPX || "npx", ["-y", packageOf(newest), "setup", ...rest]];
+  if (process.stdout.isTTY) process.stdout.write(newer ? `\n  The newer peerlink ${newer.version} on this computer does the setup\n` : `\n  Getting the newest peerlink, ${newest}\n`);
   let start: { file: string; args: string[] };
   try {
     start = newer ? { file, args } : startable(file, args);

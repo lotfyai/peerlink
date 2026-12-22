@@ -41,5 +41,8 @@ function shapeGate(): void {
   const list = [...seen.values()].map((x) => `--- ${x.origin}${x.kind ? ` (${x.kind})` : ""}: ${x.why.join("; ")}\n${x.at.join("\n")}\n${x.text}\n`).join("\n");
   writeFileSync(`${SHAPE_LOG}.txt`, list);
   if (COLLECT) return;
+  // (Vitest only prints an error of a teardown and ends with 0: a screen of 83 signs passed a whole green build that way,
+  // 2026-12-22. So this run fails by its exit code.)
+  process.on("exit", () => (process.exitCode = 1));
   throw new Error(`${seen.size} screens break the rule of a screen (src/screen-gate.ts). The list: ${SHAPE_LOG}.txt\n\n${list.slice(0, 4000)}`);
 }

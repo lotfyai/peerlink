@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endpointById, openConversation, updateEndpoint, type Endpoint } from "../src/endpoints.ts";
-import { SERVICE_LABEL, serviceHost, type ServiceHost } from "../src/service-install.ts";
-import { CMD, INSTALLED_LINE, sessionById, adopt, begin, learnRun, noteGrants, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, waitForRunHere, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
+import { SERVICE_LABEL, installService, serviceHost, type ServiceHost } from "../src/service-install.ts";
+import { CMD, INSTALLED_LINE, refreshService, sessionById, adopt, begin, learnRun, noteGrants, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, waitForRunHere, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
 import { addRunLine, clearMark, isHeld, loadWake, markEnded, soonHeld, updateWake, writeMark } from "../src/wake-store.ts";
 
 let dir: string;
@@ -87,6 +87,28 @@ describe("wake: the background service is there only when a session needs it", (
     expect(await syncService(null, host)).toBeNull();
     expect(existsSync(plist())).toBe(false);
     expect(calls().at(-1)).toBe("launchctl bootout");
+  });
+
+  it("an update: the service of the version before ends (its folder is gone after setup), and the one of the new version starts only when a session needs it", async () => {
+    // (The owner's Mac, 2026-12-22: the file still named app/0.3.0-rc.20, and launchd had started it 698 times for nothing.)
+    const old = { node: process.execPath, script: "/home/sara/.peerlink/app/0.3.0-rc.20/dist/service.js" };
+    // No service on this computer: an update puts none there.
+    await refreshService("/home/sara/.peerlink/app/9.9.9", host);
+    expect([existsSync(plist()), calls()]).toEqual([false, []]);
+    // Nobody needs it: it goes.
+    await installService(host, old);
+    await refreshService("/home/sara/.peerlink/app/9.9.9", host);
+    expect(existsSync(plist())).toBe(false);
+    expect(calls()).toEqual(["launchctl bootstrap", "launchctl bootout"]);
+    // A session needs it: the new version's own file.
+    await noteGrants((await session("shop", "c1", ["pl-sara"], ["pl-sara"])).id);
+    await installService(host, old);
+    // (The stand-in does not look for the file; a real computer refuses a program that is not there.)
+    await refreshService("/home/sara/.peerlink/app/9.9.9", host);
+    const text = readFileSync(plist(), "utf8");
+    expect(text).toContain("/home/sara/.peerlink/app/9.9.9/dist/service.js");
+    expect(text).not.toContain("0.3.0-rc.20");
+    expect(calls().slice(2)).toEqual(["launchctl bootstrap", "launchctl bootout", "launchctl bootstrap"]);
   });
 
   it("stop all: `peerlink service stop` takes the service off, ends every handed-over grant and gives each session a new address; start turns it on again", async () => {

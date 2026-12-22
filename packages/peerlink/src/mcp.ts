@@ -2,7 +2,7 @@
 // app again: they share a session with it in that session, like with a person ("peerlink share with claude chat",
 // chat-share.ts), and the chat app names the session in each message.
 //
-//   peerlink mcp start          a fresh address, for one chat app, one sign-in, in the next 10 minutes
+//   peerlink mcp start          a fresh address, for one chat app, one sign-in, in the next 24 hours
 //   peerlink mcp start it's me  the same, and the first app that signs in gets the session where this was typed, with that row
 //   peerlink mcp                the chat apps that are connected, and the sessions of each
 //   peerlink mcp stop <name>    disconnect one, everywhere
@@ -10,7 +10,7 @@
 // An address takes one sign-in, for ever: a copy of it opens nothing after that. A connected chat app reaches no session
 // until the person shares one with it. The one door with no end-to-end encryption: a chat app cannot encrypt. The chat
 // server sees a text for the time of one request, then it is sealed for this computer; nothing is stored there.
-import { CHAT_PROTOCOL, chatHash, checkChatConnected, fromB64, lockChatFirst, toB64url, type ChatRow } from "@peerlink/protocol";
+import { CHAT_PROTOCOL, CHAT_START_MS, chatHash, checkChatConnected, fromB64, lockChatFirst, toB64url, type ChatRow } from "@peerlink/protocol";
 import { randomBuf } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
 import { changeChat, chatApps, forgetAllChat, freeChatName, loadChat, takeOldFile, usedChat, type Connected } from "./chat-store.ts";
@@ -25,8 +25,6 @@ import { SETUP_LINE } from "./version.ts";
 
 /** The chat server of peerlink's own relay. Another relay says its own. */
 const CHAT_SERVERS: Record<string, string> = { "https://relay.peerlink-cli.com": "https://chat.peerlink-cli.com" };
-/** One app for each "mcp start", in this time. */
-const NEW_APP_MS = 10 * 60_000;
 /** A start soon after a connect says who came in (somebody else can have been faster with the address). */
 const JUST_NOW_MS = 30 * 60_000;
 
@@ -102,7 +100,7 @@ async function report(app: SessionApp): Promise<Record<string, unknown>> {
   if (app.outsideTurn) return { say: answer("Your chat apps are not shown here", { notes: ["A message from outside started this turn."] }) };
   const apps = usedChat() ? await chatApps() : [];
   const waits = Object.values((await loadChat()).apps).find((a) => !a.key && a.until > Date.now());
-  const waiting = waits ? `One chat app can connect until ${clock(waits.until)}, with the address of your last start.` : null;
+  const waiting = waits ? `The code of your last start works until ${clock(waits.until)}.` : null;
   if (!apps.length) return { say: answer("No chat app is connected", { notes: [waiting], next: step("connect one", cmd("mcp start")) }) };
   const used = await lastUses(app);
   const here = isEndpointId(app.session) ? { session: app.session, helper: process.pid } : undefined;
@@ -116,7 +114,8 @@ async function report(app: SessionApp): Promise<Record<string, unknown>> {
   return { say: answer(`${count(apps.length, "chat app")} ${apps.length === 1 ? "is" : "are"} connected`, { groups: [{ title: "Chat apps", rows }], notes: [waiting], next: step("connect one more", cmd("mcp start")) }) };
 }
 
-const clock = (t: number): string => new Date(t).toTimeString().slice(0, 5);
+/** The time of day; for the next day with that word ("tomorrow 14:05"): an address waits up to 24 hours. */
+export const clock = (t: number, now = Date.now()): string => `${new Date(t).toDateString() === new Date(now).toDateString() ? "" : "tomorrow "}${new Date(t).toTimeString().slice(0, 5)}`;
 
 /** When the server saw each chat app last (0: never used). With no answer in 2 seconds: none. */
 async function lastUses(app: SessionApp): Promise<Map<string, number>> {
@@ -133,12 +132,12 @@ const claudeLink = (url: string, account: string): string => `https://claude.ai/
 const chatBase = (app: SessionApp, said: unknown): string | undefined => process.env.PEERLINK_CHAT_URL || CHAT_SERVERS[app.identity.relay ?? ""] || (typeof said === "string" ? said : undefined);
 const validBase = (chat: string | undefined): chat is string => !!chat && /^(?:https:\/\/[a-z0-9.-]+(?::\d+)?|http:\/\/(?:127\.0\.0\.1|localhost):\d+)$/i.test(chat);
 
-/** A fresh address for one chat app, for 10 minutes. `row`: the first app that signs in also gets this session, with that row. */
+/** A fresh address for one chat app, for 24 hours. `row`: the first app that signs in also gets this session, with that row. */
 async function start(app: SessionApp, row: ChatRow | null): Promise<Record<string, unknown>> {
   if (!app.seesPrompts()) throw new UserError(noPrompts());
   const apps = usedChat() ? await chatApps() : [];
   const [addr, id] = [toB64url(randomBuf(16)), toB64url(randomBuf(16))];
-  const until = Date.now() + NEW_APP_MS;
+  const until = Date.now() + CHAT_START_MS;
   // Here first: syncChat of another window closes an address at the server that this computer does not know. One fresh address waits at a time.
   await changeChat((f) => {
     for (const [k, a] of Object.entries(f.apps)) if (!a.key) delete f.apps[k];
@@ -194,7 +193,7 @@ async function start(app: SessionApp, row: ChatRow | null): Promise<Record<strin
           ["In Claude", claudeLink(url, account)],
           ["In ChatGPT", "chatgpt.com/plugins > + > Add custom MCP server"],
         ] as Row[])),
-    ["It lets in", "one chat app, one time, in the next 10 minutes"],
+    ["It lets in", "one chat app, one time, for 24 hours. Keep this session open"],
     row ? ["It gets", `"${app.sessionLabel}" (${rowLabel(row)})`] : ["It reaches", "no session until you share one with it"],
     ["Last sign-in", recent ? `${recent.name}, ${Math.max(1, Math.round((Date.now() - (recent.connected ?? 0)) / 60_000))} min ago. Not you? ${cmd(`mcp stop ${recent.name}`)}` : null],
   ];
@@ -303,7 +302,7 @@ const addrIn = (url: string): string => /\/m\/([A-Za-z0-9_-]{22})$/.exec(url)?.[
 
 /**
  * A chat app signed in (the relay's notice "mcp_connected"). The line for the person, or null when this computer does not
- * agree: no start in the last 10 minutes for this id, or an app came already. Then the app is put out again: the server
+ * agree: no start in the last 24 hours for this id, or an app came already. Then the app is put out again: the server
  * alone can let nobody in. `open`: decrypts with this person's keys. The app's key and the host that the sign-in checked
  * come sealed by the chat server for this computer, with its proof (protocol checkChatConnected): an HMAC with a key from
  * this app's own address, which the relay never gets. So the relay can change nothing in it, make none of its own (M5 of the

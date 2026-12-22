@@ -7,7 +7,7 @@
 //   approximate daily usage counters for GET /stats (one row per day)
 // Secrets, tokens and IP addresses are stored only as SHA-256 hashes.
 import { DurableObject } from "cloudflare:workers";
-import { FREE_PLAN, PAID_PLAN, SKELETON_RULE, mailPartOf, normalizeCode, usernameSkeleton, type MailPart } from "@peerlink/protocol";
+import { FREE_PLAN, LEAVE_REASONS, PAID_PLAN, SKELETON_RULE, mailPartOf, normalizeCode, usernameSkeleton, type MailPart } from "@peerlink/protocol";
 import { GLOBAL, codeShard, global, keyShard, nameShard, names } from "./shards.ts";
 import type { Env } from "./util.ts";
 import { limitsFromEnv, netFactor, utcDay } from "./util.ts";
@@ -18,7 +18,7 @@ import { OrgBook, type OrgAsk } from "./org-book.ts";
 import { OrgMail, orgMailTables, type OrgMailAnswer } from "./org-mail.ts";
 
 /** The exact numbers of people (weight 1, never sampled): sign-ups, deleted accounts, and the kinds of a deleted account. */
-const PEOPLE_KEY = /^(?:sign_ups|left|left_(?:in_10_min|in_1_hour|in_1_day|in_7_days|later|age_unknown|with_contacts|with_chat_app|with_webhook|with_sessions_only|used_nothing|old_client)|old_client_accounts)$/;
+const PEOPLE_KEY = /^(?:sign_ups|sign_ups_test|left|left_test|left_(?:in_10_min|in_1_hour|in_1_day|in_7_days|later|age_unknown|with_contacts|with_chat_app|with_webhook|with_sessions_only|used_nothing|old_client)|left_reason_(?:not_working|only_trying|not_needed|too_hard|privacy|none)|old_client_accounts)$/;
 const LEFT_AGE = ["10_min", "1_hour", "1_day", "7_days", "later", "unknown"] as const;
 const LEFT_USE = ["contacts", "chat_app", "webhook", "sessions_only", "nothing"] as const;
 export type Counters = Record<string, number>;
@@ -49,6 +49,11 @@ export interface Stats {
     /** Accounts that met an answer "update peerlink" (an old peerlink, for example npm's 0.2.x), and of the deleted accounts, those. */
     old_client_accounts: number;
     left_old_client: number;
+    /** The row that each person chose at `peerlink uninstall` (none: Skip, no question, or an older peerlink). */
+    left_by_reason: Record<(typeof LEAVE_REASONS)[number] | "none", number>;
+    /** peerlink's own tests (PEERLINK_TEST_ACCOUNT=1): not in the numbers above. */
+    test_sign_ups: number;
+    test_left: number;
   };
   counters: Counters;
   plan: Plan;
@@ -775,6 +780,9 @@ export class Directory extends DurableObject<Env> {
         details_since: details,
         old_client_accounts: n("old_client_accounts"),
         left_old_client: n("left_old_client"),
+        left_by_reason: Object.fromEntries([...LEAVE_REASONS, "none"].map((k) => [k, n(`left_reason_${k}`)])) as Stats["people"]["left_by_reason"],
+        test_sign_ups: n("sign_ups_test"),
+        test_left: n("left_test"),
       },
       counters,
       plan: planOf(this.env),

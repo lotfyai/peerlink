@@ -182,7 +182,7 @@ describe("/stats", () => {
   it("people: every sign-up and every deleted account is counted exactly, a number only, today and in all", async () => {
     const op = newClient({ signSk: OP_SIGN_SK, boxSk: OP_BOX_SK });
     await register(op);
-    type People = { sign_ups_today: number; left_today: number; sign_ups_total: number; left_total: number; counted_since: string | null; left_by_age: Record<string, number>; left_by_use: Record<string, number>; details_since: string | null; old_client_accounts: number; left_old_client: number };
+    type People = { sign_ups_today: number; left_today: number; sign_ups_total: number; left_total: number; counted_since: string | null; left_by_age: Record<string, number>; left_by_use: Record<string, number>; details_since: string | null; old_client_accounts: number; left_old_client: number; left_by_reason: Record<string, number>; test_sign_ups: number; test_left: number };
     const people = async (): Promise<People> => ((await (await signedGet(op, "/stats")).json()) as { people: People }).people;
     const until = async (ok: (p: People) => boolean): Promise<People> => {
       for (let i = 0; i < 100; i++) {
@@ -210,7 +210,8 @@ describe("/stats", () => {
     bs.close();
     const old = await until((p) => p.old_client_accounts >= before.old_client_accounts + 1);
     expect(old.old_client_accounts).toBe(before.old_client_accounts + 1);
-    expect((await signedPost(b, "/op", { op: "unregister", args: {} })).status).toBe(200);
+    // The row that b chose at uninstall: a word of the list (a word that is not on it counts as none).
+    expect((await signedPost(b, "/op", { op: "unregister", args: { reason: "too_hard" } })).status).toBe(200);
     const gone = await until((p) => p.left_total >= before.left_total + 1);
     expect(gone.left_total).toBe(before.left_total + 1);
     expect(gone.left_today).toBeGreaterThanOrEqual(1);
@@ -221,6 +222,26 @@ describe("/stats", () => {
     expect(Object.values(gone.left_by_use).reduce((x, y) => x + y, 0) - Object.values(before.left_by_use).reduce((x, y) => x + y, 0)).toBe(1);
     expect(gone.details_since).toBe(utcDayForTest());
     expect(gone.left_old_client).toBe(before.left_old_client + 1);
+    expect(gone.left_by_reason.too_hard).toBe((before.left_by_reason.too_hard ?? 0) + 1);
+    expect(Object.values(gone.left_by_reason).reduce((x, y) => x + y, 0) - Object.values(before.left_by_reason).reduce((x, y) => x + y, 0)).toBe(1);
+    // A test of peerlink itself (PEERLINK_TEST_ACCOUNT=1) is counted apart, and not as a person.
+    const t = newClient();
+    await register(t, { test: true });
+    expect((await signedPost(t, "/op", { op: "unregister", args: { reason: "privacy" } })).status).toBe(200);
+    const tested = await until((p) => p.test_left >= before.test_left + 1);
+    expect([tested.test_sign_ups, tested.test_left]).toEqual([before.test_sign_ups + 1, before.test_left + 1]);
+    expect([tested.sign_ups_total, tested.left_total, tested.left_by_reason.privacy ?? 0]).toEqual([gone.sign_ups_total, gone.left_total, gone.left_by_reason.privacy ?? 0]);
+    // An old peerlink (a helper before 0.3.0) that the Worker refuses at the login: its account is marked once.
+    const d = newClient();
+    await register(d);
+    for (let i = 0; i < 2; i++) {
+      const q = new URLSearchParams({ code: d.code, session: "main", instance: `i-old-helper-000${i}`, folder: "f", machine: "m" });
+      const ws = (await call(`/ws?${q}`, { headers: { Upgrade: "websocket" } })).webSocket!;
+      ws.accept();
+      ws.close();
+    }
+    const marked = await until((p) => p.old_client_accounts >= old.old_client_accounts + 1);
+    expect(marked.old_client_accounts).toBe(old.old_client_accounts + 1);
     // Numbers only: nothing in the report names a person.
     expect(JSON.stringify(await people())).not.toContain(a.code);
   });

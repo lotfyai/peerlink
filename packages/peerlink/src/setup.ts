@@ -71,9 +71,10 @@ import { anywhereChecks, installAnywhere, openClaudeSessions, openSessionsNote, 
 import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 
-import { SETUP_LINE, VERSION, compareVersions, olderRelease, setupLine } from "./version.ts";
+import { PACKAGE_URL, SETUP_LINE, VERSION, compareVersions, olderRelease, setupLine } from "./version.ts";
 import { newerVersion, updateLine } from "./update-check.ts";
 import { peerlinkPrograms, programAt, programsProblem } from "./one-peerlink.ts";
+import type { LeaveReason } from "@peerlink/protocol";
 export { VERSION, compareVersions, olderRelease };
 const PKG_NAME = "peerlink-cli";
 /**
@@ -446,6 +447,8 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // 4. The app copy (everything runs from it) and the hook shim.
   await updateRecord({ version: VERSION, app: appDir(VERSION), shim: hookShimPath() });
   const app = await withStep("Installing peerlink…", (s) => installApp(VERSION, (what) => s.label(`Installing peerlink: ${what}…`)), () => `Installed peerlink ${VERSION}.`);
+  // The background service, when this computer has it: its file names the folder of the version before, which is gone now.
+  await import("./wake-helper.ts").then((w) => w.refreshService(app)).catch(() => {});
   // Gemini CLI is not supported any more: an extension of an older version goes, and its name in the record.
   await removeOldGeminiExtension().catch(() => false);
   if (before?.agents.includes("gemini")) await forgetAgents(["gemini"]);
@@ -539,7 +542,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   const firstIsRight = front !== undefined && (path.resolve(front.file) === path.resolve(launcher) || (front.kind !== "other" && front.version === VERSION));
   const found = (await shellFinds(launcher)) || firstIsRight;
   // Windows: new terminals find the command after this; the one that is open now gets a line that works at once.
-  const now = `npx -y ${PKG_NAME}@${VERSION}`;
+  const now = `npx -y ${PACKAGE_URL}`;
   if (!launcherOnPath(launcher) && process.platform === "win32") {
     const dir = path.dirname(launcher);
     const added = await addToUserPath(dir);
@@ -782,7 +785,7 @@ const NETWORK_ERROR = /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|
  * (without them the account could never be deleted later). `--local` removes only this computer's part and
  * never talks to the server. Without install.json, peerlink's entries are found by their markers.
  */
-export async function uninstall(opts: { localOnly?: boolean; /** The server also deletes the hashes of the checked mail address. */ forget?: boolean } = {}): Promise<UninstallResult> {
+export async function uninstall(opts: { localOnly?: boolean; /** The server also deletes the hashes of the checked mail address. */ forget?: boolean; /** The row that the person chose for why (a total at the server). */ reason?: LeaveReason } = {}): Promise<UninstallResult> {
   const lines: string[] = [];
   const notes: string[] = [];
   const rec = await readRecord();
@@ -817,7 +820,7 @@ export async function uninstall(opts: { localOnly?: boolean; /** The server also
             // A server that takes the connection but never answers must not hang uninstall.
             let timer: NodeJS.Timeout | undefined;
             await Promise.race([
-              new RelayHttp(relay, ident).op("unregister", opts.forget ? { forget: true } : {}),
+              new RelayHttp(relay, ident).op("unregister", { ...(opts.forget ? { forget: true } : {}), ...(opts.reason ? { reason: opts.reason } : {}) }),
               new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), 30_000))),
             ]).finally(() => clearTimeout(timer));
           } catch (e) {

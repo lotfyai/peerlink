@@ -991,7 +991,8 @@ describe("channel mode: a message that comes while the waiting ones go in", () =
     };
     await a.deliverToClaude(env(1), out("four"));
     await vi.waitFor(() => expect(shown).toEqual(["four"]));
-    expect((await loadState()).held ?? []).toEqual([]);
+    // (The list is written a moment after the text went in: on a slow disk of Windows that can be seen.)
+    await vi.waitFor(async () => expect((await loadState()).held ?? []).toEqual([]));
   });
 
   it("a message that is kept while the list goes in: in order, each one time", async () => {

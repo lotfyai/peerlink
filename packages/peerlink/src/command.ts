@@ -107,7 +107,7 @@ async function splitName(app: SessionApp, words: string[], typed: boolean): Prom
 }
 
 /** Commands of the peerlink program that no session has. */
-const TERMINAL_WORDS = new Set(["uninstall", "setup", "backup", "restore", "init", "serve", "whoami", "stats", "version"]);
+const TERMINAL_WORDS = new Set(["uninstall", "setup", "update", "backup", "restore", "init", "serve", "whoami", "stats", "version"]);
 
 /** Is this word exactly one saved contact (a person can be named "Status")? */
 async function isContact(app: SessionApp, word: string): Promise<boolean> {

@@ -49,11 +49,11 @@ sessions with it, one by one (`peerlink share with claude chat`). This is all th
 | The address of the chat app | `mcp` (directory), `chat_apps.addr` (your mailbox) | **a hash** | you disconnect it, or 90 days with no use | `peerlink mcp stop <name>`, `peerlink uninstall`, new keys |
 | The chat app | `chat_apps` | a random id (your computer made it); **a hash of its key** (the key itself is on your computer and inside the chat app's token); two times (made, last used) | the same | the same |
 | Its counts | `chat_apps` | four numbers: the hour and its count, the day and its count (for 30 messages an hour and 200 a day) | the same | the same |
-| The 10 minutes of a new address | `chat_apps` | the end time; the id of the session where you typed the start; only after `peerlink mcp start <row>`: that session's name and the row, **locked** with a key from the address itself (the relay has only the hash of the address, so it cannot open them) | the sign-in, or 10 minutes | it ends by itself |
+| The 24 hours of a new address | `chat_apps` | the end time; the id of the session where you typed the start; only after `peerlink mcp start <row>`: that session's name and the row, **locked** with a key from the address itself (the relay has only the hash of the address, so it cannot open them) | the sign-in, or 24 hours | it ends by itself |
 | Which session it reaches | `chat_shares` | the session id (random); a tag of the session's name (a keyed hash; when two sessions of this chat app have one name, of the name and the folder); **the session's name and the last two parts of its folder (`client-a/api`), locked** with the chat app's key, which the relay does not have; a time | you unshare it; a new conversation in that folder; 30 days in which the server did not see that session | `peerlink unshare <name>`, `peerlink mcp stop <name>` |
 | A link for one file | `chat_links`, `mcp` (directory) | the hash of the link, the session id, the id of the chat app, the end time | the file was saved, 30 minutes (to the session) or 24 hours (from it) | it ends by itself |
 | The sign-in | KV store `OAUTH_KV` of the chat Worker, keys `grant:` and `token:` | under the **hash** of the address: the id of the chat app, the id of its registration, hashes of its tokens, and the app's key and your public key **encrypted with the token**. The sign-in library also writes **the address itself** into the grant (`resource`); it opens nothing after the one sign-in. (A sign-in at the shared address writes the shared address there: its grant holds no address of a person.) | you disconnect it (`peerlink mcp stop` tells the chat Worker to delete these records); if that call did not arrive: the chat app's next call, or 90 days with no use | `peerlink mcp stop <name>`, `peerlink uninstall` |
-| The one-time code of the shared address (`https://chat.peerlink-cli.com/mcp`, for the directory listings) | KV store, keys `code:` | under a **hash of the code**: the address, **encrypted with a key from the code** | the sign-in, or 10 minutes | it ends by itself |
+| The one-time code of the shared address (`https://chat.peerlink-cli.com/mcp`, for the directory listings) | KV store, keys `code:` | under a **hash of the code**: the address, **encrypted with a key from the code** | the sign-in, or 24 hours | it ends by itself |
 | The chat app's registration | KV store, keys `client:` | the name and the return addresses that the chat app gave; nothing of you | 90 days with no use | it holds nothing of you |
 
 The locked name (with its folder) is the one sealed text that this part keeps at the server: without it the chat app could
@@ -69,7 +69,7 @@ your session: the relay counts that waiting time as object time of the month.
 
 | What | Table | For how long |
 | --- | --- | --- |
-| Your two public keys, and settings of your code (also one mark when an old peerlink of yours met an answer "update peerlink": for `peerlink stats`, a total only) | `meta` | until `peerlink uninstall` |
+| Your two public keys, and settings of your code (also one mark when an old peerlink of yours met an answer "update peerlink", and one mark for a test account of peerlink itself: for the totals of `peerlink stats`) | `meta` | until `peerlink uninstall` |
 | A hash of the last keys of a code that left, so nobody else becomes that code | `left_codes` | for ever |
 | Your contact list: codes, "allowed" or "blocked" | `contacts` | until you remove one, or uninstall |
 | Who may reach which session: a session id and codes; for each code the session's name and the row, sealed for that person (at most 400 characters, the server cannot open it) | `shares` | until unshare, or uninstall |
@@ -80,7 +80,7 @@ your session: the relay counts that waiting time as object time of the month.
 | A hash of each signed request of the last minutes, against a replay | `seen_sigs` | about 10 minutes |
 | Counts for one network address: a hash of the address that is keyed with the day | `ip_codes` | until the next day |
 | Sums of requests and rows for the whole server, for its monthly guard (it slows the server down in steps, so that it spends no dollar above the operator's plan: [CAPACITY.md](CAPACITY.md)) | `usage` | 62 days |
-| Numbers for the whole server: how many people signed up, and how many deleted their account, with the day when counting began. For a deleted account also one of six ages (10 minutes, 1 hour, 1 day, 7 days, later, not known) and the most it used (contacts, a chat app, a webhook, only sessions, nothing), each as one more in a total. How many accounts met an answer "update peerlink" (an old peerlink), and how many of them deleted their account. Never who. Only the operator reads them (`peerlink stats`) | `people` | for ever |
+| Numbers for the whole server: how many people signed up, and how many deleted their account, with the day when counting began. For a deleted account also one of six ages (10 minutes, 1 hour, 1 day, 7 days, later, not known) and the most it used (contacts, a chat app, a webhook, only sessions, nothing), each as one more in a total. How many accounts met an answer "update peerlink" (an old peerlink), and how many of them deleted their account. The row that a person chose at `peerlink uninstall` for why (or none), as one more in the total of that row. Tests of peerlink itself, counted apart. Never who. Only the operator reads them (`peerlink stats`) | `people` | for ever |
 | Usage alerts for the operator that came while no helper of the operator was online: numbers and short words only (which limit, which percent, which day), never a text, at most 20. (Any other alert, for example a paused org, is not kept: an open helper of the operator hears it, or nobody.) | `meta` (key `alerts`, in the operator's own object) | until the operator's next login |
 | Where a webhook address, the address of a chat app, a link for a file of a chat, or an invite belongs: its hash and a code | `hooks`, `mcp`, `invites` (directory) | as long as the thing itself |
 | A webhook: its name, a hash of its address, the session id, the kind of the service, on or off (off and not told yet: its session hears it at its next login; no notice waits anywhere), two times | `hooks` (in your own object) | until `peerlink webhook stop <name>`, or uninstall |
@@ -132,7 +132,7 @@ must not need that trust, and where it still does, this page says it:
   the session and the time in each message, and its own list of shared sessions decides. It cannot give the answer of one
   message, or of one session, for another one: your computer locks each answer with the app's key, with the message's id
   and the session's tag inside, and the chat Worker shows it only for that message of that session. (The one way around this: a
-  person who has the address in its 10 minutes, for example the chat company or a screenshot of it, can sign in with it
+  person who has the address in its 24 hours, for example the chat company or a screenshot of it, can sign in with it
   anyway; with a changed server, that person could also make the proof.)
 - It could show a chat app the locked name of a session again after you unshared it. A message for that session is
   refused by your computer.
@@ -151,9 +151,9 @@ must not need that trust, and where it still does, this page says it:
 To check a GitHub Actions event, your helper asks GitHub for its public keys (`token.actions.githubusercontent.com`), at
 most one time in 5 minutes. GitHub sees that request from your computer. No other webhook makes your computer call anybody.
 
-Once a day, peerlink asks npm's public registry (`registry.npmjs.org`) for its newest version: the same request as any
-`npm install`, with nothing about you in it. npm sees that request from your computer. `PEERLINK_NO_UPDATE_CHECK=1`
-turns it off.
+Once a day, peerlink reads the newest version number from its website (`https://peerlink-cli.com/latest.json`, a public
+file), with nothing about you in the request. The website (at Vercel) sees that request from your computer.
+`PEERLINK_NO_UPDATE_CHECK=1` turns it off.
 
 ## What stays on your own computer
 

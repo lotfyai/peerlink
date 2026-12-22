@@ -61,6 +61,17 @@ describe("the shared address", () => {
     expect(again.html).toContain("This code or address opens nothing.");
   });
 
+  it("a code waits 24 hours, not longer, and the page says so", async () => {
+    const r = (await (await codeFor(addr)).json()) as { expires_in: number };
+    expect(r.expires_in).toBe(24 * 3600);
+    const key = (await kv.list({ prefix: "code:" })).keys[0]!;
+    const left = key.expiration! - Date.now() / 1000;
+    expect(left).toBeGreaterThan(24 * 3600 - 120);
+    expect(left).toBeLessThanOrEqual(24 * 3600 + 1);
+    const app = new ChatApp(SHARED, relay);
+    expect((await app.press(await app.begin(), "ZZZZ-ZZZZ")).html).toContain("A code works one time, for 24 hours.");
+  });
+
   it("a wrong code: the page again with a new handle, and the right one then works", async () => {
     const c = await code();
     const app = new ChatApp(SHARED, relay);

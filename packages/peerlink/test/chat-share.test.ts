@@ -133,7 +133,7 @@ describe("connect one time", () => {
     expect(lines.slice(0, 2)).toEqual(["Add peerlink in your chat app", ""]);
     expect(lines[2]).toMatch(/^ {2}Code: +[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
     expect(say).not.toContain(url);
-    expect(say).toMatch(/\n {2}It lets in: +one chat app, one time, in the next 10 minutes\n {2}It reaches: +no session until you share one with it\n\n {2}Not end-to-end encrypted: our server and the chat company can read it\.$/);
+    expect(say).toMatch(/\n {2}It lets in: +one chat app, one time, for 24 hours\. Keep this session open\n {2}It reaches: +no session until you share one with it\n\n {2}Not end-to-end encrypted: our server and the chat company can read it\.$/);
     expect(say).toContain(`\n  In ChatGPT:   chatgpt.com/plugins > + > Add custom MCP server: ${shared}\n`);
     // "the link names the account": never a session. It names the shared address: the code says whose it is.
     const link = new URL(/https:\/\/claude\.ai\/\S+/.exec(say)![0]);
@@ -144,7 +144,7 @@ describe("connect one time", () => {
     // No session is shared, and no key is here yet.
     expect((await endpoint("shop")).chats).toBeUndefined();
     expect(Object.values((await chatFile()).apps)).toMatchObject([{ url, key: "", name: "" }]);
-    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}One chat app can connect until \d\d:\d\d, with the address of your last start\.\n/);
+    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}The code of your last start works until tomorrow \d\d:\d\d\.\n/);
   });
 
   it("start two times", async () => {
@@ -200,7 +200,7 @@ describe("connect one time", () => {
   it("a start soon after a connect", async () => {
     const say = await typed(payments, "mcp start");
     expect(say).toMatch(/^Add peerlink in your chat app\n[\s\S]*\n {2}Last sign-in: +claude chat, \d+ min ago\. Not you\? peerlink mcp stop claude chat\n/);
-    // (That address ends with the next start, or after its 10 minutes.)
+    // (That address ends with the next start, or after its 24 hours.)
     expect(await connected()).toHaveLength(1);
   });
 });
@@ -322,7 +322,7 @@ describe("share a session with the chat app", () => {
 
   it("mcp: the state", async () => {
     await typed(shop, "share with claude chat ask first");
-    expect(await typed(shop, "mcp")).toMatch(/^1 chat app is connected\n\n {2}Chat apps:\n {4}claude chat {3}shop \(ask first\), payments \(it's me\) {3}used (?:just now|\d+ min ago)\n\n(?: {2}One chat app can connect until \d\d:\d\d, with the address of your last start\.\n)? {2}To connect one more: peerlink mcp start$/);
+    expect(await typed(shop, "mcp")).toMatch(/^1 chat app is connected\n\n {2}Chat apps:\n {4}claude chat {3}shop \(ask first\), payments \(it's me\) {3}used (?:just now|\d+ min ago)\n\n(?: {2}The code of your last start works until tomorrow \d\d:\d\d\.\n)? {2}To connect one more: peerlink mcp start$/);
   });
 
   it("status and sessions", async () => {

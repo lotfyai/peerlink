@@ -48,7 +48,8 @@ jobs:
     # macOS on ARM: the Keychain, launcher and hook code paths that Linux does not have.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 30
+    # (One worker: about 41 minutes on an M-series laptop. At 30 minutes GitHub cancelled the job, 2026-12-21.)
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

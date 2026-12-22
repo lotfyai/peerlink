@@ -113,3 +113,10 @@ export interface SendResult {
   /** `offline`: how long ago the session's connection ended with no goodbye (a short gap: the server restarted, a moment of no network). */
   gone_ms?: number;
 }
+
+/**
+ * Why a person deletes the account: one of these words, chosen from a list at `peerlink uninstall` (no text field). The
+ * server adds one to a total of that word, and keeps nothing else of it. No answer: no word.
+ */
+export const LEAVE_REASONS = ["not_working", "only_trying", "not_needed", "too_hard", "privacy"] as const;
+export type LeaveReason = (typeof LEAVE_REASONS)[number];

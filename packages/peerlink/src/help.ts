@@ -60,6 +60,7 @@ const GROUPS = (session: string | null): Group[] => [
       ["email", "check a mail address for your username"],
       ["org", "your colleagues, by a work mail address"],
       ["doctor", "find and fix a problem"],
+      ["update", "in a terminal: get the newest peerlink"],
       ["service", "work for closed sessions; service stop: off"],
       ["stop work", "end the work that runs here with no window"],
     ],

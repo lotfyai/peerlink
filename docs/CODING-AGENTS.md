@@ -78,7 +78,7 @@ A message arrives as a *synthetic* message (text the model reads but you did not
 
 **Gemini CLI** has no support any more: Google replaced it with Antigravity CLI for personal accounts in June 2026. Setup and uninstall take the old peerlink extension away.
 
-**Any other MCP client:** add `npx -y peerlink-cli@0.3.4 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
+**Any other MCP client:** add `npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.5.tgz serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
 
 ## On in one project at a time
 

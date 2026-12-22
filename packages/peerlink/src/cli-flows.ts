@@ -8,7 +8,7 @@ import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { loadsItself } from "./anywhere.ts";
-import { askLine, chooseRow, chooseYes, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle, yellow } from "./ui.ts";
+import { askLine, askWhyLeave, chooseRow, chooseYes, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle, yellow } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
 import { questionRows } from "./yesno.ts";
 import { ANSWER_WORDS, answer, done, failed, type Entry } from "./say.ts";
@@ -415,8 +415,10 @@ export async function runUninstall(typed: string[]): Promise<void> {
     }
     line();
   }
+  // One optional question, rows only, when the account goes (a person in a real terminal; never with --yes or --local).
+  const reason = !yes && !args.includes("--local") ? await askWhyLeave() : null;
   await sodiumReady();
-  const r = await uninstall({ localOnly: args.includes("--local"), forget: args.includes("--forget") });
+  const r = await uninstall({ localOnly: args.includes("--local"), forget: args.includes("--forget"), ...(reason ? { reason } : {}) });
   if (tty) {
     if (r.stopped && r.shown && r.fix) {
       // The step line showed what happened; nothing was removed. Only the fix is left to say.
