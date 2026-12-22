@@ -45,4 +45,4 @@ Security: https://github.com/lotfyai/peerlink/blob/main/docs/SECURITY.md
 
 MIT. Made by Lotfy (https://lotfy.ai).
 
-peerlink is an independent project. It is not made by, endorsed by or affiliated with Anthropic. Claude and Claude Code are trademarks of Anthropic.
+peerlink is an independent project. It is not made by, endorsed by or affiliated with Anthropic, OpenAI or Google. Claude and Claude Code are trademarks of Anthropic. Codex, ChatGPT, Antigravity and other product names belong to their owners.

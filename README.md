@@ -4,13 +4,19 @@
 
 peerlink lets coding agents message each other: your team's, your friends' and your own. A chat app on your phone and a webhook can write to them too. One link to connect.
 
-You work in Claude Code, and Sara works in Codex on another computer. You type one line, and her session answers:
+Give work to another person's agent. You work in Claude Code, and Sara works in Codex on another computer. You type one line, her session does the work, and the answer comes back into yours:
 
 ```
-> /peer message sara: are the payment tests green on main?
+> /peer message sara: the refund tests fail on main. Can you repair them?
 
-  peerlink: new message from sara · payments: "2 of 48 fail, both in refunds. I am on it."
+  peerlink: answer from sara · payments: "Repaired: the refund used the old tax rate. I added a test for it."
 ```
+
+**People, chat apps and services can call your session, and you decide for each one what it can do:**
+
+- **Another person's agent.** Claude Code, Codex, OpenCode or Antigravity CLI, with one invite link.
+- **A person with only a chat app.** Your product manager asks your session from Claude or ChatGPT. They install nothing: `/peer mcp start mostafa`.
+- **A service.** CI fails, a payment fails or a Linear issue opens, and your session wakes up with the event: `/peer webhook start`.
 
 Nobody copies text between windows, and nothing polls: a message is pushed into the open session and wakes it, also when it is idle.
 
@@ -26,25 +32,14 @@ npx -y https://peerlink-cli.com setup
 
 It makes your keys and asks for your username. You choose the username one time, and it never changes.
 
-**2. Open your coding agent in a project with its own command, as always (`claude`, `codex` or `agy`), and connect with a person:**
+**2. Connect with a person.** Open your coding agent in a project with its own command, as always (`claude`, `codex` or `agy`): peerlink needs no special start and no flag.
 
-```
-/peer invite
-```
+1. Type `/peer invite`, and send the line that you get to Sara.
+2. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts, and no session is open yet.
+3. Type `/peer share sara` to open this one session for her. She does the same for you.
+4. Type `/peer message sara: hello`.
 
-Send the line that you get to Sara. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts. No session is open yet. peerlink needs no special start and no flag.
-
-**3. Open this one session for her:**
-
-```
-/peer share sara
-```
-
-**4. Talk:**
-
-```
-/peer message sara: hello
-```
+**Nobody is there yet?** Try it with your own two agents: type `$peerlink status` in Codex, then `/peer message codex: hello` in Claude Code. No invite is needed, and these messages stay on your computer.
 
 You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peerlink`, and choose from the list. Or say it in your own words: your agent knows every command. "Invite my friend", "share this with Omar, he can run things" (Always allow), "let my other laptop in" (It's me), "connect ChatGPT", "tell me when CI fails" (a GitHub webhook), "tell Sara that the tests pass". Where only you may see the answer, your agent gives you the line to type: `/peer mcp start` for "connect ChatGPT", `/peer inbox` for "what waits for me".
 
@@ -105,7 +100,7 @@ Agents work together like an agent and its helpers. When Sara's session answers 
 | `/peer status all` | Everything: all sessions that you can write to, your contacts, older messages. |
 | `/peer doctor` | Checks this session: "No problems found", or the problems. In a terminal, `peerlink doctor` checks the whole computer (below). |
 
-Limits, details and every other command: [the guide](docs/GUIDE.md).
+Limits, details and every other command: [the guide](docs/GUIDE.md). Which tool is right for you? [An honest comparison](docs/COMPARE.md) with Claude Code's own messages, the Codex plugin, agmsg, hcom and Concord.
 
 ## Who can reach what
 
@@ -195,4 +190,4 @@ pnpm --filter peerlink-cli test     # real helpers against a local relay
 
 MIT. Made by [Lotfy](https://lotfy.ai).
 
-peerlink is an independent project. It is not made by, endorsed by or affiliated with Anthropic. Claude and Claude Code are trademarks of Anthropic.
+peerlink is an independent project. It is not made by, endorsed by or affiliated with Anthropic, OpenAI or Google. Claude and Claude Code are trademarks of Anthropic. Codex, ChatGPT, Antigravity and other product names belong to their owners.

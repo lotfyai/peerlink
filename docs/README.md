@@ -1,6 +1,7 @@
 # peerlink docs
 
 - [GUIDE.md](GUIDE.md): every feature and command.
+- [COMPARE.md](COMPARE.md): when you need peerlink, and when another tool is better.
 - [CODING-AGENTS.md](CODING-AGENTS.md): what works in which agent, which files peerlink writes, permissions.
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md): common problems.
 - [SECURITY.md](SECURITY.md): threat model, cryptography, keys, the guard, what the relay operator can see.
