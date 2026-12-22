@@ -74,10 +74,10 @@ export const challenge = (env: Env, addr: string | null, bad: boolean): Response
 
 // ---------------------------------------------------------------- the pages
 
-const NOT_OPEN = (): Response => endPage("This address is not open", "It works for 10 minutes, or it is not complete. In a coding session, type: peerlink mcp start", 404);
+const NOT_OPEN = (): Response => endPage("This address is not open", "It works for 24 hours, or it is not complete. In a coding session, type: peerlink mcp start", 404);
 /** One text for every case of an address that an app signed in with: a minute later, a year later, the same app, another one. */
 const USED = (): Response => endPage("This address was used already", "An address lets one chat app in, one time. In a coding session, type: peerlink mcp. It shows who is connected, and how to connect again.", 403);
-const CLOSED = (): Response => endPage("The coding session is closed", "Open it and type there: peerlink mcp start", 409);
+const CLOSED = (): Response => endPage("The coding session is closed", "Open the same conversation again on your computer, then connect again in the chat app: your code still works. For a new code, type there: peerlink mcp start", 409);
 const TOO_OFTEN = (): Response => endPage("This address was opened too often today", "In a coding session, type: peerlink mcp start. It makes a new address.", 429);
 
 /** Why this address lets no app in now, as a page; null: it does. */
@@ -188,7 +188,7 @@ async function start(req: Request, env: Env): Promise<Response> {
     key = a.key;
     app = (await env.RELAY.letIn(hash, { keyHash: a.keyHash, host: who.loopback ? "an app on a computer" : who.host, known: who.known, box: a.box })).app;
   } catch (e) {
-    // Another app was faster, the 10 minutes ended, or the session closed in this moment.
+    // Another app was faster, the 24 hours ended, or the session closed in this moment.
     switch (refused(e)) {
       case "door_used":
         return USED();

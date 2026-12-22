@@ -1,16 +1,16 @@
 // The one-time code of the shared address (door.ts sharedUrl): "peerlink mcp start" makes an address, as before, and asks
 // here for a short code for it. The person types the code at the sign-in of the shared address, so nobody copies a long
-// address into a phone. A code works 10 minutes, one time, and only while its address lets an app in.
+// address into a phone. A code works 24 hours, one time, and only while its address lets an app in.
 //
-//   POST /code   {"addr": "<address id>"}  ->  {"code": "K7QM-4XPZ", "expires_in": 600}
+//   POST /code   {"addr": "<address id>"}  ->  {"code": "K7QM-4XPZ", "expires_in": 86400}
 //
-// Stored: under a hash of the code, the address sealed with a key from the code (AES-GCM), for 10 minutes. Without the
+// Stored: under a hash of the code, the address sealed with a key from the code (AES-GCM), for 24 hours. Without the
 // code the record says nothing; a used code is deleted at once. 8 signs of 32 are 40 bits, and every wrong try counts in
-// the number of one day of its network (index.ts "miss"), so a code cannot be guessed in its 10 minutes.
-import { fromB64, toB64, utf8 } from "@peerlink/protocol";
+// the number of one day of its network (index.ts "miss"), so a code cannot be guessed in its day.
+import { CHAT_START_MS, fromB64, toB64, utf8 } from "@peerlink/protocol";
 import { ADDR, addrOf, hashOf, type Env } from "./door.ts";
 
-export const CODE_TTL_S = 600;
+export const CODE_TTL_S = CHAT_START_MS / 1000;
 /** Crockford's base 32: no I, L, O or U, so nothing is read as another sign. */
 const SIGNS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -32,7 +32,7 @@ const hex = (b: Uint8Array): string => [...b].map((x) => x.toString(16).padStart
 const recordOf = async (code: string): Promise<string> => `code:${hex(await sha256(`peerlink chat code|${code}`))}`;
 const keyOf = async (code: string): Promise<CryptoKey> => crypto.subtle.importKey("raw", (await sha256(`peerlink chat code key|${code}`)) as Uint8Array<ArrayBuffer>, "AES-GCM", false, ["encrypt", "decrypt"]);
 
-/** Keeps the address under a new code for 10 minutes. */
+/** Keeps the address under a new code for 24 hours. */
 export async function saveCode(env: Env, addr: string): Promise<string> {
   for (;;) {
     const shown = newCode();
@@ -48,7 +48,7 @@ export async function saveCode(env: Env, addr: string): Promise<string> {
 }
 
 /**
- * The address of what the person typed at the sign-in: a code of the last 10 minutes, the whole address, or its id. null:
+ * The address of what the person typed at the sign-in: a code of the last 24 hours, the whole address, or its id. null:
  * nothing. `use` deletes the code: call it only when the app is in.
  */
 export async function addrOfTyped(env: Env, typed: string): Promise<{ addr: string; use: () => Promise<void> } | null> {

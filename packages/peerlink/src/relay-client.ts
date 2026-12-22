@@ -195,8 +195,8 @@ export class RelayHttp {
       await this.http("/register/verify", {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": UA },
-        // (A test of peerlink itself says so: the server counts it apart from people.)
-        body: JSON.stringify({ code: this.id.code, challenge, sig, nonce, ...(process.env.PEERLINK_TEST_ACCOUNT === "1" ? { test: true } : {}) }),
+        // (A test of peerlink itself says so, in the test build only: the server counts it apart from people.)
+        body: JSON.stringify({ code: this.id.code, challenge, sig, nonce, ...(TEST_BUILD && process.env.PEERLINK_TEST_ACCOUNT === "1" ? { test: true } : {}) }),
       }),
     );
     await keepPass(this.origin, this.id.code, r2.pass);

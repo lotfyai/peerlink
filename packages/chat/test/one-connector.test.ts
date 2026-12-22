@@ -92,7 +92,7 @@ describe("connect one time", () => {
   });
 
   it("an address that is not open, and a closed opener", async () => {
-    relay.addrs.get(chatHash(addr))!.takes = false; // the 10 minutes ended
+    relay.addrs.get(chatHash(addr))!.takes = false; // the 24 hours ended
     const r = await new ChatApp(url, relay).begin();
     const html = await r.text();
     expect([r.status, html.includes("This address is not open"), html.includes("peerlink mcp start")]).toEqual([404, true, true]);

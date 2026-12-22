@@ -91,7 +91,14 @@ describe("connect one time", () => {
     const h = await a.open("e-one");
     const addr = await h.start();
     expect([(await page(addr)).title, await inDirectory(chatHash(addr))]).toEqual(["Connect Claude to your peerlink?", a.c.code]);
-    // Nobody signs in for 10 minutes.
+    // It waits 24 hours, and not longer.
+    const until = Number((await rows(a, "chat_apps"))[0]!.new_until);
+    expect(until - Date.now()).toBeGreaterThan(24 * 3_600_000 - 60_000);
+    expect(until - Date.now()).toBeLessThanOrEqual(24 * 3_600_000);
+    // 23 hours later it still lets one app in.
+    await sql(a, "UPDATE chat_apps SET new_until = ?", Date.now() + 3_600_000);
+    expect((await page(addr)).title).toBe("Connect Claude to your peerlink?");
+    // Nobody signs in for 24 hours.
     await sql(a, "UPDATE chat_apps SET new_until = ?", Date.now() - 1000);
     expect(await page(addr)).toMatchObject({ status: 404, title: "This address is not open" });
     expect((await page(addr)).html).toContain("peerlink mcp start");
@@ -127,8 +134,12 @@ describe("connect one time", () => {
     await h.close();
     // Another session of the person is open: it is not the one that typed the start, so it gets no key.
     expect(await page(addr)).toMatchObject({ status: 409, title: "The coding session is closed" });
-    expect((await page(addr)).html.replace(/<[^>]+>/g, "")).toContain("Open it and type there: peerlink mcp start");
+    expect((await page(addr)).html.replace(/<[^>]+>/g, "")).toContain("Open the same conversation again on your computer, then connect again in the chat app: your code still works.");
     expect((await rows(a, "chat_apps"))[0]).toMatchObject({ key_hash: "" });
+    // The same conversation is open again: the same address lets the app in.
+    const again = await a.open("e-one");
+    expect(await page(addr)).toMatchObject({ status: 200, title: "Connect Claude to your peerlink?" });
+    await again.close();
     await other.close();
   });
 
@@ -754,7 +765,7 @@ describe("what the relay holds", () => {
       expect(r).toMatchObject({ addr: expect.stringMatching(/^[0-9a-f]{64}$/), key_hash: expect.stringMatching(/^[0-9a-f]{64}$/), new_until: 0, opener: "", first: "" });
       expect([typeof r.created, typeof r.last, typeof r.hour, typeof r.hour_n, typeof r.day, typeof r.day_n]).toEqual(Array(6).fill("number"));
     }
-    // A fresh address also has its end time and the session that typed the start, until the sign-in or the 10 minutes.
+    // A fresh address also has its end time and the session that typed the start, until the sign-in or the 24 hours.
     expect(apps.filter((x) => x.key_hash === "")).toMatchObject([{ opener: "e-one", first: "" }]);
     // For each share: the session's id, the name tag, the locked name, a time.
     const shares = await rows(a, "chat_shares");

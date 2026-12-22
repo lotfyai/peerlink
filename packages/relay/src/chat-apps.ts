@@ -10,13 +10,13 @@
 //
 // No question, no answer and no file is stored: a question goes to the session's open helper or it is refused, and its
 // answer lives in that helper's memory. This object asks the helper on its open connection when the chat app wants it.
-import { CHAT_APP_RE, CHAT_PART_BYTES, CHAT_PROTOCOL, CHECKED_FILE_EXTRA, ULID_RE, fromB64, toB64, toHex, type ChatGot, type ChatMessageState, type Envelope, type Limits } from "@peerlink/protocol";
+import { CHAT_APP_RE, CHAT_PART_BYTES, CHAT_PROTOCOL, CHAT_START_MS, CHECKED_FILE_EXTRA, ULID_RE, fromB64, toB64, toHex, type ChatGot, type ChatMessageState, type Envelope, type Limits } from "@peerlink/protocol";
 import { RelayError, SETUP_LINE } from "./util.ts";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 /** A fresh address takes one sign-in, in this time. After the sign-in nothing opens it again. */
-export const NEW_APP_MS = 10 * MINUTE;
+export const NEW_APP_MS = CHAT_START_MS;
 /** A chat app that did not come for this long is forgotten, with its shares. */
 const APP_KEEP_MS = 90 * DAY;
 /** A share list of a session that this relay did not see for this long goes (as for people: presence.ts). */
@@ -361,7 +361,7 @@ export class ChatApps {
   }
 
   /**
-   * A chat app signs in. The address is the secret that lets it in: one app, one time, in the 10 minutes after "peerlink mcp
+   * A chat app signs in. The address is the secret that lets it in: one app, one time, in the 24 hours after "peerlink mcp
    * start". From the check to the UPDATE nothing waits, so of two apps at the same moment exactly one gets in. Its key comes
    * sealed for the owner's helper: the relay has only the hash. When the helper does not confirm the notice with the key,
    * nobody is in, and the address is open as before.

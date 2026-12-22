@@ -114,7 +114,7 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   // the webhook's name and a daily hash of a sender's network.)
   "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, enabled: N, created: N, last_event: N, any_network: N },
   // A chat app (chat-apps.ts): its random id, the hash of its address, the hash of its key, times, four counts. While its
-  // address is fresh (10 minutes): the session that typed the start, and for "mcp start <row>" that session's name and the row, locked.
+  // address is fresh (24 hours): the session that typed the start, and for "mcp start <row>" that session's name and the row, locked.
   "mailbox.chat_apps": { app: S, addr: "hash", key_hash: "hash|short", new_until: N, opener: S, first: "short|locked", created: N, last: N, hour: N, hour_n: N, day: N, day_n: N },
   // Which session a chat app reaches: the session's random id, a tag of its name, and its name locked with the app's key.
   "mailbox.chat_shares": { app: S, session: S, tag: "hash", label: "locked", at: N },
@@ -146,7 +146,7 @@ const MAY_STAY: Record<string, Record<string, string>> = {
 
 /**
  * The only columns that may hold text that a person's computer locked (see the list of the page): a session's name for
- * the chat app that reaches it, and for 10 minutes the words of "mcp start <row>". The relay has no key for either.
+ * the chat app that reaches it, and for 24 hours the words of "mcp start <row>". The relay has no key for either.
  */
 const KEPT_LOCKED = ["mailbox.chat_shares.label", "mailbox.chat_apps.first"];
 /**
