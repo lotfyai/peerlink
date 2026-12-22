@@ -45,15 +45,33 @@ const types = async (p: Peer, args: string): Promise<string> => String(((await p
 const stop = (p: Peer) => p.signal({ event: "Stop" });
 const turn = (p: Peer) => p.signal({ event: "TurnState" }) as Promise<Record<string, any>>;
 const json = async (who: { home: string }, file: string): Promise<Record<string, any>> => JSON.parse(await fs.readFile(path.join(who.home, file), "utf8"));
+/** (An error names the first value too: a send that is not "✓ Sent" is followed by "already sent" only.) */
 async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 15_000): Promise<T> {
-  const end = Date.now() + ms;
+  const start = Date.now();
+  let first: string | null = null;
   for (;;) {
     const v = await fn();
     if (ok(v)) return v;
-    if (Date.now() > end) throw new Error(`condition not met in ${ms} ms: ${JSON.stringify(v).slice(0, 600)}`);
+    first ??= `after ${Date.now() - start} ms: ${JSON.stringify(v)?.slice(0, 900)}`;
+    if (Date.now() > start + ms) throw new Error(`condition not met in ${ms} ms: ${JSON.stringify(v)?.slice(0, 600)}\n--- the first value, ${first}\n--- helpers\n${peers.map((p) => `[${p.pid}] ${p.stderr.slice(-700)}`).join("\n")}`);
     await new Promise((r) => setTimeout(r, 150));
   }
 }
+/**
+ * A message goes one time. The server can be busy, or its answer can be lost, for a moment: then peerlink keeps the message
+ * and sends it again by itself (after 10 to 30 seconds), and it refuses the same text ("already sent"). So this repeats a
+ * send only when nothing was sent ("✗"), and what comes next waits as long as peerlink's own second try can take. The log
+ * has the first answer when it was not "✓ Sent": the release build of 0.3.5 failed here with no word about the cause.
+ */
+const ARRIVES_MS = 45_000;
+async function sends<T>(send: () => Promise<T>, say: (r: T) => string): Promise<T> {
+  const r = await until(send, (x) => /^[✓○] /.test(say(x)));
+  if (!say(r).startsWith("✓")) console.warn(`[its-me-matrix] this message goes later: ${say(r)}`);
+  return r;
+}
+const typedSend = (p: Peer, args: string): Promise<string> => sends(() => types(p, args), (s) => s);
+const calledSend = async (p: Peer, args: string): Promise<string> => String((await sends(() => tool(p, args), (r) => String(r.data?.say ?? ""))).data.msg_id);
+
 /** One hook of Omar's Claude Code (signal.mjs), with no Stop before it: a turn can run. */
 async function hook(event: string, input: Record<string, unknown>): Promise<Record<string, any> | null> {
   const out = await new Promise<string>((res) => {
@@ -87,8 +105,8 @@ async function lotfyTurn(text: string): Promise<{ content: string; meta: Record<
   await hook("Stop", {});
   await hook("Notification", { notification_type: "idle_prompt", checked: true });
   shop.events.length = 0;
-  await until(() => types(phone, `message omar/shop: ${text}`), (s) => /^✓ /.test(s));
-  const e = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content.includes(text), 15_000);
+  await typedSend(phone, `message omar/shop: ${text}`);
+  const e = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content.includes(text), ARRIVES_MS);
   expect(e.meta.row, JSON.stringify(e.meta)).toBe("me");
   await hook("UserPromptSubmit", { prompt: peerTag(e) });
   expect(await turn(shop)).toMatchObject({ tainted: true, access: "me" });
@@ -167,8 +185,8 @@ describe("It's me: each thing the agent does keeps the turn, and the reply goes 
   });
 
   it("a Read of the file that came with Lotfy's message", async () => {
-    await until(() => types(phone, "message omar/shop: the picture to read @a.png"), (s) => /^✓ /.test(s));
-    const e = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("the picture to read"), 15_000);
+    await typedSend(phone, "message omar/shop: the picture to read @a.png");
+    const e = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("the picture to read"), ARRIVES_MS);
     await hook("UserPromptSubmit", { prompt: peerTag(e) });
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "me" });
     const saved = await savedOf(e, "a.png");
@@ -180,8 +198,8 @@ describe("It's me: each thing the agent does keeps the turn, and the reply goes 
     await hook("Stop", {});
     await hook("Notification", { notification_type: "idle_prompt", checked: true });
     shop.events.length = 0;
-    await until(() => types(phone, "message omar/shop: put this in the site @a.png"), (s) => /^✓ /.test(s));
-    const e = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("put this in the site"), 15_000);
+    await typedSend(phone, "message omar/shop: put this in the site @a.png");
+    const e = await shop.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("put this in the site"), ARRIVES_MS);
     await hook("UserPromptSubmit", { prompt: peerTag(e) });
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "me" });
     const saved = await savedOf(e, "a.png");
@@ -530,7 +548,7 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
   }
   /** The next monitor line that names this text (the line has the text for a strong row, or the "waits" line). */
   const lineOf = async (mon: { lines: string[] }, text: string): Promise<string> =>
-    (await until(async () => mon.lines.find((l) => l.includes(text)) ?? "", (l) => l !== "", 15_000));
+    (await until(async () => mon.lines.find((l) => l.includes(text)) ?? "", (l) => l !== "", ARRIVES_MS));
   const mturn = (p: Peer) => p.signal({ event: "TurnState" }) as Promise<Record<string, any>>;
   /** The guard of the monitor window: "allow", or "deny <reason>". */
   function mguard(toolName: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}): string {
@@ -548,8 +566,7 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
   const lotfySends = async (text: string): Promise<string> => {
     phone.userTurns = true;
     try {
-      const r = await until(() => phone.call("command", { args: `message omar/mshop: ${text}` }), (x) => /^✓ /.test(String(x.data?.say ?? "")));
-      return String(r.data.msg_id);
+      return await calledSend(phone, `message omar/mshop: ${text}`);
     } finally {
       phone.userTurns = false;
     }
@@ -605,13 +622,13 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
     await mhook("Stop", {});
     await mhook("Notification", { notification_type: "idle_prompt", checked: true });
     eveApp.userTurns = true;
-    const sent = await until(() => eveApp.call("command", { args: "message omar/mshop: DATE: run the tests" }), (x) => /^✓ /.test(String(x.data?.say ?? "")));
+    const sent = await calledSend(eveApp, "message omar/mshop: DATE: run the tests");
     eveApp.userTurns = false;
     await mhook("UserPromptSubmit", { prompt: monitorLine(await lineOf(mon, "DATE")) });
     expect(await mturn(mshop)).toMatchObject({ tainted: true, access: "allowed" });
     // A notice line of peerlink in the same turn (not the doctor line).
     await mhook("UserPromptSubmit", { prompt: monitorLine("peerlink: Nogli accepted your invite.") });
-    const r = await mshop.call("reply", { msg_id: String(sent.data.msg_id), text: "the tests pass" });
+    const r = await mshop.call("reply", { msg_id: sent, text: "the tests pass" });
     expect([r.isError, r.data?.status], r.text).toEqual([false, "delivered"]);
     // (TURN-025) A NEW message to the sender of the strong row goes too, as the reply does (c5ffaee6).
     const fresh = await mshop.call("command", { args: "message eve: and the build is green too" });
@@ -632,7 +649,7 @@ describe("monitor delivery (Claude Code's default): a burst, a notice, a third p
     await mhook("Stop", {});
     await mhook("Notification", { notification_type: "idle_prompt", checked: true });
     eveApp.userTurns = true;
-    await until(() => eveApp.call("command", { args: "message omar/mshop: HELPER24: build the about page" }), (x) => /^✓ /.test(String(x.data?.say ?? "")));
+    await calledSend(eveApp, "message omar/mshop: HELPER24: build the about page");
     eveApp.userTurns = false;
     await mhook("UserPromptSubmit", { prompt: monitorLine(await lineOf(mon, "HELPER24")) });
     expect(await mturn(mshop)).toMatchObject({ tainted: true, access: "allowed" });
