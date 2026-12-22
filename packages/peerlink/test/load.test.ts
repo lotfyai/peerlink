@@ -249,11 +249,14 @@ describe("the helper writes the guard's taint file before peer text reaches the 
     await sara.signal({ event: "SessionStart", source: "startup", claude_pid: 777001 });
     const inv = await ali.call("command", { args: "invite sara" });
     await sara.call("command", { args: `accept ${String(inv.data.link)}` });
+    // The news of the accept is on its way to Ali: until it is here, "message sara" answers "sara is not a contact yet".
+    const known = async (): Promise<boolean> => (await fs.readFile(path.join(a, "contacts.json"), "utf8").catch(() => "")).includes('"Sara"');
+    for (let i = 0; i < 200 && !(await known()); i++) await new Promise((r2) => setTimeout(r2, 50));
     const r = await ali.call("command", { args: "message sara: hello" });
     if (r.data.status === "needs_confirmation") {
       await ali.userSays();
       await ali.call("confirm_send", { confirm_id: r.data.confirm_id });
-    }
+    } else expect(r.data.status, JSON.stringify(r.data)).toBe("delivered");
     await sara.waitEvent((e) => e.content === "hello");
     // Session start tells who can reach the session (the hook shows it: a shared session is never forgotten).
     const reach = await sara.signal({ event: "SessionStart", source: "resume", claude_pid: 777001 });

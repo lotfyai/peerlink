@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { GONE as GONE_IN_THE_LIST, SLASH, answers } from "../../../plugin-anywhere/hooks/complete.mjs";
-import { GONE, ROWS, TERMINAL_WORDS, WORDS, shownInTerminal } from "../../../plugin/hooks/root.mjs";
+import { GONE, ROWS, TERMINAL_WORDS, WORDS, shown as shownAs, shownInTerminal } from "../../../plugin/hooks/root.mjs";
 import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, fastCommand, goneLine, rooted, shown, typedCommand } from "../../../plugin/hooks/lib.mjs";
 import { anywhereForm } from "../src/anywhere.ts";
 import { goneAnswer } from "../src/gone.ts";
@@ -467,8 +467,10 @@ describe("every slash command", () => {
     expect(shown("run: npx -y peerlink-cli@0.3.0 hook send --wait 60", "/peer")).toBe("run: npx -y peerlink-cli@0.3.0 hook send --wait 60");
     const exact = "run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.5.tgz hook send --wait 60";
     expect(shown(exact, "/peer")).toBe(exact);
-    // A command of the terminal alone keeps the terminal's name for it (the short one here), never the slash.
-    expect(shown("To update, run in a terminal: peerlink update", "/peer")).toBe("To update, run in a terminal: peer update");
+    // A command of the terminal alone keeps the name of the program on that computer (the short one, where setup added it),
+    // never the slash.
+    const update = "To update, run in a terminal: peerlink update";
+    expect([shownAs(update, "/peer", "peerlink"), shownAs(update, "/peer", "peer")]).toEqual([update, "To update, run in a terminal: peer update"]);
   }, 240_000);
 
   it("in a turn that another person's message is in, a line for peerlink is answered for the person alone, in the form of the place: \"when it has ended, type it again\"", async () => {

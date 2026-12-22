@@ -100,7 +100,7 @@ async function report(app: SessionApp): Promise<Record<string, unknown>> {
   if (app.outsideTurn) return { say: answer("Your chat apps are not shown here", { notes: ["A message from outside started this turn."] }) };
   const apps = usedChat() ? await chatApps() : [];
   const waits = Object.values((await loadChat()).apps).find((a) => !a.key && a.until > Date.now());
-  const waiting = waits ? `One chat app can connect until ${clock(waits.until)}, with the address of your last start.` : null;
+  const waiting = waits ? `The code of your last start works until ${clock(waits.until)}.` : null;
   if (!apps.length) return { say: answer("No chat app is connected", { notes: [waiting], next: step("connect one", cmd("mcp start")) }) };
   const used = await lastUses(app);
   const here = isEndpointId(app.session) ? { session: app.session, helper: process.pid } : undefined;

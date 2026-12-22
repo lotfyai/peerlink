@@ -144,7 +144,7 @@ describe("connect one time", () => {
     // No session is shared, and no key is here yet.
     expect((await endpoint("shop")).chats).toBeUndefined();
     expect(Object.values((await chatFile()).apps)).toMatchObject([{ url, key: "", name: "" }]);
-    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}One chat app can connect until tomorrow \d\d:\d\d, with the address of your last start\.\n/);
+    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}The code of your last start works until tomorrow \d\d:\d\d\.\n/);
   });
 
   it("start two times", async () => {
@@ -322,7 +322,7 @@ describe("share a session with the chat app", () => {
 
   it("mcp: the state", async () => {
     await typed(shop, "share with claude chat ask first");
-    expect(await typed(shop, "mcp")).toMatch(/^1 chat app is connected\n\n {2}Chat apps:\n {4}claude chat {3}shop \(ask first\), payments \(it's me\) {3}used (?:just now|\d+ min ago)\n\n(?: {2}One chat app can connect until tomorrow \d\d:\d\d, with the address of your last start\.\n)? {2}To connect one more: peerlink mcp start$/);
+    expect(await typed(shop, "mcp")).toMatch(/^1 chat app is connected\n\n {2}Chat apps:\n {4}claude chat {3}shop \(ask first\), payments \(it's me\) {3}used (?:just now|\d+ min ago)\n\n(?: {2}The code of your last start works until tomorrow \d\d:\d\d\.\n)? {2}To connect one more: peerlink mcp start$/);
   });
 
   it("status and sessions", async () => {
