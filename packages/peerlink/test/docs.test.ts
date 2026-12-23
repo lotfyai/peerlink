@@ -1,11 +1,13 @@
 // The documents say what the code does: the facts that went wrong before are compared with the code here.
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_LIMITS, MAX_TEXT_BYTES } from "@peerlink/protocol";
 import { helpText } from "../src/help.ts";
 import { allowRules } from "../src/install.ts";
+import { CLI } from "./fixtures/peer.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
@@ -62,12 +64,29 @@ describe("documents", () => {
       }
   });
 
-  it("every command in the README is a command of peerlink", () => {
-    const known = new Set(`${helpText(null, "peerlink", true)} opencode`.match(/[a-z]+/g));
-    // (In a session a line starts with "/peer"; in a terminal with the name of the program.)
-    const used = [...read("README.md").matchAll(/`(?:\/peer|peerlink) ([a-z]+)/g)].map((m) => m[1]!);
-    expect(used.length).toBeGreaterThan(20);
-    for (const w of used) expect(known.has(w), w).toBe(true);
+  it("the npm page: every link is complete (npm resolves no relative one), and leads to a file and a heading that exist", () => {
+    const text = read("packages/peerlink/README.md"), repo = "https://github.com/lotfyai/peerlink/blob/main/", raw = "https://raw.githubusercontent.com/lotfyai/peerlink/main/";
+    const slug = (h: string) => h.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s/g, "-");
+    const links = [...text.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]!);
+    expect(links.length).toBeGreaterThan(10);
+    for (const l of links) {
+      expect(l).toMatch(/^https:\/\//);
+      if (!l.startsWith(repo) && !l.startsWith(raw)) continue;
+      const [file, head] = l.slice(l.startsWith(raw) ? raw.length : repo.length).split("#") as [string, string?];
+      expect(existsSync(path.join(ROOT, file)), l).toBe(true);
+      if (head) expect([...read(file).replace(/```[\s\S]*?```/g, "").matchAll(/^#{1,4} (.+)$/gm)].map((m) => slug(m[1]!)), l).toContain(head);
+    }
+  });
+
+  it("every command in the READMEs is a command of peerlink", () => {
+    const cli = execFileSync(process.execPath, [CLI, "help", "all"], { encoding: "utf8" });
+    const known = new Set(`${helpText(null, "peerlink", true)} ${cli} opencode hook`.match(/[a-z]+/g));
+    // (In a session a line starts with "/peer"; in a terminal with the name of the program. "hook send" is for scripts: the help leaves it out.)
+    for (const [f, least] of [["README.md", 20], ["packages/peerlink/README.md", 10]] as const) {
+      const used = [...read(f).matchAll(/`(?:\/peer|\$?peerlink) ([a-z]+)|^peerlink ([a-z]+)(?=\s*(?:#|$))/gm)].map((m) => (m[1] ?? m[2])!);
+      expect(used.length, f).toBeGreaterThan(least);
+      for (const w of used) expect(known.has(w), `${f}: ${w}`).toBe(true);
+    }
   });
 
   it("no document names an old slash command; the word in front is /peer, and the README warns about /share", () => {

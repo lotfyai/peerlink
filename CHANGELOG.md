@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.11
+
+- **A new README on the npm page:** a moving picture of one message and its answer, the install lines, the first message in three steps, who can write to a session, the four rows, the coding agents, and the limits of the security.
+- The package has more search words on npm (codex, opencode, antigravity, coding-agents and others).
+- The program is the same as 0.3.10.
+
 ## 0.3.10
 
 - **Read only: the agent can read and search without red refusals.** In a turn of Read only (and of Ask first), peerlink's guard refused most normal reading commands, for example `rg -n price src/a.ts` ("secret files are blocked") and `cd api && cat a.ts b.ts`. Two causes: a search counted as a search of the whole folder, with its `.env`, also when it named its files; and the list of allowed commands was too short. Now the guard reads the whole line, checks each file and folder in it, and lets it run when it only reads this project: `cat`, `head`, `tail`, `sed -n`, `wc`, `ls`, `find`, `rg`, `grep`, `diff`, `du`, `stat`, `echo`, with `cd`, `&&`, `||`, `;`, `|` and `2>/dev/null`. The same for Claude Code, Codex, OpenCode and Antigravity.

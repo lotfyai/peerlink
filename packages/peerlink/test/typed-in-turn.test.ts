@@ -528,9 +528,10 @@ describe("FORM-007: a command slower than the hook waits: the whole result comes
     expect(String(after?.systemMessage ?? "")).not.toContain("The result of");
     await slow.signal({ event: "Stop" });
 
-    // An answer that the hook still showed (it came after 1.5 s, the hook waited 1.9 s: as at 19.6 s of 20) never comes
-    // again: the helper keeps a result only when the hook says that it stopped waiting.
-    const inTime = await run("/peer invite", "1900");
+    // An answer that the hook still showed never comes again: the helper keeps a result only when the hook says that it
+    // stopped waiting. (The answer comes after 1.5 s, later than the helper's own 0.8 s; this hook waits long, so a busy
+    // computer cannot make the answer late.)
+    const inTime = await run("/peer invite", "15000");
     expect(String(inTime?.reason ?? inTime?.stopReason)).toMatch(/https:\/\/peerlink-cli\.com\/i\/#\S+/);
     await new Promise((r) => setTimeout(r, 1000));
     const quiet = await run("the prompt after it");

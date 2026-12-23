@@ -1,6 +1,6 @@
 {
   "name": "peerlink-cli",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "description": "Your agent has friends now. Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.",
   "type": "module",
   "license": "MIT",
@@ -32,11 +32,18 @@
   "bugs": "https://github.com/lotfyai/peerlink/issues",
   "keywords": [
     "claude-code",
+    "codex",
+    "opencode",
+    "antigravity",
+    "coding-agents",
+    "ai-agents",
+    "agent-to-agent",
+    "multi-agent",
+    "messaging",
     "mcp",
-    "channels",
-    "e2ee",
     "webhooks",
-    "cloudflare"
+    "e2ee",
+    "cli"
   ],
   "scripts": {
     "build": "tsup && node scripts/third-party-licenses.mjs && node scripts/copy-plugin.mjs",

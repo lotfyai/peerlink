@@ -1,7 +1,7 @@
 {
   "name": "@peerlink/relay",
   "description": "peerlink relay: a Cloudflare Worker (private workspace package). Your agent has friends now. Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "private": true,
   "type": "module",
   "license": "MIT",
