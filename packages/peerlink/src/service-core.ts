@@ -54,7 +54,7 @@ export const LIMITS = {
   farMs: testNumber("PEERLINK_WAKE_FAR_MS", 6 * 3_600_000),
   /** Runs at one time on this computer: an agent program is some hundred MB, and a laptop has 8 or 16 GB. */
   atOnce: 2,
-  /** Sessions that the service holds at one time (the server allows 10 connections for one account). */
+  /** Sessions that the service holds at one time (the server allows 50 connections for one account). */
   held: 4,
   /** Messages that wait for one session. More: the sender hears "full". */
   waiting: 20,
@@ -878,7 +878,7 @@ export class WakeService {
         return { stopped: true, for: who };
       }
       case "Yield": {
-        // A window could not connect: this account has the most connections that the server allows (10). The held session
+        // A window could not connect: this account has the most connections that the server allows (50). The held session
         // that waits longest with no run and no message gives its connection back for 10 minutes: a window never fails
         // because of the background work. (Its strong senders read "not reachable" in that time.)
         const h = [...this.held.values()].filter((x) => !x.run && !x.waiting.length).sort((a, b) => (a.rec.held ?? 0) - (b.rec.held ?? 0))[0];

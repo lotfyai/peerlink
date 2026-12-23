@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { fromB64, fromUtf8, openSealBox, toB64, randomBytes, registerMessage, type SystemPlain } from "@peerlink/protocol";
+import { DEFAULT_LIMITS, fromB64, fromUtf8, openSealBox, toB64, randomBytes, registerMessage, type SystemPlain } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, serverNotice, sig, signedPost, sleep, type Frame, randomIp, solvePow } from "./helpers.ts";
 
@@ -112,6 +112,27 @@ describe("websocket auth", () => {
     const again = await connect(b, "main", { instance: "aaaaaa" });
     expect((await one.waitClosed(5000)).code).toBe(4010);
     for (const c of [again, two, ac]) c.close();
+  });
+});
+
+describe("many open windows of one person", () => {
+  it("12 windows that nobody shared do not keep the 13th offline: it comes in and gets its message; one over the limit hears the number", async () => {
+    const [a, b] = [newClient(), newClient()];
+    await register(a);
+    await register(b);
+    const windows = [];
+    for (let i = 1; i <= 12; i++) windows.push(await connect(b, `window${i}`));
+    const shop = await connect(b, "shop", { auto: true });
+    expect((await shop.req("allow", { code: a.code })).ok).toBe(true);
+    const ac = await connect(a, "main");
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "hi", "shop") })).data).toMatchObject({ status: "delivered", session: "shop" });
+    expect(windows.map((w) => w.closed)).toEqual(windows.map(() => null));
+    // The limit itself still holds, and the same helper that connects again is not one more.
+    const max = DEFAULT_LIMITS.maxSessions;
+    for (let i = 14; i <= max; i++) windows.push(await connect(b, `window${i}`));
+    await expect(connect(b, "over")).rejects.toThrow(`4009 too many sessions (${max})`);
+    windows.push(await connect(b, "window1", { instance: windows[0]!.instance }));
+    for (const c of [...windows, shop, ac]) c.close();
   });
 });
 

@@ -12,6 +12,7 @@
 - **The sign-in page** says every session that the chat app gets, with changes that you made after you sent the link.
 - `/peer share` also shows who has the session already, last in the list, so you can change their permission there.
 - A message that is refused because too many wait there says "Not delivered", also when the other computer is busy. Before, it could say "Sent" first.
+- **Up to 50 open sessions for one person** (a change of the server, 2026-12-23: every version has it at once). Every open agent window counts, also one that you never shared. Before, the limit was 10, and the window that you wanted to use could stay offline.
 - **Security: `share <name> ask first` is a line that takes access away only when that name has the session.** While a message of a sender with Always allow or It's me runs, a program of that turn could type this line for a contact with no access, and the contact got Ask first. Now it is held back like every line that opens a session.
 
 ## 0.3.8

@@ -20,7 +20,12 @@ export interface Limits {
   hookAnswerMs: number;
   /** Proof-of-work bits for a NEW code (about 1 s on a laptop at 20). */
   powBits: number;
-  /** Open sessions (WebSocket logins) of one person at the same time. */
+  /**
+   * Open sessions (WebSocket logins) of one person at the same time. Every open agent window is one, also a window that
+   * never used peerlink and is shared with nobody. With 10, a person with 12 open windows could not use the session that
+   * they shared (the owner, 2026-12-23). An idle connection costs nothing (its pings do not wake the server), and what a
+   * person can spend has its own limits for a day (logins, frames, messages, calls), so this one only stops a runaway.
+   */
   maxSessions: number;
   /** Files from outside (a chat app, a webhook): plaintext bytes per file (the relay allows the encryption overhead on top). */
   maxFileBytes: number;
@@ -194,7 +199,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxHookBodyBytes: 1024 * 1024,
   hookAnswerMs: 5000,
   powBits: 20,
-  maxSessions: 10,
+  maxSessions: 50,
   maxFileBytes: 10_000_000,
   peerFileBytes: 250_000_000,
   waitingBytesPerSession: 500_000_000,

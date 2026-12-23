@@ -660,7 +660,7 @@ describe("wake: the limits (for the computer's memory, and against loops)", () =
     expect(receipts(sara).filter((r) => r.state === "dropped")).toEqual([]);
   }, 60_000);
 
-  it("at most 4 sessions are held (the server allows 10 connections for one account); the status names the others", async () => {
+  it("at most 4 sessions are held (the server allows 50 connections for one account); the status names the others", async () => {
     await hold(...["a", "b", "c", "d", "e"].map((n, i) => record(n, { s: sara.contact }, { held: 1000 + i })));
     await service();
     expect(conns.length).toBe(4);
