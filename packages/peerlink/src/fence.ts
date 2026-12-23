@@ -9,7 +9,11 @@
 import net from "node:net";
 import { PeerApp } from "./app.ts";
 import { allHelpers } from "./bridge.ts";
+import { chatApps, chosenFor, usedChat, waitingChats } from "./chat-store.ts";
+import { allEndpoints } from "./endpoints.ts";
+import { normalizeName } from "./names.ts";
 import { answer, failed, step } from "./say.ts";
+import { loadContacts } from "./store.ts";
 import { TEST_BUILD } from "./test-build.ts";
 
 /**
@@ -34,6 +38,32 @@ export const passesFence = (line: string): boolean => {
   const l = line.trim().replace(/^peerlink\s+/i, "");
   return READS_ONLY.test(l) || /^doctor$/i.test(l) || PeerApp.CLOSING.test(l) || CLOSES_TOO.test(l);
 };
+
+const ASK_SHARE = /^share\s+(?:with\s+)?(\S.*?)\s+ask(?: first)?$/i;
+/** The same words for one name, whatever its signs are ("Ali & Sons", "ali-sons"). */
+const plain = (s: string): string => normalizeName(s).replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+/**
+ * "share sara ask first" takes something away only when Sara has this session already. For somebody who does not have it,
+ * for a chat app whose link waits, or for a new one ("share a chat app mostafa ask first": it makes a link), the same words
+ * open the session: then the line is no closing line. `session` null: a terminal, or a project where peerlink starts now.
+ */
+export async function onlyTakes(line: string, session: string | null): Promise<boolean> {
+  const said = ASK_SHARE.exec(line.trim().replace(/^[/$]?peerlink\s+/i, ""))?.[1];
+  if (!said) return true;
+  const all = await allEndpoints();
+  const ep = all.find((e) => e.id === session);
+  if (!ep) return false;
+  const people = (await loadContacts()).filter((c) => !c.blocked);
+  const chats = [...(usedChat() ? await chatApps() : []).map((a) => ({ name: a.name, has: ep.chats?.includes(a.id) === true })), ...(await waitingChats()).map((a) => ({ name: a.name, has: chosenFor(a).some((s) => s.session === ep.id) }))];
+  const names = [...people.flatMap((c) => [c.name, c.code].map((name) => ({ name, has: ep.shares.includes(c.code) }))), ...chats].map((x) => ({ name: plain(x.name), has: x.has })).filter((x) => x.name);
+  // (Another session of mine: these words only take its row away. A person or a chat app with that name comes first.)
+  const own = all.filter((e) => e.id !== ep.id).map((e) => plain(e.name)).filter((n) => n && !names.some((x) => x.name === n));
+  const words = ` ${plain(said)} `;
+  if (names.some((x) => !x.has && words.includes(` ${x.name} `))) return false;
+  let left = words;
+  for (const n of [...names.map((x) => x.name), ...own].sort((a, b) => b.length - a.length)) left = left.replaceAll(` ${n} `, "  ");
+  return left.replace(/\sand(?=\s)/g, " ").trim() === "";
+}
 
 /** Who holds the fence: the sender of that turn, the session's name (null: this session), and whether the turn still runs. */
 export interface Fence {
@@ -96,7 +126,7 @@ export async function fencedSomewhere(ms = 1500): Promise<Fence | null> {
 
 /** A command in a terminal or in a run that a hook started (anywhere.ts): the fence's answer, or null when it may run. */
 export async function fenceInTerminal(words: string): Promise<string | null> {
-  if (passesFence(words)) return null;
+  if (passesFence(words) && (await onlyTakes(words, null))) return null;
   const f = await fencedSomewhere();
   return f ? fenceSay(f, words) : null;
 }

@@ -31,7 +31,7 @@ async function person(label: string, display: string): Promise<{ home: string; c
 async function session(who: { home: string }, project: string, env: Record<string, string> = {}): Promise<Peer> {
   const dir = path.join(who.home, "projects", project);
   await fs.mkdir(dir, { recursive: true });
-  const p = await startPeer(who.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, ...env });
+  const p = await startPeer(who.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_CHAT_URL: relay.url, PEERLINK_NO_CLIPBOARD: "1", ...env });
   peers.push(p);
   p.userTurns = false;
   return p;
@@ -123,7 +123,7 @@ async function saraTurn(): Promise<void> {
 }
 
 beforeAll(async () => {
-  relay = await startRelay();
+  relay = await startRelay({ chat: true });
   omar = await person("fn-omar", "Omar");
   sara = await person("fn-sara", "Sara");
   eve = await person("fn-eve", "Eve");
@@ -255,6 +255,30 @@ describe("the fence (S1 of the attacker audit)", () => {
     expect(await types(api, `no ${eveRef}`)).toMatch(/^✓ You said no to Eve/);
     await until(() => terminal(api, "waiting?"), (r) => Number(r.waiting) === 0);
   }, 60_000);
+
+  it("WAIT-26: \"ask first\" passes only for somebody who has the session: for a new chat app, a link that waits or a person with no access it opens, and it is held back", async () => {
+    const chats = async (): Promise<string[]> => Object.values((JSON.parse(await fs.readFile(path.join(omar.home, "chat.json"), "utf8")) as { apps: Record<string, { called?: string }> }).apps).map((a) => a.called ?? "").sort();
+    const shares = async (name: string): Promise<string[]> => Object.values((JSON.parse(await fs.readFile(path.join(omar.home, "endpoints.json"), "utf8")) as { byDir: Record<string, { name: string; shares: string[] }> }).byDir).find((e) => e.name === name)!.shares;
+    // (The moment after the turn of the test before is over.)
+    await new Promise((r) => setTimeout(r, AFTER + 300));
+    expect(await types(api, "mcp start laila")).toMatch(/^laila can connect/);
+    expect(await types(api, "mcp start hana read only")).toMatch(/^hana can connect/);
+    expect(await types(shop, "unshare eve")).toMatch(/^✓ /);
+    await saraTurn();
+    // Keys that a program of Sara's turn types: each of these lines would open something.
+    for (const line of ["share a chat app evil ask first", "share a chat app ask first", "share laila ask first", "share eve ask first", "share with eve ask", "share sara, eve ask first"]) expect(await typedInTurn(shop, `/peer ${line}`), line).toBe(NOT_DONE(line));
+    for (const line of ["share a chat app evil ask first", "share laila ask first", "share eve, laila ask first", "share eve and nobody ask first"]) expect(await types(api, line), line).toBe(NOT_DONE(line, "shop"));
+    expect(await cli(["share", "eve", "ask", "first"])).toBe(`${NOT_DONE("share eve ask first", "shop")}\n`);
+    expect([await chats(), (await shares("shop")).includes(eve.code)]).toEqual([["hana", "laila"], false]);
+    // Who has the session: the same words take something away, and they work at once.
+    expect(await types(api, "share hana ask first")).toMatch(/^✓ hana gets Ask first in this session/);
+    expect(await types(api, "share eve and hana ask first")).not.toMatch(/Not done/);
+    expect(await types(api, "mcp stop laila")).toMatch(/^✓ The link of laila does not work any more/);
+    await stop(shop);
+    await new Promise((r) => setTimeout(r, AFTER + 300));
+    expect(await types(api, "mcp stop hana")).toMatch(/^✓ /);
+    expect(await types(shop, "share with eve ask first")).toMatch(/^✓ /);
+  }, 120_000);
 
   it("the person's own ways work in that turn: lines that only read, and lines that take access away, typed and in a terminal", async () => {
     await saraTurn();

@@ -11,6 +11,7 @@
 - **When a link ends unused after 24 hours, the session says so**, with the line for a new one.
 - **The sign-in page** says every session that the chat app gets, with changes that you made after you sent the link.
 - `/peer share` also shows who has the session already, last in the list, so you can change their permission there.
+- **Security: `share <name> ask first` is a line that takes access away only when that name has the session.** While a message of a sender with Always allow or It's me runs, a program of that turn could type this line for a contact with no access, and the contact got Ask first. Now it is held back like every line that opens a session.
 
 ## 0.3.8
 

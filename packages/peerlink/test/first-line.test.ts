@@ -78,6 +78,22 @@ describe("the first line of a new project", () => {
     expect(out).not.toContain("additionalContext");
   }, 60_000);
 
+  it("WAIT-27: the share lines of a chat app work there too: a new name with its permission, and a name whose link waits", async () => {
+    for (const codex of [false, true]) {
+      const [root, name] = codex ? ["$peerlink", "omnia"] : ["/peer", "salma"];
+      const one = await typed(await folder(`web-${name}`), `${root} share a chat app ${name} read only`, codex);
+      expect(one.say).toMatch(new RegExp(`^${name} can connect a chat app now\\n`));
+      expect(one.say).toMatch(new RegExp(`It gets:? +"web-${name}(?:-codex)?" \\(Read only\\)`));
+      // Another new project: the name stands in its list, and it can be shared with at once.
+      const dir = await folder(`api-${name}`);
+      expect((await typed(dir, `${root} share`, codex)).say).toContain(`${name}   chat app, not connected yet`);
+      const dir2 = await folder(`docs-${name}`);
+      expect((await typed(dir2, `${root} share ${name} ask first`, codex)).say).toMatch(new RegExp(`^✓ ${name} gets Ask first in this session\\n`));
+      const a = (await apps()).find((x) => x.called === name) as unknown as { first: { row: string }; also: Array<{ row: string }> };
+      expect([a.first.row, a.also.map((x) => x.row)]).toEqual(["read", ["ask"]]);
+    }
+  });
+
   it("not typed by a person (no screen): nothing opens", async () => {
     const before = (await apps()).length;
     expect((await typed(await folder("bot"), "/peer mcp start eve", false, "/usr/local/bin/claude -p /peer mcp start eve")).out).toBe("");

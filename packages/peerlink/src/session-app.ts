@@ -12,7 +12,7 @@ import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cl
 import { CHAT_CODE, dropOldLevels, type Source } from "../../../plugin/hooks/approval.mjs";
 import { goneAnswer, oldFileAnswer } from "./gone.ts";
 import { noteNow as keeperNote } from "./keep.ts";
-import { FENCE_AFTER_MS, READS_ONLY, fenceSay, fencedSomewhere, passesFence, waitsForOwnTurn, type Fence } from "./fence.ts";
+import { FENCE_AFTER_MS, READS_ONLY, fenceSay, fencedSomewhere, onlyTakes, passesFence, waitsForOwnTurn, type Fence } from "./fence.ts";
 import { SETUP_LINE, VERSION, olderRelease } from "./version.ts";
 
 /** The source of a pushed or held event. */
@@ -318,7 +318,7 @@ export class SessionApp extends PeerApp {
    * one of this computer holds the fence, else null. What only reads, and what takes access away, always runs.
    */
   private async fenceFor(line: string, closing = false): Promise<string | null> {
-    if (closing || passesFence(line)) return null;
+    if ((closing || passesFence(line)) && (await onlyTakes(line, this.session))) return null;
     // A reply or a message to the one sender of the turn that holds the fence: a program of that turn could only send what
     // the turn could send itself (its reply to that sender), so the person's line goes (BUILD-003: "reply lotfy: ..."
     // typed a second after the turn ended was refused).
@@ -2702,7 +2702,7 @@ export class SessionApp extends PeerApp {
     //    turn that a text from outside started, when the agent program proved its end (sendTypedKept).
     //  - The person's own turn (no text from outside in it): every other line runs at once, as when no turn runs.
     //  - A turn that a text from outside started: what only reads runs at once; the rest waits for the person's own turn.
-    const closing = PeerApp.CLOSING.test(a);
+    const closing = PeerApp.CLOSING.test(a) && (await onlyTakes(a, this.session));
     // The fence (fence.ts): while a turn that can start programs runs here or in another session (by the rows code's proof:
     // guardedTurnRuns), or right at its end, a typed line cannot be told from keys that a program of that turn typed (tmux,
     // screen, AppleScript), or from a program that writes to this socket. Then nothing opens, answers or sends. A line that the

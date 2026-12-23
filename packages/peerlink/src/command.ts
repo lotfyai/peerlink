@@ -31,6 +31,7 @@ import { UserError, agentNamed, agentWord, inClosingLine, nameMatches, noAgentSe
 import { allEndpoints, endpointById, folderGone, helperOf, isEndpointId } from "./endpoints.ts";
 import { statusRows, wakeWords } from "./wake-helper.ts";
 import { copyToClipboard } from "./clipboard.ts";
+import { onlyTakes } from "./fence.ts";
 import { hookTrouble, listHooks } from "./hooks.ts";
 import { mcpCommand, shareNewChat } from "./mcp.ts";
 import { chatHint, chatLabel, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
@@ -373,7 +374,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   // hook for typed lines: it is the person's own line also in a turn that another person's text started.
   let r: Record<string, unknown>;
   try {
-    r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
+    r = !typed && app.isTypedClosing(input) && (await onlyTakes(input, app.session)) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
   } catch (e) {
     // Words that can mean more than one contact: rows, and the same line runs with the chosen one.
     const rows = e instanceof NameChoice ? await nameRows(e, input) : null;
@@ -519,7 +520,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   // turn the user typed, never in a turn that a message, a file or a webhook started.
   const gated: Record<string, string> = { add: "add", invite: "add", uninvite: "uninvite", connect: "add", accept: "accept", share: "share", unshare: "unshare", allow: "allow", deny: "deny", rename: "rename", name: "rename", ask: "ask", block: "block", unblock: "unblock", remove: "remove" };
   // (A line that takes access away, typed by the person while such a turn runs, works at once: app.ts typedClosing.)
-  if (gated[first] && !(first === "name" && !rest1) && !app.isTypedClosing(args)) app.assertUserTurn(gated[first]!);
+  if (gated[first] && !(first === "name" && !rest1) && !(app.isTypedClosing(args) && (await onlyTakes(args, app.session)))) app.assertUserTurn(gated[first]!);
   if ((first === "webhook" || first === "webhooks") && rest1 && !/^list$/i.test(rest1)) app.assertUserTurn("webhook");
   // A message that waits for the owner's yes (ask.ts). It is shown and answered only where the person alone reads the
   // answer: the hook's own output for a line that the person typed (app.promptRun), or their terminal. Never here for

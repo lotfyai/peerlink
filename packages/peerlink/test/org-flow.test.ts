@@ -252,7 +252,7 @@ describe("the list, and a colleague as a contact", () => {
   });
 
   it("the bare share list: the colleagues of my org come after the contacts, marked, Ask first only; nothing is saved", async () => {
-    expect((await typed(omar, "share")).say).toBe('Share "shop" with whom?\n\n    1  Not now\n    2  ali-k (colleague, Ask first)\n    3  sara (colleague, Ask first)\n    4  A chat app (Claude, ChatGPT): connect one first\n    5  A webhook (GitHub, Stripe, a script)\n\n  Type its number: peerlink 2');
+    expect((await typed(omar, "share")).say).toBe('Share "shop" with whom?\n\n    1  Not now\n    2  ali-k (colleague, Ask first)\n    3  sara (colleague, Ask first)\n    4  A chat app (Claude, ChatGPT)\n    5  A webhook (GitHub, Stripe, a script)\n\n  Type its number: peerlink 2');
     expect(await contacts("omar")).toEqual([]);
     // An individual's list has no colleague.
     expect((await typed(lina, "share")).say).not.toContain("colleague");
