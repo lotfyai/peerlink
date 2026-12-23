@@ -9,12 +9,12 @@ export function persistentKind(p: unknown, cwd?: string): "always" | "later" | n
 /** Where a file edit of a guarded turn goes: null (the project, the temporary folder), "outside", or "runs" (files that run or act later). */
 export function outsideProject(p: string, cwd?: string): "outside" | "runs" | null;
 /** Is this path in the project (also after links)? A guarded turn reads only there. */
-export function inProject(p: string, cwd?: string): boolean;
+export function inProject(p: string, cwd?: string, home?: string): boolean;
 export function wideFolder(dir: string, homes?: string[], windows?: boolean): "disk" | "home" | null;
 export function noProject(cwd?: string): "disk" | "home" | null;
 export function noProjectText(cwd?: string): string;
 export function isOutbound(cmd: unknown): boolean;
-export function isSafeCommand(cmd: unknown, cwd?: string, opts?: { git?: boolean | "strict" }): boolean;
+export function isSafeCommand(cmd: unknown, cwd?: string, opts?: { git?: boolean | "strict"; missing?: boolean }): boolean;
 /** A path that a write must not create or change in a guarded turn: git's own names, a .git file, a .git folder. */
 export function gitInternal(p: unknown, cwd?: string): boolean;
 /** The files that turns from outside wrote in this project (or a folder of it, or above it). */
@@ -49,8 +49,8 @@ export function decide(
   input: Record<string, unknown> | null | undefined,
   from: string,
   cwd: string,
-  /** canRewrite: Claude Code (the hook changes the command and answers its question). canBox: the agent runs the sandbox line that the refusal names. */
-  turn?: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean; canBox?: boolean },
+  /** canRewrite: Claude Code (the hook changes the command and answers its question). oneShell: all commands share one shell (Claude Code): a reading command starts in the checked folder. canBox: the agent runs the sandbox line that the refusal names. */
+  turn?: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean; oneShell?: boolean; canBox?: boolean },
 ): GuardDecision | null;
 /** The line that runs a command in macOS's sandbox, only for this project; null: no sandbox here. */
 export function sandboxedCommand(command: string, cwd: string, tool?: string, homeDir?: string): string | null;
@@ -64,9 +64,9 @@ export function codexUnboxed(input: unknown, max?: number): boolean;
 /** The files a Codex apply_patch names. */
 export function patchPaths(input: unknown): string[];
 /** A Codex patch in a guarded turn: the strictest answer for any of its files. */
-export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean; canBox?: boolean }): GuardDecision | { permissionDecision: string; permissionDecisionReason: string } | null;
+export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; access?: string; canRewrite?: boolean; oneShell?: boolean; canBox?: boolean }): GuardDecision | { permissionDecision: string; permissionDecisionReason: string } | null;
 export function folderHoldsSecret(dir: string, cwd?: string): boolean;
-export function folderProblem(dir: string, cwd?: string): "secret" | "big" | null;
+export function folderProblem(dir: string, cwd?: string, how?: { only?: ((name: string) => boolean) | null; git?: boolean; skip?: string[] }): "secret" | "big" | null;
 /** The agent opens a file in peerlink's inbox of received files (a read tool, or a shell command that names it). */
 export function opensInbox(input: unknown, cwd?: string): boolean;
 export function inboxPathOf(input: unknown, cwd?: string): string | null;
@@ -82,6 +82,9 @@ export function readTurnOnly(from: string): { permissionDecision: string; permis
 export function programByPattern(command: unknown): boolean;
 export function reachesPeerlinkPlace(command: unknown, cwd?: string): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
+export function shellSecretKind(cmd: string, cwd?: string): "path" | "folder" | "big" | null;
+/** What a guarded turn can do in the shell, in words for the agent. */
+export const READING_WORKS: string;
 export function isInboxPath(p: string, cwd?: string): boolean;
 export function writesReceived(cmd: string, cwd?: string): boolean;
 export function startsAgent(command: unknown, cwd?: string, ps?: boolean): boolean;

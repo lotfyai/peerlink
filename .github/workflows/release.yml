@@ -1,10 +1,10 @@
-# Publish only from CI, from a version tag (v*) on the protected main branch, after every test, through
-# npm trusted publishing (OIDC, provenance; no npm token stored). The "publish" job runs in the
+# Publish only from CI, from a version tag (v*) on the protected main branch, only a commit whose complete check
+# (ci.yml on the branch "release-check": every test) is green, through npm trusted publishing (OIDC, provenance; no npm token stored). The "publish" job runs in the
 # "npm-release" environment, which waits for the owner's approval on GitHub (a required reviewer,
 # tags v* only), so the owner can release from the GitHub app. Then a GitHub release with the SHA-256.
 #
 # Three jobs. Only "build" installs dependencies and runs their
-# code (tests, tsup), and it has no secret, no OIDC token and read-only access.
+# code (tsup), and it has no secret, no OIDC token and read-only access.
 # "publish" and "notes" install nothing from the project: they get the packed
 # tarball as an artifact, check its SHA-256, and publish or attach it.
 name: release
@@ -15,9 +15,10 @@ permissions: {}
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
     outputs:
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
@@ -27,12 +28,27 @@ jobs:
           fetch-depth: 0
       - name: tag must be on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: every test of this commit must be green
+        # The run of ci.yml for exactly this commit, from a push to this repository's branch "release-check" (a fork cannot
+        # push there). It waits for a run that is still going, and refuses the release when there is none or it is red.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 60); do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=release-check&event=push&per_page=1" --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.html_url)"')"
+            case "$run" in
+              "completed success "*) echo "$run"; exit 0 ;;
+              "completed "*) echo "the check of this commit is not green: $run"; exit 1 ;;
+              "null "*) echo "no check of this commit: push it to the branch release-check first"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "the check did not end in 10 minutes"; exit 1
       - name: tag must name the version in package.json
         run: test "v$(jq -r .version packages/peerlink/package.json)" = "$GITHUB_REF_NAME"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22, package-manager-cache: false }
       - run: corepack enable && pnpm install --frozen-lockfile
-      - run: pnpm --filter @peerlink/protocol test && pnpm --filter @peerlink/relay test && pnpm --filter @peerlink/chat test && pnpm --filter peerlink-cli exec vitest run --fileParallelism --maxWorkers=2
       - run: pnpm --filter peerlink-cli build
       - name: pack
         id: pack

@@ -123,9 +123,11 @@ async function startService(limits: Deps["limits"] = {}): Promise<void> {
       return {
         pid: 1,
         kill: () => {
+          // (As a real program: the run is over when the agent and its helper are gone, not when the signal is sent.)
           for (const f of agentEnds.splice(0)) f();
-          void peer?.close().catch(() => {});
-          end(143);
+          void Promise.resolve(peer?.close())
+            .catch(() => {})
+            .then(() => end(143));
         },
       };
     },

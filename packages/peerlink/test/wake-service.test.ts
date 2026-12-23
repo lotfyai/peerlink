@@ -120,6 +120,8 @@ async function hold(...recs: WakeRecord[]): Promise<void> {
   });
 }
 
+/** How long an agent program needs to end after the signal (ms); null: it does not end. */
+let endsIn: number | null = 5;
 /** The processes below a run's agent, as the test plays them (wake.ts processesBelow). */
 let below: Set<number> = new Set();
 /** The one check of a chat app's message, as the test plays it (chat-desk.ts checkChatMessage at the join). */
@@ -141,7 +143,8 @@ async function service(limits: Record<string, number> = {}): Promise<WakeService
     startRun: (cmd, o) => {
       const r: FakeRun = { cmd, cwd: o.cwd, env: o.env, out: o.onOut, exit: (code, error = null) => o.onExit(code, error), killed: false };
       runs.push(r);
-      return { pid: 4242, kill: () => void (r.killed = true) };
+      // (As a real program: it gets the signal, and it is gone a moment later.)
+      return { pid: 4242, kill: () => void ((r.killed = true), endsIn === null || setTimeout(() => o.onExit(143, null), endsIn)) };
     },
     log: () => {},
     now: () => Date.now(),
@@ -172,6 +175,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   below = new Set();
+  endsIn = 5;
   checkChat = undefined;
   home = mkdtempSync(path.join(os.tmpdir(), "pl-wake-"));
   process.env.PEERLINK_HOME = home;
@@ -570,6 +574,51 @@ describe("wake: how a run ends", () => {
     await until(() => receipts(sara).length === 1);
     expect(receipts(sara)[0]).toMatchObject({ state: "dropped", why: "stopped" });
     expect(await svc!.handle({ event: "StopWork", conv: "conv-shop" })).toEqual({ stopped: false });
+    await until(() => runIn("conv-shop") === null);
+    expect(runIn("conv-shop")).toBeNull();
+  });
+
+  it("a stopped run holds its conversation until its program is gone: no window and no next run starts beside a living agent", async () => {
+    // (Before 0.3.10 the mark went with the signal. A window that opened in that moment found the session in the hands of a
+    // living program and got a new session that was shared with nobody: "unshare alice" said that Alice had no access.)
+    endsIn = 600;
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    await service();
+    connOf(shop).give(1, message(sara, bob, shop.wake, "x"));
+    await until(() => runs.length === 1);
+    const mark = await until(() => runIn("conv-shop"));
+    let said: unknown = null;
+    void svc!.handle({ event: "StopWork", conv: "conv-shop" }).then((x) => void (said = x));
+    connOf(shop).give(2, message(sara, bob, shop.wake, "the next one"));
+    await new Promise((r) => setTimeout(r, 350));
+    expect(runIn("conv-shop")?.run).toBe(mark!.run);
+    expect(runs.length).toBe(1);
+    // ("Stopped" is said when the program is gone.)
+    expect(said).toBeNull();
+    await until(() => said);
+    expect(said).toEqual({ stopped: true, for: "Sara" });
+    await until(() => runs.length === 2);
+    expect(runs.length).toBe(2);
+    expect((await until(() => runIn("conv-shop")))!.run).not.toBe(mark!.run);
+  });
+
+  it("a stopped program that does not end holds the conversation only for a fixed time", async () => {
+    endsIn = null;
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    await service({ goneMs: 400 });
+    connOf(shop).give(1, message(sara, bob, shop.wake, "x"));
+    await until(() => runs.length === 1);
+    await until(() => runIn("conv-shop"));
+    const stop = svc!.handle({ event: "StopWork", conv: "conv-shop" });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(runIn("conv-shop")).not.toBeNull();
+    await until(() => runIn("conv-shop") === null);
+    expect(runIn("conv-shop")).toBeNull();
+    expect(await stop).toMatchObject({ stopped: true });
+    // Its late end changes nothing.
+    runs[0]!.exit(143);
     expect(runIn("conv-shop")).toBeNull();
   });
 

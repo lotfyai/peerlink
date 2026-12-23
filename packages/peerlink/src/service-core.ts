@@ -65,6 +65,8 @@ export const LIMITS = {
   takeMs: testNumber("PEERLINK_WAKE_TAKE_MS", 120_000),
   /** How often a run's limits are looked at. */
   tickMs: 5000,
+  /** An ended program is gone after 5 s at the latest (wake.ts kill). One that nobody can end does not hold the session longer. */
+  goneMs: 6000,
 };
 
 export interface Deps {
@@ -139,6 +141,8 @@ interface Run {
   batch: Waiting[];
   lastProgress: number;
   ended?: RunEnd;
+  /** The agent program is gone (its own end, or the end of `leave`): nothing of this run works any more. */
+  gone?: true;
   /** The run's helper asked for the messages. */
   took: boolean;
   /** Its agent used peerlink's reply tool. */
@@ -156,6 +160,8 @@ interface Held {
   conn: WakeConn;
   waiting: Waiting[];
   run: Run | null;
+  /** A run that this service ended, while its agent program still ends: no window and no next run starts before it is gone. */
+  leaving?: Run;
   /** The last chat_hold list that the server took on this connection. */
   holdSaid?: string;
 }
@@ -253,6 +259,7 @@ export class WakeService {
     if (this.watch) clearInterval(this.watch);
     for (const h of this.held.values()) {
       if (h.run) this.endRun(h, why);
+      if (h.leaving) this.left(h, h.leaving);
       for (const w of h.waiting) void this.receipt(w, "dropped", { why: "closed" });
       h.waiting = [];
     }
@@ -597,7 +604,7 @@ export class WakeService {
   /** Start what can start now: the session that waits longest first. */
   private next(): void {
     if (this.stopping) return;
-    const ready = [...this.held.values()].filter((h) => !h.run && h.waiting.length).sort((a, b) => a.waiting[0]!.at - b.waiting[0]!.at);
+    const ready = [...this.held.values()].filter((h) => !h.run && !h.leaving && h.waiting.length).sort((a, b) => a.waiting[0]!.at - b.waiting[0]!.at);
     for (const h of ready) {
       if (this.running() >= this.lim.atOnce) return;
       this.begin(h);
@@ -623,8 +630,8 @@ export class WakeService {
     }
     this.sayHold(h);
     const mark = { run: run.id, service: process.pid, endpoint: rec.endpoint, conv: rec.conv, dir: rec.dir, agent: rec.agent, for: batch[0]!.who, since: now };
-    // (A mark that is written after the run already ended, is removed again.)
-    const marked = (): void => void (run.ended && clearMark(rec.conv));
+    // (A mark that is written after the run's program is gone, is removed again.)
+    const marked = (): void => void (run.gone && clearMark(rec.conv));
     const written = writeMark({ ...mark, agent_pid: null }).then(marked, () => {});
     // The helper of the run finds its run by this variable, or (Codex's own background program) by asking with its session.
     const { PEERLINK_LAUNCHER: _l, ...own } = rec.env ?? {};
@@ -639,7 +646,8 @@ export class WakeService {
         run.lastProgress = this.d.now();
       },
       onExit: (code, error) => {
-        if (run.ended) return;
+        if (run.ended) return this.left(h, run);
+        run.gone = true;
         const noTurn = Boolean(error) || (code !== 0 && !run.took);
         if (noTurn) run.failed = failWords(rec.agent, code, run.signs.tail, error);
         this.endRun(h, noTurn ? "not_started" : run.signs.steps.length || run.signs.unnamed ? "needs_yes" : "done");
@@ -689,9 +697,19 @@ export class WakeService {
     if (!run || run.ended) return;
     run.ended = end;
     clearInterval(run.timer);
-    run.handle?.kill();
-    clearMark(run.rec.conv);
     h.run = null;
+    // "Stop work", a limit: the agent program gets the signal now and needs a moment to end (wake.ts: 5 s at most, then it is
+    // ended hard). Its mark stays until then. A window of the same conversation that starts in that moment would find the
+    // session in the hands of a living program, and get a new session that is shared with nobody.
+    if (run.handle && !run.gone && !this.stopping) {
+      h.leaving = run;
+      setTimeout(() => this.left(h, run), this.lim.goneMs).unref();
+      run.handle.kill();
+    } else {
+      run.gone = true;
+      run.handle?.kill();
+      clearMark(run.rec.conv);
+    }
     const now = this.d.now();
     // A run that ended in the normal way and whose helper never took the message: nothing read it.
     if ((end === "done" || end === "needs_yes") && !run.took) {
@@ -730,6 +748,15 @@ export class WakeService {
     }
     if (!this.stopping) setTimeout(() => this.next(), 200).unref();
     this.sayHold(h);
+  }
+
+  /** The agent program of a run that this service ended is gone: windows and the next run can start. */
+  private left(h: Held, run: Run): void {
+    if (run.gone) return;
+    run.gone = true;
+    if (h.leaving === run) delete h.leaving;
+    clearMark(run.rec.conv);
+    this.next();
   }
 
   // ------------------------------------------------------------------ receipts (end to end, as a helper writes them)
@@ -874,7 +901,10 @@ export class WakeService {
         const hit = h?.run ? h : [...this.held.values()].find((x) => x.run && (x.rec.conv === m.conv || m.all === true));
         if (!hit?.run) return { stopped: false };
         const who = hit.run.batch[0]?.who ?? "";
+        const run = hit.run;
         this.endRun(hit, "stopped");
+        // "Stopped" is said when it is true: the program is gone. (The hook that asks waits 4 s at most.)
+        for (const end = Date.now() + 2500; !run.gone && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
         return { stopped: true, for: who };
       }
       case "Yield": {

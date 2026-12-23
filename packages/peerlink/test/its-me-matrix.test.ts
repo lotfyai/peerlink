@@ -131,7 +131,8 @@ async function savedOf(e: { meta: Record<string, string> }, name: string): Promi
 }
 
 beforeAll(async () => {
-  relay = await startRelay();
+  // (More than 30 messages a minute from one person to another: the test of 30 messages needs no pause of a minute.)
+  relay = await startRelay({ limits: { peerPerMinute: 1000 } });
   omar = await person("im-omar", "Omar");
   lotfy = await person("im-lotfy", "Lotfy");
   eve = await person("im-eve", "Eve");
@@ -452,18 +453,13 @@ describe("the owner's loop: his agent and nogli's agent work on one task", () =>
     await hook("Notification", { notification_type: "idle_prompt", checked: true });
     shop.events.length = 0;
     const tok = Date.now().toString(36);
-    // (In two halves a minute apart: the server takes at most 30 messages a minute from one person to another.)
-    const minute = () => new Promise((r) => setTimeout(r, 61_000));
-    await minute();
     for (let n = 1; n <= 30; n++) {
-      if (n === 16) await minute();
       expect(await types(phone, `message omar/shop: step ${n} of ${tok}`), String(n)).toMatch(/^✓ /);
     }
     await until(() => Promise.resolve(shop.events.filter((x) => x.meta.kind === "peer" && x.content.includes(tok)).length), (n) => n === 30, 60_000);
     const st = await json(omar, "state.json");
     expect((st.held ?? []).filter((h: { why?: string }) => h.why === "budget")).toEqual([]);
-    await minute();
-  }, 300_000);
+  }, 120_000);
 
   it("16773bbe: the answer to a session that was closed for 5 s goes again and arrives one time", async () => {
     // A second session of Omar, not shared with nogli: the owner's own turn asks nogli.

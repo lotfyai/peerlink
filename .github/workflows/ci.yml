@@ -1,16 +1,18 @@
 name: ci
 on:
-  # Small on purpose. A push to main: the secret scan and the types (the tests of a version run one time, in release.yml).
-  # A pull request: the tests too. macOS and Windows: once a week, or by hand before a version that changes them.
+  # One complete check for each version, in about 3 minutes: a push to the branch "release-check" (or a pull request) runs
+  # every test, in 13 groups at the same time (scripts/test-group.mjs). The same commit then goes to main and gets its tag:
+  # release.yml publishes only a commit that is green here, and tests nothing a second time.
+  # A push to main: the secret scan and the types.
   push:
-    branches: [main]
+    branches: [main, release-check]
   pull_request:
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
 permissions:
   contents: read
-# A pull request: only its newest state is tested. main: each commit has its own run, and nothing cancels it (a cancelled
+# A pull request: only its newest state is tested. A push: each commit has its own run, and nothing cancels it (a cancelled
 # run shows as a red X beside the commit).
 concurrency:
   group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ github.event_name }}
@@ -27,28 +29,52 @@ jobs:
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm -r --workspace-concurrency=1 run typecheck
   test:
-    if: github.event_name != 'push'
+    # (Headless Linux: keys in an encrypted file.) Every test file is in exactly one group, and a group fails when a file
+    # of it did not run. The other groups go on when one fails: one run shows all faults.
+    if: github.ref != 'refs/heads/main' || github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22, package-manager-cache: false }
       - run: corepack enable && pnpm install --frozen-lockfile
-      - run: pnpm --filter @peerlink/protocol test
-      - run: pnpm --filter @peerlink/relay test
-      - run: pnpm --filter @peerlink/chat test
-      # The suite has about 1,400 tests. One worker needs more than 25 minutes here; three made the 4-core runner so
-      # busy that timings failed (each test file runs its own relay and several helpers). Two: about 20 minutes, and the
-      # tests that wait for a state find it. Each test file still has its own process and its own folders.
-      - name: "helper tests (headless Linux: keys in an encrypted file)"
-        run: pnpm --filter peerlink-cli exec vitest run --fileParallelism --maxWorkers=2
+      - run: node scripts/test-group.mjs ${{ matrix.group }}
+  package:
+    # The package as release.yml builds it, for a test in real windows before the release.
+    if: github.ref != 'refs/heads/main' || github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, package-manager-cache: false }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter peerlink-cli build
+      - working-directory: packages/peerlink
+        run: |
+          pnpm pack
+          sha256sum peerlink-*.tgz | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: |
+            packages/peerlink/peerlink-*.tgz
+            packages/peerlink/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
   macos:
-    # macOS on ARM: the Keychain, launcher and hook code paths that Linux does not have.
+    # macOS on ARM, the whole suite: once a week, or by hand. (GitHub's macOS machines can have a long queue, so a release does
+    # not wait for one: the maintainer runs the tests of what only macOS has, its sandbox, paths and service, on a Mac.)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    # (One worker: about 41 minutes on an M-series laptop. At 30 minutes GitHub cancelled the job, 2026-12-21.)
+    # (With one worker: about 41 minutes on an M-series laptop. At 30 minutes GitHub cancelled the job, 2026-12-21.)
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +86,7 @@ jobs:
   windows:
     # Windows: the guard's own start check (a path with spaces), its path rules, the
     # secret scanners and the parts of the helper that need no Unix socket, on Windows.
-    if: github.event_name != 'push'
+    if: github.ref != 'refs/heads/main' || github.event_name != 'push'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -72,7 +98,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @peerlink/protocol test
       - name: helper tests that need no Unix socket
-        run: pnpm --filter peerlink-cli exec vitest run test/guard.test.ts test/safety.test.ts test/secret-files.test.ts test/names.test.ts test/invite-page.test.ts test/wording.test.ts test/hostile-relay.test.ts test/kdf.test.ts test/program.test.ts test/guard-windows.test.ts test/guard-attacks.test.ts test/guard-review.test.ts test/yes.test.ts test/edge-cases.test.ts test/messages-unit.test.ts test/hook-check.test.ts test/hook-oidc.test.ts test/hook-events.test.ts test/hook-send.test.ts
+        run: pnpm --filter peerlink-cli exec vitest run test/guard.test.ts test/safety.test.ts test/secret-files.test.ts test/names.test.ts test/invite-page.test.ts test/wording.test.ts test/hostile-relay.test.ts test/kdf.test.ts test/program.test.ts test/guard-windows.test.ts test/guard-attacks.test.ts test/guard-review.test.ts test/guard-reading.test.ts test/yes.test.ts test/edge-cases.test.ts test/messages-unit.test.ts test/hook-check.test.ts test/hook-oidc.test.ts test/hook-events.test.ts test/hook-send.test.ts
   secrets:
     # gitleaks over the whole history on every push to main and every pull request. Reviewed fake test values
     # are split in the source or marked `gitleaks:allow`; anything new fails the job.

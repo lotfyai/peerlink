@@ -21,7 +21,7 @@ function sourceOfMeta(meta: Record<string, string>): Source {
   if (meta.kind === "peer" && meta.from_code) return { kind: "peer", code: meta.from_code };
   return { kind: "unknown" };
 }
-import { clearOutsideWrites, decide, outsideWrites } from "../../../plugin/hooks/guard.mjs";
+import { clearOutsideWrites, decide, outsideWrites, READING_WORKS } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { BLOCKS, blocksFor, type ContentBlock } from "./received.ts";
@@ -642,7 +642,7 @@ export class SessionApp extends PeerApp {
 
   /** The words for a turn of "Read only": what the agent does, and what it says when the message asks for more. */
   private readWish(who: string): string {
-    return `peerlink, your user's own setting for this session: ${who} has "Read only" here. Answer the peerlink message above now, with no question to your user: read the files of this project that you need, then send the complete answer with the reply tool. Change nothing: peerlink refuses every edit, every new file, and every command that does more than read. If the message asks for a change, do not look for another way: say in your answer that ${who} can only read here, and what the change would be. Never put a secret in the answer.`;
+    return `peerlink, your user's own setting for this session: ${who} has "Read only" here. Answer the peerlink message above now, with no question to your user: read the files of this project that you need, then send the complete answer with the reply tool. In the shell these work: ${READING_WORKS} Change nothing: peerlink refuses every edit, every new file, and every command that does more than read. If the message asks for a change, do not look for another way: say in your answer that ${who} can only read here, and what the change would be. Never put a secret in the answer.`;
   }
 
   private rulesOnce(): string | null {

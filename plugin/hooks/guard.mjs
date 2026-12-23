@@ -117,6 +117,23 @@ export function realPath(p, cwd = process.cwd(), depth = 0) {
 /** The path without resolving symlinks (absolute, folded). */
 const plainPath = (p, cwd) => fold(dataVolume(path.resolve(cwd, expand(p))));
 
+/**
+ * The path as the system opens it: name by name, so ".." behind a linked folder is the folder above the link's target
+ * ("docs/link/../x" is not "docs/x"). path.resolve takes ".." out as text. Equal to realPath for all other paths.
+ */
+function openedPath(p, cwd) {
+  const full = expand(p);
+  let cur = realPath(path.isAbsolute(full) ? path.parse(full).root : cwd, "/");
+  for (const name of full.slice(path.isAbsolute(full) ? path.parse(full).root.length : 0).split(WINDOWS ? /[\\/]+/ : /\/+/)) {
+    if (name === "" || name === ".") continue;
+    cur = name === ".." ? path.dirname(cur) : realPath(path.join(cur, name), "/");
+  }
+  return cur;
+}
+const HAS_UP = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+/** Does ".." in this path lead to another place than its text says? */
+const upThroughLink = (p, cwd) => HAS_UP.test(p) && openedPath(p, cwd) !== realPath(p, cwd);
+
 /** A path of Windows with "/" only, for comparing texts. */
 const slashes = (s) => (WINDOWS ? s.replaceAll("\\", "/") : s);
 
@@ -197,8 +214,18 @@ function secretByName(abs) {
   return false;
 }
 
+/** A repository's config with a password or a token in it (https://name:token@host/..., an authorization header). */
+function gitConfigSecret(abs) {
+  if (!/(?:^|[\\/])(?:\.git|modules|worktrees)(?:[\\/].*)?[\\/]config(?:\.worktree)?$/i.test(abs)) return false;
+  try {
+    return /:\/\/[^\s/@]+@|extraheader|\b(?:password|token)\b/i.test(readFileSync(abs, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 function secretAbs(abs) {
-  if (secretByName(abs)) return true;
+  if (secretByName(abs) || gitConfigSecret(abs)) return true;
   // Linux: the environment (keys, tokens) and the memory of a process.
   if (/^\/proc\/[^/]+\/(task\/[^/]+\/)?(environ|mem|fd)(\/|$)/.test(abs)) return true;
   const { dirs, files } = roots();
@@ -213,7 +240,11 @@ function secretAbs(abs) {
  */
 const SEARCHERS = /^(grep|egrep|fgrep|rg|ag|ack|find|tar|zip|7z|rsync|cp|scp|du)$/;
 export function shellTouchesSecret(cmd, cwd = process.cwd()) {
-  if (typeof cmd !== "string") return false;
+  return shellSecretKind(cmd, cwd) !== null;
+}
+/** The same, with what it is: "path": the command names a secret; "folder" or "big": it searches a folder that holds one, or that is too big to check. */
+export function shellSecretKind(cmd, cwd = process.cwd()) {
+  if (typeof cmd !== "string") return null;
   let dir = cwd;
   for (const seg of expandBraces(cmd).split(/&&|\|\||[;|\n]/)) {
     const words = homeForm(seg.replace(/["'`\\]/g, "")).replace(/[<>()=]/g, " ").trim().split(/\s+/).filter(Boolean);
@@ -223,15 +254,22 @@ export function shellTouchesSecret(cmd, cwd = process.cwd()) {
       continue;
     }
     const args = words.slice(1).filter((w) => !w.startsWith("-"));
-    for (const a of args) if ((isSecretPath(a, dir) && !isInboxPath(a, dir)) || globReachesSecret(a, dir)) return true;
+    for (const a of args) if ((isSecretPath(a, dir) && !isInboxPath(a, dir)) || globReachesSecret(a, dir)) return "path";
     const gitGrep = words[0] === "git" && words.includes("grep") && words.some((w) => /^--(untracked|no-index|no-exclude-standard)$/.test(w));
     const recursive = gitGrep || /^(rg|ag|ack|find|tar|zip|7z|rsync|du)$/.test(words[0]) || words.slice(1).some((w) => /^-[a-z]*[rR]|^--recursive$|^-a$/.test(w));
     if ((gitGrep || SEARCHERS.test(words[0])) && recursive) {
       const folders = args.filter((a) => isFolder(path.resolve(dir, expand(a))));
-      for (const f of folders.length ? folders : [dir]) if (folderHoldsSecret(f, dir)) return true;
+      // "rg word src/a.ts" looks into that file only. Sure when every option stands alone: then the first name is the
+      // word, and all the others are files that are there (they were checked above).
+      const opt = SEARCH[words[0] === "rg" ? "rg" : "grep"];
+      if (!gitGrep && /^(?:rg|[ef]?grep)$/.test(words[0]) && !folders.length && args.length > 1 && !words.includes("--files") && words.slice(1).every((w) => !w.startsWith("-") || opt.alone.test(w)) && args.slice(1).every((a) => plainFile(a, dir))) continue;
+      for (const f of folders.length ? folders : [dir]) {
+        const problem = folderProblem(f, dir);
+        if (problem) return problem === "big" ? "big" : "folder";
+      }
     }
   }
-  return false;
+  return null;
 }
 
 function isFolder(p) {
@@ -318,7 +356,7 @@ export function folderHoldsSecret(dir, cwd = process.cwd()) {
 }
 
 /** Why a search over this folder is refused: it holds a secret, or it is too big to check; null: it may run. */
-export function folderProblem(dir, cwd = process.cwd()) {
+export function folderProblem(dir, cwd = process.cwd(), { only = null, git = false, skip = [] } = {}) {
   if (!dir || typeof dir !== "string") return null;
   if (holdsSecretRoot(dir, cwd)) return "secret";
   const real = realPath(dir, cwd);
@@ -334,13 +372,22 @@ export function folderProblem(dir, cwd = process.cwd()) {
       continue;
     }
     for (const e of entries) {
-      if (++seen > WALK_MAX) return "big";
+      // (A name that the search does not open costs almost nothing here.)
+      if ((seen += only && !e.isDirectory() && !only(e.name) ? 0.1 : 1) > WALK_MAX) return "big";
       const full = path.join(d, e.name);
       if (e.isDirectory()) {
-        if (e.name === "node_modules" || e.name === ".git") continue;
+        if (e.name === "node_modules" || skip.includes(e.name)) continue;
+        if (e.name === ".git") {
+          // (grep -r and rg --hidden look into it, and its config can hold a password in the address of a remote.)
+          if (git && !only && secretAbs(path.join(full, "config"))) return "secret";
+          continue;
+        }
         if (secretAbs(full)) return "secret";
         stack.push(full);
-      } else if (secretAbs(full)) return "secret";
+      }
+      // (`only`: the search opens only files with these names.)
+      else if (only && !only(e.name)) continue;
+      else if (secretAbs(full)) return "secret";
       // A link (a repository can hold one): what it points to counts, as a file and as a folder.
       else if (e.isSymbolicLink()) {
         const to = realPath(full);
@@ -362,7 +409,7 @@ function holdsSecretRoot(dir, cwd) {
 /** Is this path (file, folder or glob) a secret location? Checked before and after symlinks. */
 export function isSecretPath(p, cwd = process.cwd()) {
   if (!p || typeof p !== "string") return false;
-  return secretAbs(plainPath(p, cwd)) || secretAbs(realPath(p, cwd));
+  return secretAbs(plainPath(p, cwd)) || secretAbs(realPath(p, cwd)) || (HAS_UP.test(p) && secretAbs(openedPath(p, cwd)));
 }
 
 /**
@@ -403,7 +450,8 @@ function mentionsSecretIn(t) {
   if (/(^|[\s'"=/])\.(ssh|aws|gnupg|kube|docker|azure|password-store|peerlink|netrc|npmrc|pypirc|git-credentials|pgpass|vault-token|cargo\/credentials|terraform\.d)(\/|\b)/.test(t)) return true;
   if (/(^|[\s'"=/])\.config\/(gcloud|gh|\.wrangler|wrangler)\b/.test(t)) return true;
   if (/(^|[\s'"=/*{,])\.dev\.vars\b/.test(t)) return true;
-  if (/\.(pem|key|p12|pfx|jks|keystore)\b/.test(t)) return true;
+  // (create.key.dto.ts, item.key.spec.tsx and a.pem.md are source and text; server.key.json and server.key.bak are not.)
+  if (/\.(pem|key|p12|pfx|jks|keystore)\b(?!(?:\.[\w-]+)*\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kt|cs|php|swift|css|scss|html|mdx?)\b)/.test(t)) return true;
   if (/(^|[\s'"/*])id_(rsa|ed25519|ecdsa|dsa)\b/.test(t)) return true;
   if (/(~|\$home|\$\{home\})\/(\.(ssh|aws|claude|peerlink|gnupg|kube|docker|azure|netrc|npmrc|pypirc|git-credentials|pgpass|password-store)|\.config\/(gcloud|gh)|library\/keychains)/.test(t)) return true;
   const { dirs, files } = roots();
@@ -604,13 +652,14 @@ export function outsideProject(p, cwd = process.cwd()) {
  * person with no question, so a file of another project or of the Documents folder must not be in it. For the same reason
  * the home folder and a whole disk are never "the project" (wideFolder).
  */
-export function inProject(p, cwd = process.cwd()) {
-  const roots = projectRoots(cwd).filter((d) => !wideFolder(d));
+export function inProject(p, cwd = process.cwd(), home = cwd) {
+  const roots = projectRoots(home).filter((d) => !wideFolder(d));
   return [plainPath(p, cwd), realPath(p, cwd)].every((abs) => roots.some((d) => under(fold(abs), fold(d))));
 }
 /** Not readable by itself in a guarded turn: a secret, or outside the project. */
 // (The folder of received files is open for reading: a message's files are data that the turn may look at.)
-const closedPath = (p, cwd) => isSecretPath(p, cwd) || (!inProject(p, cwd) && !isInboxPath(p, cwd) && !isInboxPath(path.join(String(p), "x"), cwd));
+// (`home`: the folder of the session, when a cd in the line went to another one: the project stays the same.)
+const closedPath = (p, cwd, home = cwd) => isSecretPath(p, cwd) || upThroughLink(String(p), cwd) || (!inProject(p, cwd, home) && !isInboxPath(p, cwd) && !isInboxPath(path.join(String(p), "x"), cwd));
 
 /** The folder that a command runs in: its own one when the tool names one (Codex: workdir, Antigravity: Cwd), else the session's. */
 const shellFolder = (i, cwd) => (typeof i.workdir === "string" && i.workdir ? path.resolve(cwd, i.workdir) : cwd);
@@ -619,6 +668,8 @@ const shellFolder = (i, cwd) => (typeof i.workdir === "string" && i.workdir ? pa
  * ("cat notes.md" in another project), so the list of commands that only read says nothing about it.
  */
 const runsElsewhere = (i, cwd) => shellFolder(i, cwd) !== cwd && !inProject(shellFolder(i, cwd), cwd);
+/** A path as one word of the shell. */
+const shellWord = (p) => `'${p.replaceAll("'", "'\\''")}'`;
 /** A command of the short list that only reads normal files of this project (isSafeCommand), in a shell that the guard can read. */
 function onlyReads(tool, i, cwd, danger) {
   // Codex on Windows runs PowerShell under this name: there only words and paths, no sign that PowerShell reads.
@@ -648,13 +699,48 @@ export function isOutbound(cmd) {
 /**
  * The shell commands that run without a question in a guarded turn: they change nothing and cannot reach the
  * network. Reading and searching normal files is what the Read, Grep and Glob tools may do too (Codex has no
- * such tools: it uses cat, sed -n, rg). Only plain words and quoted texts; parts joined with |, && or ; are
- * checked one by one. No variables, globs outside quotes, redirects, or unknown options.
+ * such tools: it uses cat, sed -n, rg). Every command of the line is on a short list, with options from a short list, and
+ * every file or folder that it names is a normal one of this project. So this list is complete by itself: a line that
+ * passes needs no other check of the text (the words of a search are no paths).
+ * Joined with |, ||, &&, ; or a new line; "cd <folder of this project>" counts for the commands after it. No variables,
+ * no substitution, no loops, no redirect but to /dev/null, no unknown option.
  */
 export function isSafeCommand(cmd, cwd = process.cwd(), opts = {}) {
-  if (typeof cmd !== "string" || cmd.length > 600) return false;
+  if (typeof cmd !== "string" || cmd.length > 4000) return false;
   const parts = shellParts(cmd.trim());
-  return parts !== null && parts.every((p) => safeWords(p.words, p.piped, cwd, opts));
+  if (parts === null || parts.length > 60) return false;
+  let dir = cwd;
+  let before = null;
+  for (const [k, p] of parts.entries()) {
+    const w = expandedWords(p.words, dir, cwd);
+    if (w === null) return false;
+    if (w[0] === "cd") {
+      // (With CDPATH, "cd src" can be a folder elsewhere. A cd in a pipe changes nothing for the commands after it.)
+      const to = w[1] ?? "";
+      if (w.length !== 2 || p.piped || parts[k + 1]?.piped || /^-/.test(to) || (process.env.CDPATH && !/^(?:\/|\.\.?(?:\/|$))/.test(to))) return false;
+      if (closedPath(to, dir, cwd) || !isFolder(realPath(to, dir))) return false;
+      // It must be sure that it ran: after "ls x || cd a/b; cat ../../notes.md" the shell can still be in the first folder,
+      // and that path is another place there. Sure: the first command, or one after ; (or all the rest hangs on it: &&).
+      if (parts[k + 1]?.join === "||") return false;
+      if (p.join !== "" && p.join !== ";" && (p.join !== "&&" || parts.slice(k + 1).some((x) => x.join === ";" || x.join === "||"))) return false;
+      dir = path.resolve(dir, to);
+      before = null;
+      continue;
+    }
+    if (w[0] === "xargs") {
+      // Only what counts or lists the names that a find of this project printed: a program after xargs reads files that
+      // this check cannot see.
+      const at = /^-0$/.test(w[1] ?? "") ? 2 : 1;
+      if (!p.piped || before !== "find" || !/^(?:wc|ls|basename|dirname)$/.test(w[at] ?? "") || !w.slice(at + 1).every((a) => /^-[lcwm1hadt]+$/.test(a))) return false;
+      before = null;
+      continue;
+    }
+    // (git only in the folder of the session: another one was not proven.)
+    if (!safeWords(w, p.piped, dir, dir === cwd ? opts : { ...opts, git: false }, cwd)) return false;
+    // (A pipe of names stays one behind what only chooses lines of it.)
+    before = w[0] === "find" ? "find" : before === "find" && p.piped && /^(?:head|tail|grep|sort)$/.test(w[0]) ? "find" : null;
+  }
+  return true;
 }
 
 /**
@@ -748,53 +834,169 @@ export function gitRepoProven(cwd) {
   return false;
 }
 
-/** The commands of a simple line as words, or null when it has anything that the shell would act on. */
+/**
+ * The commands of a simple line as words, or null when it has anything else that the shell would act on. A word with * or
+ * ? outside quotes is { glob: text } (expandedWords writes it out). What is taken out: >/dev/null, 2>/dev/null, 2>&1.
+ */
 function shellParts(cmd) {
-  const parts = [{ words: [], piped: false }];
+  const parts = [{ words: [], join: "", piped: false }];
   let word = null;
+  let glob = false;
   const end = () => {
-    if (word !== null) parts.at(-1).words.push(word);
+    if (word !== null) parts.at(-1).words.push(glob ? { glob: word } : word);
     word = null;
+    glob = false;
   };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
-    if (c === "'" || c === '"') {
-      const j = cmd.indexOf(c, i + 1);
-      const text = j < 0 ? "" : cmd.slice(i + 1, j);
-      if (j < 0 || /[\n\r]/.test(text) || (c === '"' && /[$`\\!]/.test(text))) return null;
-      word = (word ?? "") + text;
+    const rest = cmd.slice(i, i + 16);
+    if (c === "'") {
+      const j = cmd.indexOf("'", i + 1);
+      if (j < 0 || /[\n\r]/.test(cmd.slice(i, j))) return null;
+      word = (word ?? "") + cmd.slice(i + 1, j);
       i = j;
-    } else if (c === " ") end();
-    else if (c === "|" || c === ";" || c === "&") {
-      const two = cmd[i + 1] === c;
-      if ((c === "&" && !two) || (c === "|" && two) || (c === ";" && two)) return null;
+    } else if (c === '"') {
+      let text = "";
+      for (i++; cmd[i] !== '"'; i++) {
+        const d = cmd[i];
+        if (d === undefined || d === "\n" || d === "\r" || d === "`") return null;
+        // \" \\ \$ \` are that sign; before any other sign the backslash stays, as in the shell.
+        if (d === "\\" && /["\\$`]/.test(cmd[i + 1] ?? "")) text += cmd[++i];
+        // A $ before one of these is only a $ (the end of a search pattern): everything else can be a variable.
+        else if (d === "$" && !/["|) ]/.test(cmd[i + 1] ?? "")) return null;
+        else text += d;
+      }
+      word = (word ?? "") + text;
+    } else if (c === " " || c === "\t") end();
+    else if (c === "\\") {
+      // (Windows: PowerShell and cmd read it as the sign between folders, so "D:\\other\\plan.md" is another file there.)
+      if (WINDOWS) return null;
+      const n = cmd[++i];
+      if (n === "\n") continue;
+      if (n === undefined || n === "\r") return null;
+      // (A \* is a plain *: it must not be written out. Such a word is refused beside a real one.)
+      if (/[*?]/.test(n) && glob) return null;
+      word = (word ?? "") + n;
+    } else if (word === null && /^&>\/dev\/null(?=$|[\s;|&])/.test(rest)) i += 10;
+    else if (c === ">") {
+      if (word !== null && !(word === "2" && cmd[i - 1] === "2" && /(?:^|[\s;|&])$/.test(cmd.slice(0, i - 1)))) return null;
+      const to = /^>\s?\/dev\/null(?=$|[\s;|&])/.exec(rest) ?? (word === "2" ? /^>&1(?=$|[\s;|&])/.exec(rest) : null);
+      if (!to) return null;
+      word = null;
+      i += to[0].length - 1;
+    } else if (c === "|" || c === ";" || c === "&" || c === "\n") {
+      const two = c !== "\n" && cmd[i + 1] === c;
+      if ((c === "&" && !two) || (c === ";" && two) || (c === "|" && cmd[i + 1] === "&")) return null;
       end();
-      if (!parts.at(-1).words.length) return null;
-      parts.push({ words: [], piped: c === "|" });
+      // (An empty line, also at the end or after another sign, is nothing.)
+      if (!parts.at(-1).words.length) {
+        if (c === "\n") continue;
+        return null;
+      }
+      parts.push({ words: [], join: c === "\n" ? ";" : two ? c + c : c, piped: c === "|" && !two });
       if (two) i++;
-    } else if (/[A-Za-z0-9._/,+@%:=-]/.test(c)) word = (word ?? "") + c;
+    } else if (c === "!" && word === null && /^!(?=\s)/.test(rest)) word = "!";
+    // (zsh: a word that starts with = is the path of a program.)
+    else if (c === "=" && word === null) return null;
+    else if (c === "*" || c === "?") {
+      word = (word ?? "") + c;
+      glob = true;
+    } else if (/[\p{L}\p{N}\p{M}._/,+@%:=-]/u.test(c)) word = (word ?? "") + c;
     else return null;
   }
   end();
+  // (cat a.ts; is whole; cat a.ts && is not.)
+  if (!parts.at(-1).words.length && parts.length > 1 && parts.at(-1).join === ";") parts.pop();
   return parts.at(-1).words.length ? parts : null;
 }
 
-/** Options that a search may have: alone, with a value as the next word, or joined (-rn, --glob=x). */
-const SEARCH = {
-  rg: { alone: /^(--files|--hidden|--no-heading|--line-number|--ignore-case|--files-with-matches|--count|--sort=path|--color=never|-[niSlcwFH]+)$/, value: /^(-g|--glob|-t|--type|-e|-m|--max-count|-A|-B|-C|--max-depth)$/, joined: /^(--glob=|--type=|--max-count=|--max-depth=|-[ABCm]\d)/ },
-  grep: { alone: /^(--color=never|-[rnilcwFEHIhos]+)$/, value: /^(-e|-m|-A|-B|-C)$/, joined: /^(--include=|--exclude=|--exclude-dir=|-[ABCm]\d)/ },
-};
+/**
+ * The words with every glob written out, as the shell does it, so that each file is checked. Names that start with a dot
+ * count too (a shell can be set so that * means them). Only the last part of a path may have a * or ?. null: refused.
+ */
+function expandedWords(words, cwd, home = cwd) {
+  const out = [];
+  for (const w of words) {
+    if (typeof w === "string") {
+      out.push(w);
+      continue;
+    }
+    const g = w.glob;
+    // --include=*.ts: the shell finds no file with such a name, and one that has it is the same option again.
+    if (/^--(?:include|exclude|exclude-dir|glob|iglob)=/.test(g)) {
+      out.push(g);
+      continue;
+    }
+    const at = g.lastIndexOf("/") + 1;
+    const last = g.slice(at);
+    if (!out.length || /[*?]/.test(g.slice(0, at)) || last.includes("**") || closedPath(g.slice(0, at) || ".", cwd, home)) return null;
+    let names;
+    try {
+      names = readdirSync(path.resolve(cwd, g.slice(0, at) || "."));
+    } catch {
+      names = [];
+    }
+    const re = globName(last);
+    // (bash: .* means . and .. too, and "grep -r x .*" searches the folder above. readdir does not name them.)
+    if (last[0] === ".") names.push(".", "..");
+    const hit = names.filter((n) => re.test(fold(n)) && (n[0] !== "." || last[0] === "." || last === "*"));
+    // (A file named -delete would be an option.)
+    if (hit.length > 2000 || hit.some((n) => at === 0 && n.startsWith("-"))) return null;
+    out.push(...(hit.length ? hit.map((n) => g.slice(0, at) + n) : [g]));
+  }
+  return out;
+}
 
-function safeWords(w, piped, cwd, opts = {}) {
+/** Options that a search may have: alone, with a value as the next word, or joined (-rn, --glob=x). A bundle may end with -A 3 or -A3. */
+const SEARCH = {
+  rg: {
+    alone: /^(?:--(?:files|hidden|no-heading|heading|line-number|no-line-number|ignore-case|smart-case|case-sensitive|files-with-matches|files-without-match|count|count-matches|only-matching|word-regexp|fixed-strings|invert-match|with-filename|no-filename|no-messages|no-ignore|multiline|pcre2|trim|column|stats|json|sort=path|color=never)|-[niSslcwFHINoPUvx]+)$/,
+    value: /^(?:-[niSslcwFHINoPUvx]*[mABCegtTd]|--(?:glob|iglob|type|type-not|regexp|max-count|max-depth|after-context|before-context|context|sort|max-columns))$/,
+    joined: /^(?:--(?:glob|iglob|type|type-not|max-count|max-depth|after-context|before-context|context|sort|max-columns)=|-[niSslcwFHINoPUvx]*[ABCm]\d+$)/,
+    pattern: /^(?:-[niSslcwFHINoPUvx]*e|--regexp)$/,
+    only: /^(?:-[niSslcwFHINoPUvx]*g|--glob|--iglob)$/,
+    onlyJoined: /^--i?glob=/,
+    hidden: /^--hidden$/,
+  },
+  grep: {
+    alone: /^(?:--(?:color=never|line-number|recursive|ignore-case|files-with-matches|files-without-match|count|only-matching|word-regexp|fixed-strings|extended-regexp|invert-match|with-filename|no-filename|no-messages)|-[rnilLcwxvqFEPGHIhosa]+)$/,
+    value: /^(?:-[rnilLcwxvqFEPGHIhosa]*[emABC]|--(?:regexp|max-count|after-context|before-context|context|include|exclude|exclude-dir))$/,
+    joined: /^(?:--(?:include|exclude|exclude-dir|max-count|after-context|before-context|context)=|-[rnilLcwxvqFEPGHIhosa]*[ABCm]\d+$)/,
+    pattern: /^(?:-[rnilLcwxvqFEPGHIhosa]*e|--regexp)$/,
+    only: /^--include$/,
+    onlyJoined: /^--include=/,
+    hidden: null,
+  },
+};
+/** The tests of find that only choose names: with a value, and alone (never -exec, -ok, -delete, -fprint, -fls, -L). */
+const FIND_VALUE = /^-(?:i?name|i?path|i?wholename|i?regex|type|maxdepth|mindepth|size|mtime|mmin|newer)$/;
+const FIND_ALONE = /^(?:-(?:not|o|or|a|and|print|print0|empty|prune|ls)|!|\(|\))$/;
+
+/**
+ * Which files does a search with these globs look into? null: all (also when a glob is not simple). Only a glob with a
+ * plain ending counts (*.ts, *.{ts,tsx}, README.md): it says for every file name if the search opens it.
+ */
+function onlyNames(globs) {
+  const yes = globs.filter((g) => !g.startsWith("!")).flatMap((g) => expandBraces(g).split(" "));
+  if (!yes.length || !yes.every((g) => /^[\w*?-][\w.*?-]*\.[A-Za-z0-9]+$/.test(g.slice(g.lastIndexOf("/") + 1)))) return null;
+  const res = yes.map((g) => globName(g.slice(g.lastIndexOf("/") + 1)));
+  return (name) => res.some((re) => re.test(fold(name)));
+}
+
+function safeWords(w, piped, cwd, opts = {}, home = cwd) {
   const name = w[0];
   const rest = w.slice(1);
-  if (name === "pwd") return w.length === 1;
+  if (name === "pwd" || name === "true") return w.length === 1;
+  // They print their own words and read nothing (printf -v sets a variable, and it is not here).
+  if (name === "echo") return true;
+  if (name === "printf") return rest.length > 0 && !rest[0].startsWith("-");
+  if (name === "basename" || name === "dirname") return rest.length > 0 && rest.every((a) => !a.startsWith("-"));
   if (name === "ls") {
-    if (rest.every((a) => a.startsWith("-")) && closedPath(".", cwd)) return false;
+    if (rest.every((a) => a.startsWith("-")) && closedPath(".", cwd, home)) return false;
     for (const a of rest) {
       if (a.startsWith("-")) {
-        if (!/^-[aAlhF1dtrSGpR]+$/.test(a)) return false;
-      } else if (closedPath(a, cwd)) return false;
+        if (!/^-[aAlhF1dtrSGpRsikgo]+$/.test(a)) return false;
+      } else if (closedPath(a, cwd, home)) return false;
     }
     // ls -R over the home folder would list the names inside ~/.ssh and the like.
     if (rest.some((a) => /^-.*R/.test(a))) {
@@ -803,52 +1005,97 @@ function safeWords(w, piped, cwd, opts = {}) {
     }
     return true;
   }
+  // Sizes and dates of normal files: no content.
+  if (name === "du" || name === "stat" || name === "file") {
+    const flags = name === "du" ? /^-(?:[shkmac]+|d\d?)$/ : name === "file" ? /^-[bi]+$/ : /^-[xl]+$/;
+    const paths = rest.filter((a) => !flags.test(a));
+    return paths.length > 0 && paths.every((a) => !a.startsWith("-") && !closedPath(a, cwd, home) && !holdsSecretRoot(a, cwd));
+  }
+  if (name === "diff") {
+    const files = rest.filter((a) => !/^-(?:[uqbwB]+|U\d{1,3})$/.test(a));
+    return files.length === 2 && files.every((f) => !f.startsWith("-") && plainFile(f, cwd, home, opts.missing !== false));
+  }
+  // The readers of a pipe that name no file (uniq and column of a file, sort -o: refused).
+  if (piped && /^(?:sort|uniq|cut|tr|column)$/.test(name) && readsOnly(w, false)) return true;
   // (Not uniq: its second name is written.)
   if (/^(cat|head|tail|nl|wc|sed|sort)$/.test(name)) {
     let files = rest;
     if (name === "sed") {
-      if (rest[0] !== "-n" || !/^\d{1,6}(,\d{1,6})?p$/.test(rest[1] ?? "")) return false;
+      // Lines by their numbers only: a script of sed can write files and run programs.
+      if (rest[0] !== "-n" || !/^(?:(?:\d{1,6}|\$)(?:,(?:\d{1,6}|\$|\+\d{1,6}))?p)(?:;\s?(?:\d{1,6}|\$)(?:,(?:\d{1,6}|\$|\+\d{1,6}))?p){0,20}$/.test(rest[1] ?? "")) return false;
       files = rest.slice(2);
     } else {
       // Options for numbers and counts only (never tail -f, which does not end, or sort -o, which writes).
       const flags = name === "sort" ? /^-[nru]+$/ : /^(?:-[nblwcmqs]\d{0,6}|-\d{1,6}|-ba)$/;
       // A number as the next word only where it is one: for "cat -n 5" it is a file with the name 5.
       const counts = name === "head" || name === "tail";
-      files = rest.filter((a, i) => !(flags.test(a) || (counts && /^\d{1,6}$/.test(a) && /^-[nc]$/.test(rest[i - 1] ?? ""))));
+      files = rest.filter((a, i) => !(flags.test(a) || (counts && /^\+?\d{1,6}$/.test(a) && /^-[nc]$/.test(rest[i - 1] ?? ""))));
     }
     // At the end of a pipe no file is named: it reads what the safe command before it printed.
-    return (piped || files.length > 0) && files.every((f) => !f.startsWith("-") && plainFile(f, cwd));
+    return (piped || files.length > 0) && files.every((f) => !f.startsWith("-") && plainFile(f, cwd, home, opts.missing !== false));
   }
-  if (name === "rg" || name === "grep") {
-    const opt = SEARCH[name];
+  if (name === "rg" || name === "grep" || name === "egrep" || name === "fgrep") {
+    const opt = SEARCH[name === "rg" ? "rg" : "grep"];
     const names = [];
+    const globs = [];
+    const skip = [];
+    let excluded = false;
     let listing = false;
     let pattern = false;
+    let recursive = name === "rg";
+    let hidden = name !== "rg";
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i];
+      if (a === "--") {
+        names.push(...rest.slice(i + 1));
+        break;
+      }
       if (opt.value.test(a)) {
-        if (a === "-e") pattern = true;
-        if (rest[++i] === undefined) return false;
-      } else if (a.startsWith("-")) {
+        const v = rest[++i];
+        if (v === undefined) return false;
+        if (opt.pattern.test(a)) pattern = true;
+        if (opt.only.test(a)) globs.push(v);
+        if (a === "--exclude-dir") skip.push(v);
+        if (a === "--exclude" && !globs.length) excluded = true;
+        // (A glob that asks for a secret file by its name.)
+        if (/glob|clude|g$/.test(a) && !v.startsWith("!") && !/^--exclude/.test(a) && mentionsSecret(v)) return false;
+      } else if (a.startsWith("-") && a !== "-") {
         if (!opt.alone.test(a) && !opt.joined.test(a)) return false;
+        const v = a.slice(a.indexOf("=") + 1);
+        if (opt.onlyJoined.test(a)) {
+          if (!v.startsWith("!") && mentionsSecret(v)) return false;
+          globs.push(v);
+        }
+        if (a.startsWith("--exclude-dir=")) skip.push(v);
+        if (a.startsWith("--exclude=") && !globs.length) excluded = true;
         if (a === "--files") listing = true;
+        if (opt.hidden?.test(a)) hidden = true;
       } else names.push(a);
+      if (name !== "rg" && (a === "--recursive" || /^-[A-Za-z]*r/.test(a))) recursive = true;
     }
     const where = listing || pattern ? names : names.slice(1);
     if (!listing && !pattern && !names.length) return false;
-    if (piped && !where.length && !listing) return true; // it searches what the pipe brings
-    if (name === "grep" && !where.length) return false; // it would wait for input
-    return (where.length ? where : ["."]).every((p) => plainFile(p, cwd) || (isFolder(realPath(p, cwd)) && !closedPath(p, cwd) && (listing ? !holdsSecretRoot(p, cwd) : folderProblem(p, cwd) === null)));
+    // It searches what the pipe brings (grep -r does not: it takes this folder).
+    if (piped && !where.length && !listing && (name === "rg" || !recursive)) return true;
+    if (name !== "rg" && !where.length && !recursive) return false; // it would wait for input
+    // (GNU grep: with an --exclude before the first --include, it opens every other file too.)
+    const only = name !== "rg" && excluded ? null : onlyNames(globs);
+    // (A glob can open a hidden folder: rg -g '.git/**'.)
+    if (globs.some((g) => !g.startsWith("!") && /\.git/i.test(g))) hidden = true;
+    return (where.length ? where : ["."]).every(
+      (p) => plainFile(p, cwd, home, opts.missing !== false) || (isFolder(realPath(p, cwd)) && !closedPath(p, cwd, home) && (listing ? !holdsSecretRoot(p, cwd) : folderProblem(p, cwd, { only, git: hidden && !skip.includes(".git"), skip }) === null)),
+    );
   }
   if (name === "find") {
-    // Folders, then tests that only choose names (never -exec, -delete, -fprint, ...).
+    // Folders, then tests that only choose names. What it prints is names, never the text of a file.
     let i = 0;
-    while (i < rest.length && !rest[i].startsWith("-")) if (closedPath(rest[i], cwd) || holdsSecretRoot(rest[i++], cwd)) return false;
+    while (i < rest.length && !/^[-!(]/.test(rest[i])) if (closedPath(rest[i], cwd, home) || holdsSecretRoot(rest[i++], cwd)) return false;
     if (i === 0) return false;
     for (; i < rest.length; i++) {
-      if (/^-(name|iname|path|type|maxdepth|mindepth|not)$/.test(rest[i])) {
-        if (rest[i] !== "-not" && rest[++i] === undefined) return false;
-      } else if (rest[i] !== "-print") return false;
+      if (FIND_VALUE.test(rest[i])) {
+        const v = rest[++i];
+        if (v === undefined || mentionsSecret(v) || (/^-newer$/.test(rest[i - 1]) && closedPath(v, cwd, home))) return false;
+      } else if (!FIND_ALONE.test(rest[i])) return false;
     }
     return true;
   }
@@ -871,15 +1118,21 @@ function safeWords(w, piped, cwd, opts = {}) {
   return false;
 }
 
-/** A normal file that is no secret (not a device, a pipe or a system view such as /proc). */
-function plainFile(p, cwd) {
-  if (closedPath(p, cwd)) return false;
+/** What a guarded turn can do in the shell, for the agent: in a refusal, and before it starts (session-app.ts, adapters.ts). */
+export const READING_WORKS = "cat, head, tail, sed -n '1,200p', wc, ls, find, rg and grep on this project's normal files, also joined with cd, &&, ; and |. Not: git, scripts, loops, variables, or a redirect to a file.";
+
+/**
+ * A normal file that is no secret (not a device, a pipe or a system view such as /proc). One that is not there: the
+ * command says so itself (`missing`; not for OpenCode, where the guard does not know the folder of a command).
+ */
+function plainFile(p, cwd, home = cwd, missing = false) {
+  if (closedPath(p, cwd, home)) return false;
   const real = realPath(p, cwd);
   if (/^\/(proc|sys|dev)(\/|$)/.test(real)) return false;
   try {
     return lstatSync(real).isFile();
-  } catch {
-    return false;
+  } catch (e) {
+    return missing && e?.code === "ENOENT";
   }
 }
 
@@ -1203,7 +1456,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
           `peerlink guard: ${from}'s message led to this action, so it needs the user's OK. Do not retry it now: tell the user what you want to do and why. Their next prompt can allow it.`,
         );
   const secret = reason(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked. If the user wants this, they ask for it in their own turn.`);
-  const secretFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder holds secret files (.env, keys), so a search over all of it is blocked. Search a folder without secret files (for example src), or read files one by one.`);
+  const secretFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder holds secret files (.env, keys), so a search over all of it is blocked. Search a folder without secret files (for example src), or only one kind of file: rg -g '*.ts', grep -r --include='*.ts'.`);
   const bigFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder is too big to check for secret files, so a search over all of it is blocked. Search a smaller folder (for example src).`);
   const where = noProjectText(cwd);
   const outside = reason(`${needsUser.permissionDecisionReason}${where || " (This file is outside this project.)"}`);
@@ -1245,6 +1498,25 @@ export function decide(tool, input, from, cwd, turn = {}) {
     return needsUser; // invites, contacts, hooks, keys, status sharing
   }
   if (PLAIN.has(tool)) return null;
+  // First the exact list: a command that only reads normal files of this project. Each path in it was checked, so the
+  // rough checks of the text below (a search word that looks like a secret or like a program) have nothing to add; and
+  // before, they refused nearly every search: "rg word src/a.ts" counted as a search of the whole folder, with its .env.
+  if (shell && inside === null && i.run_in_background !== true && typeof i.command === "string" && turn.access !== "me") {
+    const risk = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
+    if (risk === null && onlyReads(tool, i, cwd, risk)) {
+      // ("Read only" promises an answer with no question: Claude Code could ask about "find ... && grep ...".)
+      const yes =
+        turn.access === "allowed"
+          ? approved(null, tool, i, from, cwd, shell, turn)
+          : turn.access === "read" && turn.canRewrite === true
+            ? approve(from, { permissionDecisionReason: `peerlink: the user lets ${from} read this project.` })
+            : null;
+      // Claude Code can run two commands at the same time, and a "cd .." of the first one moves the shell under the second
+      // one after its check. So the command starts in the folder that was checked (`oneShell`: only there, see main).
+      if (yes === null || turn.oneShell !== true || tool !== "Bash" || WINDOWS) return yes;
+      return { ...yes, updatedInput: { ...i, command: `cd ${shellWord(cwd)} && ${i.command.trim()}` } };
+    }
+  }
   // A file, a folder or a link named peer or peerlink: a later call could run it as peerlink's program. In every row.
   const named = shell ? makesProgramName(i.command) : WRITES.has(tool) && PROGRAM_NAME.test(lastPart(String(i.file_path ?? i.notebook_path ?? i.path ?? "").replace(/[\\/]+$/, "")));
   if (named) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot make a file, folder or link named peer or peerlink (it could stand in for peerlink). The user can make it themselves.`);
@@ -1311,17 +1583,17 @@ export function decide(tool, input, from, cwd, turn = {}) {
     // No command text to check: blocked.
     if (typeof i.command !== "string") return reason(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
     if (mentionsSecret(i.command)) return secret;
-    if (shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
+    const touches = shellSecretKind(i.command, cwd) ?? (WINDOWS ? shellSecretKind(i.command.replaceAll("\\", "/"), cwd) : null);
+    if (touches) return touches === "folder" ? secretFolder : touches === "big" ? bigFolder : secret;
     if (runsElsewhere(i, cwd)) return outsideFolder;
     if (tool === "Bash" && turn.access !== "read" && Array.isArray(turn.allowed) && turn.allowed.includes(i.command.trim())) return null;
     const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
     if (danger === "secret") return secret;
     if (danger === "always") return always;
-    // (No git in a turn after one yes either: a setting that points into the work tree can run a program. The reader.)
-    // ("Read only" promises an answer with no question: Claude Code could ask about "find ... && grep ...".)
-    if (onlyReads(tool, i, cwd, danger)) return turn.access === "read" && turn.canRewrite === true ? approve(from, { permissionDecisionReason: `peerlink: the user lets ${from} read this project.` }) : null;
+    // (What only reads ran above: the exact list. No git in it, also not in a turn after one yes: a setting that points
+    // into the work tree can run a program.)
     if (turn.access === "yes") return needsUser;
-    return reason(`${needsUser.permissionDecisionReason} ${turn.access === "read" ? "What works" : "Only reading needs no OK"}: one plain command (cat, head, sed -n '1,200p', ls, rg, find -name) on this project's normal files, without if, loops, variables or redirects.${where}`);
+    return reason(`${needsUser.permissionDecisionReason} ${turn.access === "read" ? "What works" : "Only reading needs no OK"}: ${READING_WORKS}${where}`);
   }
   // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, and every tool not listed above.
   return needsUser;
@@ -2505,7 +2777,7 @@ async function main() {
     const allowed = taint.wrote === true || outside.length ? [] : listed;
     // (canRewrite: Claude Code takes a changed command from this hook (updatedInput): the sandbox of "Always allow".)
     // (canBox: Codex with no sandbox of its own: it gets the sandbox line in the refusal and runs it itself.)
-    const turn = { exposed: taint.exposed === true, allowed, canRewrite: !isCodexHook(), canBox: taint.access === "allowed" && codexUnboxed(input), ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
+    const turn = { exposed: taint.exposed === true, allowed, canRewrite: !isCodexHook(), oneShell: !isCodexHook(), canBox: taint.access === "allowed" && codexUnboxed(input), ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     let d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     const cmd = typeof input.tool_input?.command === "string" ? input.tool_input.command.trim() : "";
@@ -2560,7 +2832,7 @@ async function guardedSubagentCall(input) {
     }
     // (The row of the turn that started it, while the helper says it holds: "It's me", "Always allow", "Read only" or a yes.)
     const access = r.access === "me" || r.access === "allowed" || r.access === "yes" || r.access === "read" ? r.access : undefined;
-    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], canRewrite: !isCodexHook(), canBox: access === "allowed" && codexUnboxed(input), ...(access ? { access } : {}) });
+    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], canRewrite: !isCodexHook(), oneShell: !isCodexHook(), canBox: access === "allowed" && codexUnboxed(input), ...(access ? { access } : {}) });
     if (!d && WRITES.has(tool) && !access) noteOutsideWrite(cwd, [input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path], typeof r.from === "string" && r.from ? r.from : "a peer");
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;

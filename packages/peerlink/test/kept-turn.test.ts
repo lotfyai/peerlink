@@ -249,13 +249,16 @@ describe("one time, also after a kill (the release gate's group D)", () => {
       const seenIds = () => Object.keys((JSON.parse(readFileSync(path.join(dHomes[1]!, "state.json"), "utf8")) as { sessions?: Record<string, { seen?: Record<string, number> }> }).sessions?.work2?.seen ?? {});
       await until(async () => seenIds().includes(id), 20_000);
       const prompt = await hook(bob2, "signal.mjs", ["UserPromptSubmit"], { prompt: "what came?" });
-      const shown = bob2.events.filter((e) => e.content === "saved, then a kill").length + (prompt.out.includes("saved, then a kill") ? 1 : 0);
-      expect(shown).toBeLessThanOrEqual(1);
       await hook(bob2, "signal.mjs", ["Stop"], {});
+      // (Kept until the end of that turn, it comes a moment after the Stop. The agent's turn starts from the line, so the
+      // test waits for the line too: a prompt with this id before it is a turn that no message started.)
+      const shown = () => bob2.events.filter((e) => e.content === "saved, then a kill").length + (prompt.out.includes("saved, then a kill") ? 1 : 0);
+      await until(async () => shown() > 0);
       await hook(bob2, "signal.mjs", ["UserPromptSubmit"], { prompt: line(id, "saved, then a kill") });
       await hook(bob2, "signal.mjs", ["Stop"], {});
       await until(async () => (await annStates(id)).includes("done"));
       expect((await annStates(id)).filter((x) => x === "done")).toHaveLength(1);
+      expect(shown()).toBe(1);
     } finally {
       await bob2.close().catch(() => {});
     }

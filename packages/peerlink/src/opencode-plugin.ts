@@ -213,7 +213,7 @@ export function guardDecision(
       // "Always allow" is this project only (the owner, 2026-12-19): a command that is not in the system's sandbox (Windows,
       // Linux for now, a rule of the person's own) waits for the person. Files still change at once.
       // (A plain command that only reads this project runs: another folder is OpenCode's own question, external_directory.)
-      if (access === "allowed" && res.every((r) => isSafeCommand(r, cwd, { git: false }))) return null;
+      if (access === "allowed" && res.every((r) => isSafeCommand(r, cwd, { git: false, missing: false }))) return null;
       if (access === "allowed") return deny(`peerlink guard: the user lets ${from} give work in this session, but a command of a contact runs here only in a sandbox, and this command has none here. Its files of this project change at once; the commands wait for you.`);
       if (res.some((r) => schedulesLater(r) || startsAgent(r, cwd) || startsDetached(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands, start a coding agent, or start a program that goes on after this turn (tmux, screen, nohup). If the user wants this, they ask for it when this turn has ended.`);
       return null;
@@ -271,6 +271,8 @@ export function guardDecision(
     case "shell":
       // No command text to check: blocked.
       if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
+      // First the exact list, as in guard.mjs decide: what only reads this project's normal files runs.
+      if (res.every((r) => isSafeCommand(r, cwd, { git: false, missing: false }))) return null;
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
       if (res.some((r) => schedulesLater(r)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later. If the user wants this, they ask for it in their own turn.`);
@@ -278,7 +280,7 @@ export function guardDecision(
       if (res.some((r) => startsAgent(r, cwd)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they ask for it in their own turn.`);
       // (No git there: the guard does not know the folder that OpenCode runs a command in, so it cannot prove what git opens. MF1.)
-      return res.length > 0 && res.every((r) => (access !== "read" && allowed.includes(r.trim())) || isSafeCommand(r, cwd, { git: false })) ? null : deny(needsUser.message + noProjectText(cwd));
+      return res.length > 0 && res.every((r) => (access !== "read" && allowed.includes(r.trim())) || isSafeCommand(r, cwd, { git: false, missing: false })) ? null : deny(needsUser.message + noProjectText(cwd));
     default: {
       if (PLAIN.has(action)) return null;
       if (action.startsWith("peerlink_")) {

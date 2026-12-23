@@ -258,6 +258,9 @@ describe("liveness", () => {
     const dora = await person("dora", "Dora", "main");
     const eli = await person("eli", "Eli", "desk");
     await connect(dora, eli, "Eli");
+    // (Eli's helper tells the server right after "accept" that Dora may see its session. It must not freeze before that:
+    // the server then says nothing about the session, and the state is "queued".)
+    await expect.poll(async () => (await dora.p.call("get_status", { contact: "Eli", session: "desk" })).data.sessions[0].status, { timeout: 15_000 }).toBe("idle");
     const pid = helperOf(eli.p);
     process.kill(pid, "SIGSTOP");
     try {
