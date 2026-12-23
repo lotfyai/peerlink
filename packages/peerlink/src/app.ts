@@ -5417,7 +5417,8 @@ export class PeerApp {
     }
     this.afterSent(t, env, r, info);
     // `hidden`: the server does not say if that session is open; its helper says it, when it takes the message.
-    const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id, r.status === "delivered") : null;
+    const there = await this.rowAt(t, r.session);
+    const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id, r.status === "delivered", there === "ask") : null;
     if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
     // No word from that session yet: it can be closed, and the server keeps nothing. It goes again (keepTrying).
     if (r.hidden && !first) (this.onTheWay.set(key, env.id), this.keepTrying(env, t.relay));
@@ -5439,11 +5440,16 @@ export class PeerApp {
     return this.describeSend(t, r, auto, await this.myRowAt(t, r.session));
   }
 
-  /** What the owner of that session chose for me there, as one sentence for the answer after a send (access.ts). */
-  private async myRowAt(t: { name: string; code: string }, session: string | null): Promise<string | null> {
+  /** The row that the owner of that session chose for me there; null: this computer does not know it. */
+  private async rowAt(t: { code: string }, session: string | null): Promise<"ask" | "read" | "always" | "me" | null> {
     const x = ((await loadState()).reachable ?? []).find((r) => r.code === t.code && r.endpoint === (session ?? "").split("~")[0]);
-    if (!x) return null;
-    return x.access === "read" ? `You can only read there: ${t.name} gets no change from you.` : x.access === "always" ? `${t.name} always allows you there.` : x.access === "me" ? "It is you there." : `${t.name} is asked first.`;
+    return !x ? null : x.access === "read" || x.access === "always" || x.access === "me" ? x.access : "ask";
+  }
+  /** The same as one sentence for the answer after a send (access.ts). */
+  private async myRowAt(t: { name: string; code: string }, session: string | null): Promise<string | null> {
+    const row = await this.rowAt(t, session);
+    if (!row) return null;
+    return row === "read" ? `You can only read there: ${t.name} gets no change from you.` : row === "always" ? `${t.name} always allows you there.` : row === "me" ? "It is you there." : `${t.name} is asked first.`;
   }
 
   /** Extension points (session-app.ts): a message with no connection waits, and goes out later. A terminal command ends, so it keeps nothing. */
@@ -5459,7 +5465,7 @@ export class PeerApp {
   protected afterRefused(_t: { code: string; name: string; relay: string }, _env: Envelope, _note: string, _info: SentInfo = {}, _unsure = false): void {}
 
   /** Extension point (receipts): what the other helper said about this message in the first moment, or null. */
-  protected async firstReceipt(_id: string, _open = false): Promise<TimelineState | null> {
+  protected async firstReceipt(_id: string, _open = false, _asks = false): Promise<TimelineState | null> {
     return null;
   }
 

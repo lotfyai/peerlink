@@ -4366,18 +4366,22 @@ export class SessionApp extends PeerApp {
    * server gave the message to an open session, so an answer comes, also from a slow computer: up to two seconds (before:
    * under one, and a message that was refused there read "Sent").
    */
-  protected override async firstReceipt(id: string, open = false): Promise<TimelineState | null> {
+  protected override async firstReceipt(id: string, open = false, asks = false): Promise<TimelineState | null> {
     // "delivered" comes first; what the session can do with it follows at once, if it knows it (queued, asks first). A
     // message that the session refuses at once (dropped: full) gets no "delivered": its first receipt says it. A session
     // whose agent waits for its person's next prompt sends nothing more for minutes: so the wait after "delivered" is short.
+    // `asks`: the owner there is asked first. Then a second word always follows ("it waits for a yes", or "too many messages
+    // wait"), and on a busy computer it needs more than that short moment: "Sent" would be wrong for a refused message.
+    // (Only an invisible person sends none: the wait ends after one second.)
     let got: TimelineState | null = null;
+    let since = 0;
     for (let i = 0; i < (open ? 40 : 16); i++) {
       const o = ((await loadState()).outgoing ?? []).find((x) => x.id === id);
       const last = o?.timeline?.at(-1)?.state;
       if (last && last !== "sent") {
-        if (last !== "delivered" || got) return last;
+        if (last !== "delivered" || (got && Date.now() - since >= (asks ? 1000 : 200))) return last;
+        if (!got) since = Date.now();
         got = last;
-        await new Promise((r) => setTimeout(r, 150));
       }
       await new Promise((r) => setTimeout(r, 50));
     }

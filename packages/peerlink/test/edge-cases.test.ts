@@ -780,6 +780,17 @@ describe("sharing", () => {
     await updateState((s) => void (s.outgoing = [{ id, to: sara.code, name: "Sara", session: "shop", at: Date.now(), timeline: [line("sent")] }] as unknown as typeof s.outgoing));
     setTimeout(() => void updateState((s) => void s.outgoing!.find((o) => o.id === id)!.timeline!.push(line("refused") as never)), 1200);
     expect(await a.firstReceipt(id, true)).toBe("refused");
+    // "delivered" came at once from the server, and the refusal 0.7 seconds later (a busy computer): who is asked first
+    // always answers, so the sender waits for it. For another row "delivered" is the answer after a short moment.
+    const late = async (asks: boolean) => {
+      const m = ulid();
+      await updateState((s) => void (s.outgoing = [{ id: m, to: sara.code, name: "Sara", session: "shop", at: Date.now(), timeline: [line("sent"), { state: "delivered", at: Date.now() }] }] as unknown as typeof s.outgoing));
+      const t = setTimeout(() => void updateState((s) => void s.outgoing!.find((o) => o.id === m)?.timeline!.push(line("refused") as never)), 700);
+      const got = await a.firstReceipt(m, true, asks);
+      clearTimeout(t);
+      return got;
+    };
+    expect([await late(true), await late(false)]).toEqual(["refused", "delivered"]);
     // Not sure that it is open: the short wait, as before.
     const from = Date.now();
     expect(await a.firstReceipt(ulid())).toBeNull();
