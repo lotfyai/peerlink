@@ -70,7 +70,7 @@ describe("the row (access.ts)", () => {
     expect(m("read")).toContain("sara read only");
     expect(m("write")).not.toMatch(/read|always|is you/);
     const text = wrapForAgent("change the color", { kind: "peer", from_name: "sara", from_code: keys.code, msg_id: "01ABCDEFGH", access: "read", row: "read" });
-    expect(text).toMatch(/^\[peerlink\] Your user's own setting for this session: sara has "Read only" here\. /);
+    expect(text).toMatch(/^\[peerlink\] Your user's own setting for this session: sara has "Read only" here\. .*In the shell these work: cat, head, /);
     expect(wrapForAgent("x", { kind: "peer", from_name: "mostafa", from_code: "mcp:abc", msg_id: "01ABCDEFGH", access: "read", row: "read" })).not.toMatch(/do it at once in this session's folder/);
   });
 });
@@ -281,11 +281,12 @@ describe("a session that is shared read only", () => {
     expect(e.meta).toMatchObject({ access: "read", row: "read" });
     const t = await starts(shop, e);
     expect(t).toMatchObject({ tainted: true, access: "read" });
-    expect(t.context).toMatch(/^peerlink, your user's own setting for this session: Sara has "Read only" here\. .*Change nothing/);
+    expect(t.context).toMatch(/^peerlink, your user's own setting for this session: Sara has "Read only" here\. .*In the shell these work: cat, head, .*Not: git, scripts, loops, .*Change nothing/);
     const looked = guardSays("Read", { file_path: path.join(dirOf(omar, "shop"), "a.ts") });
     expect([looked, guardWhy]).toEqual(["allow", ""]);
     expect(change()).toBe("deny");
     expect(guardSays("Bash", { command: "npm test" })).toBe("deny");
+    expect(guardSays("Bash", { command: `cd ${dirOf(omar, "shop")} && cat a.ts 2>/dev/null; echo "--- done"` })).toBe("allow");
     const back = await shop.call("reply", { msg_id: e.meta.msg_id, text: "a is 1" });
     expect([back.isError, back.data.status === "needs_confirmation"]).toEqual([false, false]);
     await saraApp.waitEvent((x) => x.content.includes("a is 1"));

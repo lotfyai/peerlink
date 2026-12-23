@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.10
+
+- **Read only: the agent can read and search without red refusals.** In a turn of Read only (and of Ask first), peerlink's guard refused most normal reading commands, for example `rg -n price src/a.ts` ("secret files are blocked") and `cd api && cat a.ts b.ts`. Two causes: a search counted as a search of the whole folder, with its `.env`, also when it named its files; and the list of allowed commands was too short. Now the guard reads the whole line, checks each file and folder in it, and lets it run when it only reads this project: `cat`, `head`, `tail`, `sed -n`, `wc`, `ls`, `find`, `rg`, `grep`, `diff`, `du`, `stat`, `echo`, with `cd`, `&&`, `||`, `;`, `|` and `2>/dev/null`. The same for Claude Code, Codex, OpenCode and Antigravity.
+- **A search over a folder with a `.env` runs when it is limited to one kind of file:** `rg price -g '*.ts'`, `grep -rn price . --include='*.ts'`. Without a limit it stays refused, and the refusal says the real reason and what to type.
+- **The agent knows before it starts what works in the shell**, in the words of the turn.
+- Still refused in these turns, as before: git, scripts, loops, variables, programs, every write, every file outside the project, and secret files.
+- **Security: a repository's `config` with a password in it is a secret file** (`https://name:token@host` in `.git/config`). Before, a turn from outside could read it.
+- **Security: `..` behind a linked folder is followed as the system does it.** In a project with a link to a folder, `grep -r x docs/link/..` searched the folder above the link's target, and the guard had checked the folder above the link. Now such a path is refused in turns from outside.
+- **Up to 50 open sessions for one person** (a change of the server, 2026-12-23: every version has it at once). Every open agent window counts, also one that you never shared. Before, the limit was 10, and the window that you wanted to use could stay offline.
+
 ## 0.3.9
 
 - **A chat app that you named is in the share list at once.** After `/peer mcp start mostafa`, `/peer share` shows `mostafa` ("not connected yet") before Mostafa opens the link, and you choose what they can do: `/peer share mostafa read only`. Several names, several sessions, each with its own permission. It holds from the moment they connect. Before, only connected chat apps were in the list, so a name that you had just made was nowhere to choose.
@@ -12,7 +22,6 @@
 - **The sign-in page** says every session that the chat app gets, with changes that you made after you sent the link.
 - `/peer share` also shows who has the session already, last in the list, so you can change their permission there.
 - A message that is refused because too many wait there says "Not delivered", also when the other computer is busy. Before, it could say "Sent" first.
-- **Up to 50 open sessions for one person** (a change of the server, 2026-12-23: every version has it at once). Every open agent window counts, also one that you never shared. Before, the limit was 10, and the window that you wanted to use could stay offline.
 - **Security: `share <name> ask first` is a line that takes access away only when that name has the session.** While a message of a sender with Always allow or It's me runs, a program of that turn could type this line for a contact with no access, and the contact got Ask first. Now it is held back like every line that opens a session.
 
 ## 0.3.8
