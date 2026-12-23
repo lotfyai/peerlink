@@ -191,8 +191,11 @@ describe("connect one time, share a session of each agent", () => {
       const own = await p.callInTurn("mcp start it's me");
       await ends(p);
       if (kind === "opencode") {
-        // OpenCode has no place that only the person reads: its model reads every answer. So no row comes with an address there.
-        expect([own.data.status, own.text.includes("In OpenCode the agent reads the address"), ADDRESS.test(JSON.stringify(own))]).toEqual(["not_done", true, false]);
+        // OpenCode has no place that only the person reads: its model reads every answer. So no row hangs on an address there:
+        // it is only kept, and the person says it once more after the sign-in (0.3.9; before: refused).
+        expect([own.text.includes("read this link, so you say your choice once more after the sign-in"), ADDRESS.test(own.text)]).toEqual([true, true]);
+        const file = JSON.parse(await fs.readFile(path.join(home, "chat.json"), "utf8")) as { apps: Record<string, { key: string; seen?: 1; first?: unknown; also?: unknown; wants?: Array<{ row: string }> }> };
+        expect(Object.values(file.apps).filter((a) => !a.key).map((a) => [a.seen, a.first, a.also, a.wants?.map((x) => x.row)])).toEqual([[1, undefined, undefined, ["me"]]]);
         await prompt(p, "peerlink mcp start");
         expect((await p.callInTurn("mcp start")).text).toContain("Add peerlink in your chat app");
         await ends(p);

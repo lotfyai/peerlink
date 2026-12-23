@@ -1360,6 +1360,7 @@ export class MailboxBase extends DurableObject<Env> {
         return { ok: true };
       }
       case "mcp_open":
+      case "mcp_first":
       case "mcp_close":
       case "mcp_list":
       case "mcp_app_off":

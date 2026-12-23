@@ -16,7 +16,8 @@
 import { chatFolder, chatKeyHash, chatNameTag, fromB64, lockChatName, type ChatRow } from "@peerlink/protocol";
 import { ROW_TEXT, accessOfMessage, grantOf, keyMark, rowLabel, rowWords, isGrantRow, type Grant, type GrantRow } from "./access.ts";
 import { UserError, nameMatches } from "./app.ts";
-import { chatApps, chatCode, usedChat, type Connected } from "./chat-store.ts";
+import { chatApps, chatCode, chosenFor, endedChat, isWaiting, noteNames, usedChat, waitingChats, type Connected, type Waiting } from "./chat-store.ts";
+import { chooseHere, chosenNow, chosenSay, waitingHere } from "./chat-wait.ts";
 import { allEndpoints, endpointById, folderGone, isEndpointId, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { normalizeName } from "./names.ts";
 import { shareWish } from "./wish.ts";
@@ -303,9 +304,8 @@ export function sharedSay(name: string, row: ChatRow, later = false, closed: "op
 export const CHAT_RISK = "Always allow and It's me also run what the chat's model sends by itself.";
 
 /** The rows as one list, with the words for a chat app: the person chooses (a row number, or the list of the agent). */
-export function rowChoice(session: string, names: string[]): Record<string, unknown> {
+export function rowChoice(session: string, names: string[], then: (row: ChatRow) => string = (row) => `share ${names.join(", ")} ${rowLabel(row).toLowerCase()}`): Record<string, unknown> {
   const question = `How can ${and(names)} use "${session}"?`;
-  const who = names.join(", ");
   return {
     say: `${question}\n\n  ${CHAT_RISK}`,
     choose: {
@@ -313,10 +313,10 @@ export function rowChoice(session: string, names: string[]): Record<string, unkn
       multi: false,
       options: [
         { label: ROW_TEXT.notNow, then: "not now share" },
-        { label: ROW_TEXT.ask, then: `share ${who} ask first` },
-        { label: ROW_TEXT.read, then: `share ${who} read only` },
-        { label: ROW_TEXT.always, then: `share ${who} always allow` },
-        { label: ROW_TEXT.meChat, then: `share ${who} it's me` },
+        { label: ROW_TEXT.ask, then: then("ask") },
+        { label: ROW_TEXT.read, then: then("read") },
+        { label: ROW_TEXT.always, then: then("always") },
+        { label: ROW_TEXT.meChat, then: then("me") },
       ],
     },
   };
@@ -330,6 +330,11 @@ const rowQuestion = (name: string, session: string, row: ChatRow): string =>
       : row === "me"
         ? `Is ${name} you in "${session}"? Its messages then run as your own prompts.`
         : `Share "${session}" with ${name}? Each of its messages waits for your yes.`;
+
+/** The words beside the name of a chat app that did not sign in yet, in every list. */
+export const NOT_YET = "not connected yet";
+/** A chat app in a numbered list, as the list of Claude Code has it: its name, and what it is. */
+export const chatLabel = (a: Connected | Waiting): string => `${a.name}   chat app${isWaiting(a) ? `, ${NOT_YET}` : ""}`;
 
 export const NONE_CONNECTED = (): string => answer(failed("No chat app is connected yet"), { next: step("connect one", cmd("mcp start <name>")) });
 
@@ -362,14 +367,16 @@ export async function withChatHint(hint: string | null, run: () => Promise<Recor
 }
 
 interface Named {
-  /** The chat apps that the words name. */
-  apps: Connected[];
+  /** The chat apps that the words name: connected, or a name whose link waits for its sign-in. */
+  apps: Array<Connected | Waiting>;
   /** The other names of the line (people, own sessions): the code for people takes them. */
   rest: string[];
   /** A name that means a chat app, and no such chat app is connected. */
   missing: string | null;
   /** A name that a contact and a chat app have both: nobody is chosen. */
   both: string | null;
+  /** A name whose link ended with no sign-in. */
+  ended: string | null;
 }
 
 /**
@@ -378,9 +385,11 @@ interface Named {
  * nothing has: `missing`.
  */
 async function named(app: SessionApp, words: string): Promise<Named> {
-  const apps = usedChat() ? await chatApps() : [];
+  const connected = usedChat() ? await chatApps() : [];
+  const waiting = await waitingChats();
+  const apps: Array<Connected | Waiting> = [...connected, ...waiting];
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
-  const out: Named = { apps: [], rest: [], missing: null, both: null };
+  const out: Named = { apps: [], rest: [], missing: null, both: null, ended: null };
   const whole = words.trim();
   // (A chat app's name has a space in it: the whole line first, then its parts.)
   const parts = apps.some((a) => normalizeName(a.name) === normalizeName(whole)) ? [whole] : whole.split(/\s*,\s*|\s+and\s+/i).map((p) => p.trim()).filter(Boolean);
@@ -389,7 +398,7 @@ async function named(app: SessionApp, words: string): Promise<Named> {
     const exact = apps.filter((a) => normalizeName(a.name) === n);
     // (A person can come later with the name that a connection has: never guess who is meant.)
     if (exact.length && nameMatches(contacts, part).exact.length) out.both = exact[0]!.name;
-    if (exact.length === 1) {
+    if (exact.length) {
       out.apps.push(exact[0]!);
       continue;
     }
@@ -402,14 +411,20 @@ async function named(app: SessionApp, words: string): Promise<Named> {
     // whose name has it; none: the answer that says how to connect one (the real-model check: "share gpt" found nothing).
     if (/^(?:chat ?gpt|gpt|openai|claude(?: ?ai)?|gemini|copilot)$/.test(n)) {
       const key = n.replace(/\s+/g, "").replace(/^chatgpt$|^openai$/, "gpt").replace(/^claudeai$/, "claude");
-      const hits = apps.filter((a) => normalizeName(a.name).replace(/\s+/g, "").includes(key));
+      const hits = connected.filter((a) => normalizeName(a.name).replace(/\s+/g, "").includes(key));
       if (hits.length === 1) out.apps.push(hits[0]!);
       else out.missing = part;
       continue;
     }
     if (n === "chat" || n === "mcp" || n === "chat app") {
-      if (apps.length === 1) out.apps.push(apps[0]!);
+      const one = connected.length ? connected : waiting;
+      if (one.length === 1) out.apps.push(one[0]!);
       else out.missing = part;
+      continue;
+    }
+    const ended = await endedChat(n);
+    if (ended) {
+      out.ended = ended;
       continue;
     }
     if (/(?:^| )chat(?:[ -]\d+)?$/.test(n)) out.missing = part;
@@ -418,8 +433,10 @@ async function named(app: SessionApp, words: string): Promise<Named> {
   return out;
 }
 
-const notConnected = (said: string, apps: Connected[], changed: string): string =>
-  !apps.length
+const notConnected = (said: string, apps: Connected[], waiting: Waiting[], changed: string): string =>
+  waiting.length
+    ? answer(failed(/^(?:chat|mcp|chat app)$/.test(normalizeName(said)) ? "Which chat app?" : `No chat app has the name ${said}`), { notes: [`${changed} Their names: ${and([...apps, ...waiting].map((a) => a.name))}.`], next: step("connect one more", cmd("mcp start <name>")) })
+    : !apps.length
     ? NONE_CONNECTED()
     : /^(?:chat|mcp|chat app)$/.test(normalizeName(said))
       ? answer(`${apps.length} chat apps are connected`, { notes: [`${changed} Type the name of one: ${and(apps.map((a) => a.name))}.`] })
@@ -437,49 +454,41 @@ export interface ChatWords {
  * Null: the line names none, and the code for people handles all of it. `typed`: the person typed the line themselves.
  */
 export async function chatWords(app: SessionApp, first: string, rest: string, typed: boolean, rawRest = rest): Promise<ChatWords | null> {
+  if (first === "block" || first === "remove" || first === "ask") return notAContact(app, first, rest);
   if (first !== "share" && first !== "unshare" && first !== "message") return null;
   if (first === "message") return writeFirst(app, rawRest);
   const inSession = isEndpointId(app.session);
   const ep = inSession ? await endpointById(app.session) : null;
+  // (A window with an older peerlink writes chat.json too, and not the names that wait: the lists get them here.)
+  await noteNames().catch(() => {});
   const apps = usedChat() ? await chatApps() : [];
+  const waiting = await waitingChats();
   // No name: one list, the contacts first, then the chat apps with the words "chat app".
   if (!rest.trim() || /^again$/i.test(rest.trim())) {
-    if (!ep || !apps.length) return null;
+    if (!ep || !(apps.length || waiting.length)) return null;
     const contacts = (await loadContacts()).filter((c) => !c.blocked);
     if (first === "unshare") {
-      const mine = apps.filter((a) => ep.chats?.includes(a.id));
+      const mine = [...apps.filter((a) => ep.chats?.includes(a.id)), ...(await waitingHere(ep.id)).map((w) => w.a)];
       if (!mine.length) return null;
       const people = contacts.filter((c) => ep.shares.some((code) => isPerson(c, code)));
       const question = "Stop sharing this session with whom?";
-      return { rest: "", result: { say: question, choose: { question, multi: false, options: [...people.slice(0, 14).map((c) => ({ label: c.name, then: `unshare ${c.name.toLowerCase()}` })), ...mine.map((a) => ({ label: `${a.name}   chat app`, then: `unshare ${a.name}` }))] } } };
+      return { rest: "", result: { say: question, choose: { question, multi: false, options: [...people.slice(0, Math.max(0, 19 - mine.length)).map((c) => ({ label: c.name, then: `unshare ${c.name.toLowerCase()}` })), ...mine.map((a) => ({ label: chatLabel(a), then: `unshare ${a.name}` }))] } } };
     }
     // ("share" with no name: command.ts makes the one list, with the chat apps in it.)
     return null;
   }
   const said = first === "share" ? rowWords(rest) : { names: rest.trim(), row: null };
   const n = await named(app, said.names);
+  if (n.ended && !n.apps.length) return { rest: "", result: { status: "not_done", say: answer(failed(`The link of ${n.ended} ended`), { notes: ["Nobody used it in 24 hours. Nothing was changed."], next: step("make a new one", cmd(`mcp start ${n.ended}`)) }) } };
   if (!n.apps.length && !n.missing) return null;
   if (n.both) return { rest: "", result: { status: "not_done", say: answer(failed(`${n.both} is a contact and also a chat app`), { notes: ["Nothing was changed. Give the chat app another name."], next: step("rename it", cmd(`mcp rename ${n.both} <new name>`)) }) } };
   const back = n.rest.length ? `${n.rest.join(", ")}${said.row ? ` ${rowLabel(said.row).toLowerCase()}` : ""}` : "";
-  if (n.missing && !n.apps.length) return { rest: back, result: { say: notConnected(n.missing, apps, first === "share" ? "Nothing was shared." : "Nothing was changed.") } };
+  if (n.missing && !n.apps.length) return { rest: back, result: { say: notConnected(n.missing, apps, waiting, first === "share" ? "Nothing was shared." : "Nothing was changed.") } };
 
   if (first === "unshare") {
-    const a = n.apps[0]!;
-    // In a terminal: the share ends in every session, open or closed. This is the way to take a closed session out of the chat app's list.
-    if (!ep) {
-      const reached = (await reachOf(a)).map((r) => r.name);
-      const sessions = (await allEndpoints()).filter((e) => e.chats?.includes(a.id));
-      for (const e of sessions) await unshareChat(app, a, e.id);
-      return { rest: back, result: { say: reached.length ? answer(done(`${a.name} cannot write to ${and(reached)} any more`), { notes: ["It reaches no session now."], next: step("disconnect it too", cmd(`mcp stop ${a.name}`)) }) : `${a.name} could not write to a session of yours anyway` } };
-    }
-    const had = await unshareChat(app, a);
-    const still = (await reachOf(a)).map((r) => r.name);
-    return {
-      rest: back,
-      result: {
-        say: had ? answer(done(`${a.name} cannot write to this session any more`), { notes: [still.length ? `It still reaches ${and(still)}.` : "It reaches no session now."], next: step("disconnect it everywhere", cmd(`mcp stop ${a.name}`)) }) : `${a.name} could not write to this session anyway`,
-      },
-    };
+    const says: string[] = [];
+    for (const a of n.apps) says.push(await unshareOne(app, a, ep));
+    return { rest: back, result: { say: says.join("\n\n") } };
   }
 
   // share
@@ -496,7 +505,21 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
   const run = async (): Promise<Record<string, unknown>> => {
     const lines: string[] = [];
     for (const a of n.apps) {
-      const r = await shareChat(app, a, row);
+      let c = a;
+      if (isWaiting(c)) {
+        if (await chooseHere(app, c, ep.id, row)) {
+          lines.push(chosenSay(c, row));
+          continue;
+        }
+        // (It signed in at this very moment: then it is a connected one. Else its link ended.)
+        const now = (await chatApps()).find((x) => x.id === a.id);
+        if (!now) {
+          lines.push(answer(failed(`The link of ${a.name} ended`), { notes: ["Nothing was shared."], next: step("make a new one", cmd(`mcp start ${a.name}`)) }));
+          continue;
+        }
+        c = now;
+      }
+      const r = await shareChat(app, c, row);
       if (r.full) lines.push(answer(failed(`${a.name} reaches 50 sessions, the most`), { notes: ["Nothing was shared."], next: step("end one, type in it", cmd(`unshare ${a.name}`)) }));
       else if (r.gone) lines.push(answer(failed(`${a.name} is not connected any more`), { notes: ["Nothing was shared."], next: step("connect a chat app", cmd("mcp start <name>")) }));
       else lines.push(sharedSay(a.name, row, !r.told, (await serviceHolds(app)) ? "opens" : "ends"));
@@ -506,12 +529,47 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
   // The agent called this: a share, and a strong row, are the person's own choice. Back to "Ask first" takes something away: no question.
   // The wish carries the row of the call, made by the same function as for a person (shareWish): a strong row runs with no
   // question only when the person's own prompt said that row (M4 of the sixth review).
-  const taking = row === "ask" && n.apps.every((a) => ep.chats?.includes(a.id));
+  const taking = row === "ask" && n.apps.every((a) => (isWaiting(a) ? chosenFor(a).some((s) => s.session === ep.id) : ep.chats?.includes(a.id)));
   // An agent that does not tell peerlink what the person types: nobody can check who chooses a strong row there.
   if (!typed && row !== "ask" && !app.seesPrompts())
     throw new UserError(answer(failed("Nothing was shared"), { notes: ["In this agent, peerlink cannot be sure who chooses this row."], next: step("share with Ask first", cmd(`share with ${names[0]} ask first`)) }));
   const result = typed || taking ? await run() : await app.whenAsked({ what: n.apps.map((a) => rowQuestion(a.name, ep.name, row)).join(" "), shows: [...names, ep.name], wish: shareWish(names, row) }, run);
   return { rest: back, result };
+}
+
+/** "unshare <chat app>": in a session its share ends there; in a terminal it ends in every session, open or closed. */
+async function unshareOne(app: SessionApp, a: Connected | Waiting, ep: Endpoint | null): Promise<string> {
+  if (isWaiting(a)) {
+    const had = (await chosenNow(a)).filter((s) => !ep || s.session === ep.id);
+    for (const s of had) await chooseHere(app, a, s.session, null);
+    if (!had.length) return answer(`${a.name} gets nothing ${ep ? "in this session" : "in your sessions"} anyway`, { notes: [`It is ${NOT_YET}.`] });
+    return answer(done(`${a.name} gets nothing ${ep ? "in this session" : `in ${and(had.map((s) => s.name))}`} any more`), { notes: [`It is ${NOT_YET}, and its link still works.`], next: step("end the link too", cmd(`mcp stop ${a.name}`)) });
+  }
+  // In a terminal: this is the way to take a closed session out of the chat app's list.
+  if (!ep) {
+    const reached = (await reachOf(a)).map((r) => r.name);
+    const sessions = (await allEndpoints()).filter((e) => e.chats?.includes(a.id));
+    for (const e of sessions) await unshareChat(app, a, e.id);
+    return reached.length ? answer(done(`${a.name} cannot write to ${and(reached)} any more`), { notes: ["It reaches no session now."], next: step("disconnect it too", cmd(`mcp stop ${a.name}`)) }) : `${a.name} could not write to a session of yours anyway`;
+  }
+  const had = await unshareChat(app, a);
+  const still = (await reachOf(a)).map((r) => r.name);
+  return had ? answer(done(`${a.name} cannot write to this session any more`), { notes: [still.length ? `It still reaches ${and(still)}.` : "It reaches no session now."], next: step("disconnect it everywhere", cmd(`mcp stop ${a.name}`)) }) : `${a.name} could not write to this session anyway`;
+}
+
+/** "block mostafa", "remove mostafa", "ask mostafa for access", and mostafa is no contact but a chat app: what does it here. */
+async function notAContact(app: SessionApp, first: "block" | "remove" | "ask", rest: string): Promise<ChatWords | null> {
+  const n = normalizeName(rest.replace(/\s+for\s+access$/i, ""));
+  if (!n || !usedChat() || nameMatches(await loadContacts(), n).exact.length) return null;
+  const a = [...(await chatApps()), ...(await waitingChats())].find((x) => normalizeName(x.name) === n);
+  if (!a || (first === "ask" && (await app.localLink(rest).catch(() => null)))) return null;
+  return {
+    rest: "",
+    result: {
+      status: "not_done",
+      say: answer(failed(`${a.name} is a chat app, not a contact`), { notes: ["Nothing was changed."], next: first === "ask" ? step("share this session with it", cmd(`share ${a.name}`)) : step("disconnect it everywhere", cmd(`mcp stop ${a.name}`)) }),
+    },
+  };
 }
 
 /** "message claude chat: the build is done": the session writes first. Only from a session that is shared with that chat app. */
@@ -522,6 +580,7 @@ async function writeFirst(app: SessionApp, raw: string): Promise<ChatWords | nul
   if (n.apps.length !== 1 || n.rest.length || n.both) return null;
   const a = n.apps[0]!;
   app.assertUserTurn(`a message to ${a.name}`);
+  if (isWaiting(a)) return { rest: "", result: { status: "not_done", say: answer(failed("Not sent"), { notes: [`${a.name} is ${NOT_YET}.`], next: step("see its link again", cmd(`mcp start ${a.name}`)) }) } };
   const text = m[2]!.trim();
   const ep = isEndpointId(app.session) ? await endpointById(app.session) : null;
   const here = ep?.chats?.includes(a.id) ? await chatTagHere(ep.id, a) : null;
@@ -535,12 +594,13 @@ async function writeFirst(app: SessionApp, raw: string): Promise<ChatWords | nul
 export async function chatStatusOf(session: string): Promise<string[]> {
   if (!usedChat()) return [];
   const e = await endpointById(session);
-  if (!e?.chats?.length) return [];
+  if (!e) return [];
   const apps = await chatApps();
-  return e.chats.flatMap((id) => {
+  const open = (e.chats ?? []).flatMap((id) => {
     const a = apps.find((x) => x.id === id);
     return a ? [`${a.name} (${rowLabel(chatRowOf(e, a)).toLowerCase()})`] : [];
   });
+  return [...open, ...(await waitingHere(session)).map((w) => `${w.a.name} (${rowLabel(w.row).toLowerCase()}, ${NOT_YET})`)];
 }
 
 /** The names of the chat apps that each session is shared with: session id -> names. */
@@ -549,7 +609,7 @@ export async function chatsBySession(): Promise<Map<string, string[]>> {
   if (!usedChat()) return out;
   const apps = await chatApps();
   for (const e of await allEndpoints()) {
-    const names = (e.chats ?? []).flatMap((id) => apps.find((a) => a.id === id)?.name ?? []);
+    const names = [...(e.chats ?? []).flatMap((id) => apps.find((a) => a.id === id)?.name ?? []), ...(await waitingHere(e.id)).map((w) => `${w.a.name} (${NOT_YET})`)];
     if (names.length && !e.parked) out.set(e.id, names);
   }
   return out;
@@ -565,7 +625,7 @@ export async function chatLine(session: string): Promise<string | null> {
 
 /** A new conversation in a folder: the last one there was shared with these chat apps (their ids), and this one is shared with nobody. */
 export async function chatNewsLine(ids: string[], short: boolean): Promise<string[]> {
-  const apps = usedChat() ? (await chatApps()).filter((a) => ids.includes(a.id)) : [];
+  const apps = usedChat() ? [...(await chatApps()), ...(await waitingChats())].filter((a) => ids.includes(a.id)) : [];
   if (!apps.length) return [];
   const one = apps[0]!.name;
   return [short ? `new session, shared with nobody. To share it: ${cmd(`share with ${one}`)}` : `This new session is shared with nobody. To share it: ${cmd(`share with ${one}`)}`];

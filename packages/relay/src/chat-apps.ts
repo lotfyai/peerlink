@@ -221,6 +221,8 @@ export class ChatApps {
         // Worker (v 3, M5 of the sixth review). It hears that it must update, and changes nothing.)
         if (args.v !== CHAT_PROTOCOL || typeof args.app !== "string") throw new RelayError(409, "old_helper", OLD_HELPER);
         return this.open(arg(args.app, "app", CHAT_APP_RE), arg(args.hash, "hash", HASH), arg(args.session, "session", SESSION), args.first === undefined ? "" : arg(args.first, "first", B64, 800), Array.isArray(args.keep) ? args.keep.slice(0, 20).map(String) : []);
+      case "mcp_first":
+        return this.setFirst(arg(args.app, "app", CHAT_APP_RE), args.first === "" ? "" : arg(args.first, "first", B64, 800));
       case "mcp_close":
         if (typeof args.app !== "string") return { ok: true, was_open: false };
         return { ok: true, was_open: await this.drop(arg(args.app, "app", CHAT_APP_RE)) };
@@ -267,6 +269,16 @@ export class ChatApps {
     await this.h.wake();
     // (`v`: a helper of this version knows by it that this relay has one address for each chat app, and not one for each session.)
     return { ok: true, chat: this.h.chatUrl, until, v: CHAT_PROTOCOL };
+  }
+
+  /**
+   * The owner chose what a waiting app gets, or gave it another name, before it signed in: the page of the sign-in says it.
+   * (Locked with the address, as at the start: this server cannot read it. The computer decides what the app gets.)
+   */
+  private setFirst(app: string, first: string): { ok: true; waits: boolean } {
+    const a = this.sql.exec<AppRow>("SELECT * FROM chat_apps WHERE app = ? AND key_hash = ''", app).toArray()[0];
+    if (a && a.first !== first) this.sql.exec("UPDATE chat_apps SET first = ? WHERE app = ?", first, app);
+    return { ok: true, waits: a !== undefined };
   }
 
   private async free(hash: string): Promise<void> {

@@ -252,6 +252,8 @@ const CHAT_ROWS: readonly unknown[] = ["ask", "read", "always", "me"];
 export interface ChatFirst {
   session: string;
   row: ChatRow;
+  /** How many more sessions the app gets at its sign-in (the person chose them while the address waited). */
+  more?: number;
 }
 /** `name`: what the person called this connection ("peerlink mcp start mostafa"): the sign-in page says it. */
 export const lockChatFirst = (addr: string, f: Partial<ChatFirst> & { name?: string }): string => lockForPage(addr, JSON.stringify(f));
@@ -265,7 +267,9 @@ const lockedWords = (addr: string, box: string): (Partial<ChatFirst> & { name?: 
 };
 export function openChatFirst(addr: string, box: string): ChatFirst | null {
   const f = lockedWords(addr, box);
-  return f && typeof f.session === "string" && CHAT_ROWS.includes(f.row) ? { session: f.session.slice(0, 40), row: f.row as ChatRow } : null;
+  if (!f || typeof f.session !== "string" || !CHAT_ROWS.includes(f.row)) return null;
+  const more = Number.isInteger(f.more) && f.more! > 0 ? Math.min(f.more!, 99) : 0;
+  return { session: f.session.slice(0, 40), row: f.row as ChatRow, ...(more ? { more } : {}) };
 }
 /** The name that the person gave to this connection, or null (then its name comes from the app's host). */
 export function openCalledName(addr: string, box: string): string | null {

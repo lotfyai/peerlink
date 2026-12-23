@@ -11,6 +11,8 @@ const NEED = {
   name: "Type the new name, then press Enter.",
   /** A chat app is mostly the one of another person: its connection gets their name. */
   app: "Whose chat app? Type a name, for example mostafa. Enter alone: your own.",
+  /** (The same question over a list of the names that exist.) */
+  apps: "Whose chat app? Choose a name, or type a new one:",
   /** (A command whose list of names opens next; shown only where that list has no rows.) */
   who: "Type a name, then press Enter.",
 };
@@ -59,14 +61,14 @@ export const SLASH = {
 
 /**
  * Who else a session can open to, in the list of "share with": the row writes the line that does what its words say.
- * "a chat app": connect one first ("mcp start", the same line as the row of the hook's share list, command.ts shareList);
- * it gets no session until one is shared with it, and its row says so. A chat app that is connected already has a row of
- * its own ("share <name>").
+ * "a chat app": a new one, on the way of this share ("share a chat app mostafa", the same line as the row of the hook's
+ * share list, command.ts shareList): its name, its permission, then its link. A chat app that has a name already, connected
+ * or not yet, has a row of its own ("share <name>").
  * "a webhook": a webhook that wakes this session ("webhook start", the same as "share webhook"); its list of services
  * opens next. `word`: a contact with this name has the row of its own (the line "share <word>" is that contact).
  */
 const OTHERS = [
-  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start ", about: "Claude, ChatGPT: connect it, then share", need: NEED.app },
+  { text: "a chat app", more: "another chat app", word: "mcp", line: "share a chat app ", about: "Claude, ChatGPT: a name, then what it can do", need: NEED.app },
   { text: "a webhook", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script wakes this session" },
 ];
 
@@ -94,7 +96,7 @@ const SERVICES = [
  */
 export function needOf(line) {
   const words = low(line).trim();
-  if (words === "mcp start") return NEED.app;
+  if (words === "mcp start" || words === "share a chat app") return NEED.app;
   const service = /^webhook start (\S+)$/.exec(words)?.[1];
   return SERVICES.find(([text]) => text === service)?.[2] ?? null;
 }
@@ -151,7 +153,13 @@ export function namesFrom({ contacts, state, endpoints, here }) {
     // The connected chat apps (state.json has their names, and no key): senders like contacts, with the words "chat app".
     chats: list(state?.chat_apps)
       .filter((a) => a && typeof a.id === "string" && typeof a.name === "string")
-      .map((a) => ({ name: low(a.name), shared: me ? list(me.chats).includes(a.id) : ends.some((e) => list(e.chats).includes(a.id)) })),
+      .map((a) => ({ name: low(a.name), shared: me ? list(me.chats).includes(a.id) : ends.some((e) => list(e.chats).includes(a.id)) }))
+      // A name whose link waits for its sign-in ("mcp start mostafa"): it can get this session, and lose it, like a connected one.
+      .concat(
+        list(state?.chat_waits)
+          .filter((a) => a && typeof a.name === "string" && Number(a.until) > Date.now())
+          .map((a) => ({ name: low(a.name), waits: true, shared: me ? list(a.sessions).includes(me.id) : list(a.sessions).length > 0 })),
+      ),
     // This session, for the home screen: its name, who can write to it, and what waits in it.
     me: me ? { id: me.id, name: String(me.name), shared: people.filter((c) => !c.blocked && list(me.shares).includes(c.code)).map((c) => c.name) } : null,
     waits: list(state?.held).filter((h) => h?.session === here && h.meta?.kind !== "system").map((h) => String(h.meta?.from_name ?? h.name ?? "")),
@@ -181,7 +189,7 @@ export function homeRows(names, states = new Map()) {
       // the person sends it with Enter. Its words say so.)
       names.waits?.length ? { text: "Ask the agent to read what waits", go: null, say: "read my peerlink messages" } : null,
       people.length ? { text: "Reply", go: "reply " } : null,
-      people.some((c) => !c.shared) ? { text: "Share this session", go: "share " } : null,
+      people.length || list(names.chats).length ? { text: "Share this session", go: "share " } : null,
       { text: "Invite a person", go: "invite" },
       { text: "Accept an invite", go: "accept ", need: NEED.link },
       { text: "All commands", all: true },
@@ -212,7 +220,9 @@ export function complete(before, names, { terminal = false } = {}) {
   let rest = m[2];
   const people = names.contacts.filter((c) => !c.blocked);
   const plain = (cs, end = "") => cs.map((c) => ({ text: `${c.name}${end}`, about: "contact" }));
-  const chats = (shared) => list(names.chats).filter((a) => a.shared === shared).map((a) => ({ text: a.name, about: "chat app" }));
+  const what = (a) => (a.waits ? "chat app, not connected yet" : "chat app");
+  const chats = (shared) => list(names.chats).filter((a) => a.shared === shared).map((a) => ({ text: a.name, about: what(a) }));
+  const allChats = (end = "") => list(names.chats).map((a) => ({ text: `${a.name}${end}`, about: what(a) }));
   switch (word) {
     case "message":
     case "msg":
@@ -243,15 +253,27 @@ export function complete(before, names, { terminal = false } = {}) {
       ];
       return rows(rest, all);
     }
-    case "share":
-      // A session opens to a contact, to a chat app or to a webhook: all three are in this one list. (A connected chat
-      // app stands with its name; the row "mcp" connects a new one.) ("share sara"; the older "share with sara" is read the same.)
-      return rows(rest.replace(/^with +/i, ""), [
+    case "share": {
+      // A session opens to a contact, to a chat app or to a webhook: all three are in this one list. ("share sara"; the
+      // older "share with sara" is read the same.) Who has it already stands last: what they can do changes here too.
+      rest = rest.replace(/^with +/i, "");
+      const has = (r) => ({ ...r, about: "has it already: change how" });
+      // The row "a chat app": the names that exist, or the person types a new one (an empty list: only the hint).
+      const app = /^an? +chat ?app +/i.exec(rest);
+      if (app && !terminal) {
+        const found = list(names.chats).length ? rows(rest.slice(app[0].length), [...chats(false), ...chats(true).map(has), { text: "my own", about: "Claude or ChatGPT of yours" }].map((r) => ({ ...r, line: `share ${r.text === "my own" ? "a chat app my own" : r.text}`, runs: true }))) : null;
+        return found ? { ...found, title: NEED.apps } : null;
+      }
+      return rows(rest, [
         ...plain(people.filter((c) => !c.shared)),
         ...list(names.colleagues).map((n) => ({ text: n, about: "colleague, Ask first" })),
         ...chats(false),
-        ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.word)).map(({ text, more, line, about, need }) => ({ text: more && list(names.chats).length ? more : text, line, about, ...(need ? { need } : {}) })),
+        // ("another chat app" beside those that exist; who types "a chat" finds the row by its short words too.)
+        ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.word)).map(({ text, more, line, about, need }) => ({ text: more && list(names.chats).length && !/^a\s/i.test(rest) ? more : text, line, about, ...(need ? { need } : {}) })),
+        ...plain(people.filter((c) => c.shared)).map(has),
+        ...chats(true).map(has),
       ]);
+    }
     case "unshare":
       return rows(rest, [...plain(people.filter((c) => c.shared)), ...chats(true)]);
     case "ask":
@@ -269,13 +291,16 @@ export function complete(before, names, { terminal = false } = {}) {
       if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about, need]) => (need ? { text: `${text} `, about, need } : { text, about })));
       return rows(rest, [{ text: "start ", about: "choose a sender, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL", need: "Type the name of the webhook, then press Enter." }, { text: "resume", about: "after you checked files that messages changed" }]);
     case "mcp":
-      if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), list(names.chats).map((a) => ({ text: a.name, about: "chat app" })));
+      if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), allChats());
       if (terminal) return rows(rest, [{ text: "stop ", about: "disconnect a chat app" }]);
-      if (/^rename +/i.test(rest)) return rows(rest.replace(/^rename +/i, ""), list(names.chats).map((a) => ({ text: `${a.name} `, about: "chat app", need: NEED.name })));
+      if (/^rename +/i.test(rest)) return rows(rest.replace(/^rename +/i, ""), allChats(" ").map((r) => ({ ...r, need: NEED.name })));
+      // (After "start" the person types a name: no list over it.)
+      if (/^start +/i.test(rest)) return null;
       return rows(rest, [
         { text: "start ", about: "connect a chat app: type its name", need: NEED.app },
         { text: "stop ", about: "disconnect a chat app", need: NEED.who },
         ...(list(names.chats).length ? [{ text: "rename ", about: "another name for a chat app", need: NEED.name }] : []),
+        ...list(names.chats).filter((a) => a.waits).map((a) => ({ text: `start ${a.name}`, about: "not connected yet: see its link again" })),
       ]);
     default:
       return null;

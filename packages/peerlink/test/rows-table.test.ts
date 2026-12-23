@@ -34,11 +34,11 @@ type Next = "runs" | "list" | "ready" | "agent" | `needs: ${string}` | "box with
  * for one more value (and the row says which); a complete line waits in the box for a deliberate Enter (block, remove, a
  * line of another command); a request for the agent goes into the box.
  */
-function nextOf(before: string, start: number, r: Row & { need?: string }, n = names()): Next {
+function nextOf(before: string, start: number, r: Row & { need?: string; runs?: boolean }, n = names()): Next {
   if (r.say) return "agent";
   if (r.all) return "list";
   const full = `peerlink ${r.go ?? r.line ?? `${before.slice(0, start)}${r.text}`.replace(/^peerlink /, "")}`;
-  const runs = r.go ? !/\s$/.test(r.go) : !r.line && !/\s$/.test(full) && !/^peerlink (?:block|remove)\b/.test(full);
+  const runs = r.go ? !/\s$/.test(r.go) : (!r.line || r.runs) && !/\s$/.test(full) && !/^peerlink (?:block|remove)\b/.test(full);
   if (runs) return r.need ? "box with nothing said" : "runs";
   if (r.line && !/\s$/.test(r.line)) return "ready";
   if (!/\s$/.test(full)) return "ready";
@@ -74,7 +74,7 @@ describe("a row whose line needs one more value never runs: it fills the box and
     // No chat app is connected: nothing to rename; "stop" ends a code that waits, by its name.
     expect(nexts("peerlink mcp ", names([]))).toEqual([["start", "mcp start", app], ["stop", "mcp stop", "needs: Type a name, then press Enter."]]);
     expect(nexts("peerlink mcp rename ")).toEqual([["claude chat", "mcp rename claude chat", "needs: Type the new name, then press Enter."]]);
-    for (const n of [names(), names([])]) expect(nexts("peerlink share ", n).find(([, line]) => line === "mcp start")?.[2]).toBe(app);
+    for (const n of [names(), names([])]) expect(nexts("peerlink share ", n).find(([, line]) => line === "share a chat app")?.[2]).toBe(n.chats?.length ? "list" : app);
     // A line with a name in it has no list over it, and Enter runs it.
     expect(complete("peerlink mcp start mostafa", names())).toBeNull();
   });
@@ -82,8 +82,9 @@ describe("a row whose line needs one more value never runs: it fills the box and
   it("the rows of a question give the same hints as the list, and only for a line that can get more", () => {
     expect(needOf("mcp start")).toBe("Whose chat app? Type a name, for example mostafa. Enter alone: your own.");
     for (const [service, , need] of nexts("peerlink webhook start ")) expect(`needs: ${needOf(`webhook start ${service}`)}`, service).toBe(need);
-    for (const line of ["webhook start", "webhook start github-actions acme/shop", "webhook start github muse", "mcp start mostafa", "mcp stop mostafa", "share sara", "not now", ""]) expect(needOf(line), line).toBeNull();
+    for (const line of ["webhook start", "share a chat app mostafa", "webhook start github-actions acme/shop", "webhook start github muse", "mcp start mostafa", "mcp stop mostafa", "share sara", "not now", ""]) expect(needOf(line), line).toBeNull();
     // Each hint is one line of a small terminal.
+    expect(needOf("share a chat app")).toBe(needOf("mcp start"));
     for (const line of ["mcp start", ...nexts("peerlink webhook start ").map(([s]) => `webhook start ${s}`)]) expect(needOf(line)!.length, line).toBeLessThanOrEqual(76);
   });
 
@@ -124,23 +125,27 @@ describe("a row whose line needs one more value never runs: it fills the box and
 });
 
 describe("each row gives the line that its words say", () => {
-  it('"share": a contact, a connected chat app, a new chat app (connect it first, as the hook\'s list), a webhook', () => {
+  it('"share": a contact, a connected chat app, a chat app with a name, a webhook, then who has the session already', () => {
     expect(table("peerlink share ")).toEqual([
       ["sara", "share sara"],
       ["eve", "share eve"],
       ["claude chat", "share claude chat"],
-      ["another chat app", "mcp start"],
+      ["another chat app", "share a chat app"],
       ["a webhook", "webhook start"],
+      ["omar", "share omar"],
     ]);
-    // No chat app connected yet: the row names it, and the line connects one (the same line as the hook's share list).
+    // Its short words find the row too, also when a chat app is connected already.
+    for (const typed of ["a c", "a chat app", "ano"]) expect(table(`peerlink share ${typed}`), typed).toEqual(typed === "a chat app" ? [] : [[typed === "ano" ? "another chat app" : "a chat app", "share a chat app"]]);
+    // No chat app yet: the row names it, and its line stays a share (0.3.8 turned it into "mcp start").
     expect(table("peerlink share ", names([]))).toEqual([
       ["sara", "share sara"],
       ["eve", "share eve"],
-      ["a chat app", "mcp start"],
+      ["a chat app", "share a chat app"],
       ["a webhook", "webhook start"],
+      ["omar", "share omar"],
     ]);
     // Its about text says what happens.
-    expect(complete("peerlink share a", names([]))!.rows.map((r: Row) => r.about)).toEqual(["Claude, ChatGPT: connect it, then share", "GitHub, Stripe, a script wakes this session"]);
+    expect(complete("peerlink share a", names([]))!.rows.map((r: Row) => r.about)).toEqual(["Claude, ChatGPT: a name, then what it can do", "GitHub, Stripe, a script wakes this session"]);
   });
 
   it('"message": each shared session and my own; a contact with no session asks for access, and its row says so', () => {

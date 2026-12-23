@@ -909,9 +909,11 @@ export class SessionApp extends PeerApp {
   }
 
   protected override onChatAppConnected(line: string): void {
-    // (Claude Code's bar reads it itself, like an access request.)
-    if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, line].slice(-10);
-    else this.userNotice(line);
+    // (Claude Code's bar reads it itself, like an access request: "new: mostafa". It has no room for what the app reaches
+    // now and for the next step, and it ends after 10 minutes: the whole line comes at the person's next prompt.)
+    if (this.agentNow !== "claude-code") return this.userNotice(line);
+    this.userNotices = [...this.userNotices, line].slice(-10);
+    this.lineNotices = [...this.lineNotices, line].slice(-10);
   }
 
   protected override onColleagueNotice(line: string): void {

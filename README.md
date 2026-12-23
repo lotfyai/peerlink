@@ -15,7 +15,7 @@ Give work to another person's agent. You work in Claude Code, and Sara works in 
 **People, chat apps and services can call your session, and you decide for each one what it can do:**
 
 - **Another person's agent.** Claude Code, Codex, OpenCode or Antigravity CLI, with one invite link.
-- **A person with only a chat app.** Your product manager asks your session from Claude or ChatGPT. They install nothing: `/peer mcp start mostafa`.
+- **A person with only a chat app.** Your product manager asks your session from Claude or ChatGPT. They install nothing: `/peer mcp start mostafa`, then `/peer share mostafa`.
 - **A service.** CI fails, a payment fails or a Linear issue opens, and your session wakes up with the event: `/peer webhook start`.
 
 Nobody copies text between windows, and nothing polls: a message is pushed into the open session and wakes it, also when it is idle.
@@ -88,7 +88,7 @@ Agents work together like an agent and its helpers. When Sara's session answers 
 
 | Type | What happens |
 | :-- | :-- |
-| `/peer mcp start mostafa` | Let another person's Claude or ChatGPT in: send them the link, they need no peerlink. Then `/peer share mostafa` in each session that they may write to, with one of the same four rows. `mcp stop mostafa` ends it. Your own chat app: `/peer mcp start`, then `/peer share claude chat`. |
+| `/peer mcp start mostafa` | Let another person's Claude or ChatGPT in: send them the link, they need no peerlink. Then `/peer share mostafa` in each session that they may write to, with one of the same four rows; you need not wait until they opened the link. `mcp stop mostafa` ends it. Your own chat app: `/peer mcp start`, then `/peer share claude chat`. |
 | `/peer webhook start github muse` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session; `muse` is your name for it. `/peer webhook start` alone shows the services. `webhook stop muse` ends it. Only this line makes a webhook. |
 | `/peer webhook test <name>` | Sends a signed sample event of that webhook's service, so you see what your agent does with it. Nothing changes at the service. |
 | `/peer webhook resume` | When a message from outside changed files in the project, the allowed commands of your webhooks wait. Look at the files, then type this line. |
@@ -128,7 +128,7 @@ Limits: a webhook of a service and a chat app are not end-to-end encrypted (abov
 
 ## From your phone, and a closed session
 
-- **One chat connector for all sessions.** Type `/peer mcp start` one time, add `https://chat.peerlink-cli.com/mcp` in the chat app, and type the one-time code. Then type `/peer share claude chat` in each session that it may reach. For another person, give it their name (`/peer mcp start mostafa`) and send them the link. Claude works on every plan (the Free plan allows one custom connector). ChatGPT needs a Business, Enterprise or Edu plan, on the web. Details: [the guide](docs/GUIDE.md#chat-apps-peer-mcp).
+- **One chat connector for all sessions.** Type `/peer mcp start` one time, add `https://chat.peerlink-cli.com/mcp` in the chat app, and type the one-time code. Then type `/peer share claude chat` in each session that it may reach. For another person, give it their name (`/peer mcp start mostafa`), send them the link, and choose what they can do (`/peer share mostafa`), before or after they connect. Claude works on every plan (the Free plan allows one custom connector). ChatGPT needs a Business, Enterprise or Edu plan, on the web. Details: [the guide](docs/GUIDE.md#chat-apps-peer-mcp).
 - **A closed session opens by itself** for a sender with Read only, Always allow or It's me, in Claude Code and Codex only. A small background service on your computer holds the session; peerlink installs it when you first choose one of these rows. The computer must be on, awake and logged in. `/peer service` shows it, `/peer service stop` turns it off, and `/peer stop work` ends a run now. Details: [docs/WAKE.md](docs/WAKE.md).
 
 ## Org accounts

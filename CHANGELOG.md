@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.9
+
+- **A chat app that you named is in the share list at once.** After `/peer mcp start mostafa`, `/peer share` shows `mostafa` ("not connected yet") before Mostafa opens the link, and you choose what they can do: `/peer share mostafa read only`. Several names, several sessions, each with its own permission. It holds from the moment they connect. Before, only connected chat apps were in the list, so a name that you had just made was nowhere to choose.
+- **The row "a chat app" of `/peer share` stays a share.** It asks for the name, then the permission, then gives the link: `/peer share a chat app salma`. The names that exist are in the same list. Before, it turned into `/peer mcp start`.
+- **`/peer mcp` shows the names that wait for their sign-in**, until when, and what each one gets.
+- **The same name shows the same link again:** `/peer mcp start mostafa` while the link waits. Before, it ended the link that you had sent already and made a new one.
+- **`/peer mcp stop`** with no name asks which one, and has the names that wait. Before, it could end all links that waited. `/peer mcp rename` works for them too.
+- **When a chat app connects, the session says it in one whole line** at your next prompt, with what it reaches now, or the line that shares this session. In Claude Code only a short `new: mostafa` was in the bar.
+- **When a link ends unused after 24 hours, the session says so**, with the line for a new one.
+- **The sign-in page** says every session that the chat app gets, with changes that you made after you sent the link.
+- `/peer share` also shows who has the session already, last in the list, so you can change their permission there.
+
 ## 0.3.8
 
 - **The list asks for the name of a chat app.** In `/peer mcp` and in `/peer share`, the row that connects a chat app now waits for a name in the box ("Whose chat app? Type a name, for example mostafa."); Enter alone connects your own. Before, that row ran at once, and the connection had no name. `/peer mcp rename` is in the list too.

@@ -77,7 +77,7 @@ describe("the candidates for the current shell word", () => {
     expect(words("peerlink message z")).toEqual([]);
     expect(words("peerlink unblock ")).toEqual(["zed"]);
     expect(words("peerlink remove z")).toEqual(["zed"]);
-    expect(words("peerlink share with sa")).toEqual(["sara ali"]);
+    expect(words("peerlink share with sa")).toEqual(["sara ali", "sara"]);
     expect(words("peerlink unshare ")).toEqual(["sara"]);
     expect(words("peerlink allow ")).toEqual(["omar"]);
     expect(words("peerlink deny ")).toEqual(["omar"]);

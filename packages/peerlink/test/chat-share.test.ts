@@ -144,7 +144,7 @@ describe("connect one time", () => {
     // No session is shared, and no key is here yet.
     expect((await endpoint("shop")).chats).toBeUndefined();
     expect(Object.values((await chatFile()).apps)).toMatchObject([{ url, key: "", name: "" }]);
-    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}Code that waits:\n {4}no name {3}code works until (?:tomorrow )?\d\d:\d\d\n\n {2}To connect one: peerlink mcp start <name>$/);
+    expect(await typed(shop, "mcp")).toMatch(/^No chat app is connected\n\n {2}Not connected yet:\n {4}no name {3}no session {3}link works until (?:tomorrow )?\d\d:\d\d\n\n {2}To connect one: peerlink mcp start <name>$/);
   });
 
   it("start two times", async () => {
@@ -322,7 +322,7 @@ describe("share a session with the chat app", () => {
 
   it("mcp: the state", async () => {
     await typed(shop, "share with claude chat ask first");
-    expect(await typed(shop, "mcp")).toMatch(/^1 chat app is connected\n\n {2}Chat apps:\n {4}claude chat {3}shop \(ask first\), payments \(it's me\) {3}used (?:just now|\d+ min ago)\n\n(?: {2}Code that waits:\n {4}no name {7}code works until (?:tomorrow )?\d\d:\d\d\n\n)? {2}To connect one more: peerlink mcp start <name>$/);
+    expect(await typed(shop, "mcp")).toMatch(/^1 chat app is connected\n\n {2}Chat apps:\n {4}claude chat {3}shop \(ask first\), payments \(it's me\) {3}used (?:just now|\d+ min ago)\n\n(?: {2}Not connected yet:\n {4}no name {7}no session {3}link works until (?:tomorrow )?\d\d:\d\d\n\n)? {2}To connect one more: peerlink mcp start <name>$/);
   });
 
   it("status and sessions", async () => {
@@ -336,9 +336,9 @@ describe("share a session with the chat app", () => {
   it("the lists have the chat apps", async () => {
     const third = await session("api");
     const share = (await third.signal({ event: "RunCommand", args: "share", prefixed: true })) as { say?: string };
-    // The connected chat app (its row shares this session with it: the three rows next), another chat app (its row
-    // says that it connects one first), a webhook (SEL-006).
-    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}Not now\n {4}2 {2}claude chat {3}chat app\n {4}3 {2}Another chat app \(Claude, ChatGPT\): connect it first\n {4}4 {2}A webhook \(GitHub, Stripe, a script\)\n\n {2}Type its number: peerlink 2$/);
+    // The connected chat app (its row shares this session with it: the rows next), another chat app (a new one, on the way
+    // of the same share), a webhook (SEL-006).
+    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}Not now\n {4}2 {2}claude chat {3}chat app\n {4}3 {2}Another chat app \(Claude, ChatGPT\)\n {4}4 {2}A webhook \(GitHub, Stripe, a script\)\n\n {2}Type its number: peerlink 2$/);
     expect(((await third.signal({ event: "RunCommand", args: "2", prefixed: true })) as { say?: string }).say).toMatch(/^How can claude chat use "api"\?/);
     expect(await typed(shop, "unshare")).toMatch(/^Stop sharing this session with whom\?\n\n {4}1 {2}Not now\n {4}2 {2}claude chat {3}chat app\n/);
     await third.close();
@@ -647,13 +647,13 @@ describe("more than one chat app, and the end", () => {
 
   it("stop with no name", async () => {
     // Rows to choose from (SEL-019); the first one changes nothing.
-    expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected. Disconnect which one?\n\n    1  None: keep them all\n    2  Disconnect claude chat\n    3  Disconnect chatgpt chat\n\n  Type its number: peerlink 2");
+    expect(await typed(shop, "mcp stop")).toMatch(/^Disconnect which chat app\?\n\n {4}1 {2}None: keep them all\n {4}2 {2}Disconnect claude chat\n {4}3 {2}Disconnect chatgpt chat\n(?: {4}4 {2}End the link of the start with no name \(not connected yet\)\n)?\n {2}Type its number: peerlink 2$/);
     expect(await typed(shop, "1")).toBe("✓ Nothing changed");
     expect(await connected()).toHaveLength(2);
   });
 
   it("stop a wrong name", async () => {
-    expect(await typed(shop, "mcp stop gemini chat")).toBe("No chat app with the name gemini chat is connected\n\n  Nothing was changed. Connected: claude chat and chatgpt chat.");
+    expect(await typed(shop, "mcp stop gemini chat")).toMatch(/^No chat app has the name gemini chat\n\n {2}Nothing was changed\. Their names: claude chat(?:, chatgpt chat and no name| and chatgpt chat)\.$/);
     expect(await connected()).toHaveLength(2);
   });
 
@@ -780,7 +780,7 @@ describe("more than one chat app, and the end", () => {
     for (const a of await connected()) await typed(shop, `mcp stop ${a.name}`);
     for (const words of ["claude chat", "chat", "mcp", "gemini chat it's me"]) expect(await typed(shop, `share with ${words}`)).toBe("✗ No chat app is connected yet\n\n  To connect one: peerlink mcp start <name>");
     // (A fresh address of an earlier start still waited: the stop ends it.)
-    expect(await typed(shop, "mcp stop")).toMatch(/^(?:No chat app is connected\n|✓ The code of your last start does not work any more$)/);
+    expect(await typed(shop, "mcp stop")).toMatch(/^(?:No chat app is connected\n|✓ The link of your last start does not work any more$)/);
     expect(await typed(shop, "mcp stop all")).toMatch(/^No chat app is connected\n\n {2}Nothing was changed\.\n {2}To connect one: peerlink mcp start <name>$/);
     expect((await endpoint("shop")).chats).toBeUndefined();
   }, 30_000);

@@ -265,6 +265,8 @@ export interface StateFile {
   links?: LocalLink[];
   /** The connected chat apps with no keys (chat-store.ts): the id, the name, and when it connected. The Tab key and the bar read this file, and no key file. */
   chat_apps?: Array<{ id: string; name: string; at: number }>;
+  /** The named chat apps that did not sign in yet: until when the link works, and the sessions that the person chose for them. */
+  chat_waits?: Array<{ id: string; name: string; until: number; sessions: string[] }>;
   /** The usernames of my org that are no contact yet, as the last look at the org list saw them (the share list of a window). */
   colleagues?: { names: string[]; at: number };
   /** The last numbered list of each session (pick.ts): "peerlink 2: hello" takes a row of it. */

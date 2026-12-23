@@ -206,6 +206,33 @@ describe("connect one time", () => {
     expect(await list(signed)).toContain("No coding session is shared");
     await h.close();
   });
+
+  it("the words of an address can change while it waits, and not after the sign-in; only of one's own address", async () => {
+    const a = await Account.make();
+    const h = await a.open("e-one", "shop");
+    const addr = toB64url(randomBytes(16));
+    const app = toB64url(randomBytes(16));
+    a.made.set(addr, app);
+    expect((await h.op("mcp_open", { app, hash: chatHash(addr), session: "e-one", first: lockChatFirst(addr, { name: "mostafa" }), v: CHAT_PROTOCOL })).ok).toBe(true);
+    expect((await page(addr)).html).toContain("It reaches no coding session now.");
+    expect((await h.op("mcp_first", { app, first: lockChatFirst(addr, { session: "shop", row: "read", more: 2, name: "mostafa" }) })).data).toEqual({ ok: true, waits: true });
+    expect((await page(addr)).html).toContain('It can read "shop", and it changes nothing there. It also reaches 2 more sessions, each with the permission that the owner chose.');
+    expect(await dump(a)).not.toContain("shop");
+    // Taken back: nothing again.
+    expect((await h.op("mcp_first", { app, first: "" })).data).toEqual({ ok: true, waits: true });
+    expect((await page(addr)).html).toContain("It reaches no coding session now.");
+    // Another account does not reach it; words that are none are refused.
+    const b = await Account.make();
+    const other = await b.open("e-one", "shop");
+    expect((await other.op("mcp_first", { app, first: lockChatFirst(addr, { session: "shop", row: "me" }) })).data).toEqual({ ok: true, waits: false });
+    expect((await page(addr)).html).toContain("It reaches no coding session now.");
+    for (const first of ["not base64 !", "A".repeat(900), 5, undefined]) expect((await h.op("mcp_first", { app, first })).ok).toBe(false);
+    await signIn(a, addr);
+    expect((await h.op("mcp_first", { app, first: lockChatFirst(addr, { session: "shop", row: "me" }) })).data).toEqual({ ok: true, waits: false });
+    expect((await rows(a, "chat_apps"))[0]).toMatchObject({ first: "" });
+    await h.close();
+    await other.close();
+  });
 });
 
 describe("share a session, and the chat app chooses one", () => {

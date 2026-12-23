@@ -330,10 +330,41 @@ describe("a row whose line needs one more value (the owner's webhook finding)", 
     expect(await key("return")).toBe(true);
     await enter("mcp start mostafa");
     expect(ran).toEqual(["peerlink mcp start mostafa"]);
-    // The same from "/peer share": a chat app that is not connected yet.
+    // The same from "/peer share": the row "a chat app" stays a share (0.3.9: it turned into "/peer mcp start").
     expect((await typed("/peer share a c"))[1]).toMatch(/^❯ a chat app /);
     expect(await key("return")).toBe(false);
-    expect([box.text, await shown()]).toEqual(["/peer mcp start ", [hint]]);
+    expect([box.text, await shown()]).toEqual(["/peer share a chat app ", [hint]]);
+    expect(await typed("/peer share a chat app salma")).toEqual([hint]);
+    ran = [];
+    expect(await key("return")).toBe(true);
+    await enter("share a chat app salma");
+    expect(ran).toEqual(["peerlink share a chat app salma"]);
+  });
+
+  it("the owner's case (2026-12-23): names that wait for their sign-in: in the share list, and under the row \"a chat app\"; Enter shares with the marked one", async () => {
+    const waits = ["mostafa", "nour", "tohamy"].map((name, i) => ({ id: `w${i}`, name, until: Date.now() + 3_600_000, sessions: name === "nour" ? [ME] : [] }));
+    await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ reachable: [], chat_waits: [...waits, { id: "old", name: "omnia", until: Date.now() - 1, sessions: [] }] }));
+    const all = await typed("/peer share ");
+    expect(all.map((l) => l.trim().replace(/ {2,}/g, " | "))).toEqual(expect.arrayContaining(["mostafa | chat app, not connected yet", "tohamy | chat app, not connected yet"]));
+    expect(all.join("\n")).not.toContain("omnia");
+    // Under "a chat app": the same names, one's own, and the title says that a new name can be typed.
+    const names = await typed("/peer share a chat app ");
+    expect(names[0]).toBe("Whose chat app? Choose a name, or type a new one:");
+    expect(names.slice(1).map((l) => l.replace(/^❯/, "").trim().split(/ {2,}/)[0])).toEqual(expect.arrayContaining(["Not now", "mostafa", "tohamy", "my own"]));
+    ran = [];
+    await typed("/peer share a chat app moh");
+    expect(await shown()).toEqual([]);
+    await typed("/peer share a chat app mos");
+    expect((await shown())[1]).toMatch(/^❯ mostafa /);
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("/peer share mostafa");
+    // A row of the numbered question does the same as the row of the list.
+    await writeState(list('Share "shop" with whom?', [["Not now", "not now share"], ["A chat app (Claude, ChatGPT)", "share a chat app"]]));
+    await typed("");
+    expect((await shown()).join("\n")).toContain("A chat app (Claude, ChatGPT)");
+    await key("down");
+    expect(await key("return")).toBe(false);
+    expect(box.text).toBe("/peer share a chat app ");
   });
 
   it("the rows of a question do the same: a new chat app and a service fill the box, a webhook that needs its list runs", async () => {

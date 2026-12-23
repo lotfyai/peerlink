@@ -173,7 +173,7 @@ async function refresh($) {
     // (Not in "All commands": that list asks nothing, it only shows the commands, and Esc closes it: the owner asked what
     // its "Not now" was for. A row there that acts opens its own list or question, with its own "Not now".)
     const rows = !front && !everything && (found.start >= text.length || hard) && found.rows.some((x) => runsAtOnce(x, head)) ? [{ text: "Not now", about: "", none: true }, ...found.rows] : found.rows;
-    menu = { text, head, rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
+    menu = { text, head, rows, exact: found.exact, i: 0, moved: false, title: found.title ?? ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
     if (front) void ask4states($);
   }
   if (menu !== had) $.ui.invalidate("ui.render");
@@ -311,7 +311,7 @@ async function take($) {
   // Complete: Enter on the row also runs it ("status", "share with ali", "block nogli"). (A list of rows that run has
   // "Not now" first and marked: a row that blocks or removes runs only when the person moved to it: the owner's rule.)
   if (row.go || row.say) return runs ? text : null;
-  return !row.line && !/\s$/.test(text) ? text : null;
+  return (!row.line || row.runs) && !/\s$/.test(text) ? text : null;
 }
 
 /** Does Enter on this row of a completion list run a line at once (take), not only write into the box? */
@@ -319,7 +319,7 @@ function runsAtOnce(row, head) {
   if (row.all || row.none) return false;
   if (row.go || row.say) return Boolean(row.go && !/\s$/.test(row.go));
   const text = row.line ? `${box()}${row.line}` : head + row.text;
-  return !row.line && !/\s$/.test(text);
+  return (!row.line || row.runs === true) && !/\s$/.test(text);
 }
 
 /** The moving dot: how many steps are left, and which way it goes. Two passes, then the mark is still again. */

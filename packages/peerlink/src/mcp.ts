@@ -4,7 +4,8 @@
 //
 //   peerlink mcp start          a fresh address, for one chat app, one sign-in, in the next 24 hours
 //   peerlink mcp start it's me  the same, and the first app that signs in gets the session where this was typed, with that row
-//   peerlink mcp                the chat apps that are connected, and the sessions of each
+//   peerlink mcp start mostafa  a connection with a name, mostly for another person: the same line again shows its link again
+//   peerlink mcp                the chat apps, connected or not yet, and the sessions of each
 //   peerlink mcp stop <name>    disconnect one, everywhere
 //
 // An address takes one sign-in, for ever: a copy of it opens nothing after that. A connected chat app reaches no session
@@ -13,10 +14,11 @@
 import { chatAppName, claudeLink, CHAT_NAME_MAX, CHAT_PROTOCOL, CHAT_START_MS, chatHash, checkChatConnected, fromB64, lockChatFirst, toB64url, type ChatRow } from "@peerlink/protocol";
 import { randomBuf } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
-import { changeChat, chatApps, forgetAllChat, freeChatName, loadChat, takeOldFile, usedChat, type Connected } from "./chat-store.ts";
-import { cmd, dropUnknownChats, forgetChatApp, reachOf, rowLabel, rowWords, shareChat } from "./chat-share.ts";
+import { changeChat, chatApps, choose, chosenFor, forgetAllChat, freeChatName, isWaiting, loadChat, noteNames, takeOldFile, usedChat, waitingChats, type Connected, type FirstShare, type Waiting } from "./chat-store.ts";
+import { CHAT_RISK, cmd, dropUnknownChats, forgetChatApp, NOT_YET, reachOf, rowChoice, rowLabel, rowWords, shareChat } from "./chat-share.ts";
+import { addrIn, chooseHere, chosenNow, reaches, tellFirst } from "./chat-wait.ts";
 import { copyToClipboard } from "./clipboard.ts";
-import { allEndpoints, cleanSessionName, isEndpointId } from "./endpoints.ts";
+import { allEndpoints, cleanSessionName, endpointById, isEndpointId } from "./endpoints.ts";
 import { normalizeName } from "./names.ts";
 import { RelayCallError } from "./relay-client.ts";
 import { ago, and, answer, count, done, failed, step, type Row } from "./say.ts";
@@ -72,7 +74,37 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
     const where = personOnly(app, typed, row, name);
     return where === true ? start(app, row, name) : { status: "not_done", say: where };
   }
+  // "mcp mostafa": the name alone. Its link again while it waits, else what it reaches.
+  const known = normalizeName(typedName(words));
+  if (known && (await waitingChats()).some((a) => normalizeName(a.name) === known)) return mcpCommand(app, `start ${words}`, typed);
+  if (known && usedChat() && (await chatApps()).some((a) => normalizeName(a.name) === known)) return report(app);
   return { say: `Type ${cmd("mcp start <name>")} or ${cmd("mcp stop <name>")}` };
+}
+
+/**
+ * "share a chat app [name] [row]": the row "a chat app" of the share list. A share that makes the connection on its way
+ * (owner, 2026-12-23: the row must stay a share, and not turn into another command): the name, then the permission, then
+ * the link. A name that exists already is that chat app. null: another line.
+ */
+export async function shareNewChat(app: SessionApp, rest: string, typed: boolean): Promise<{ result: Record<string, unknown> } | { known: string } | null> {
+  const m = /^(?:an?|another|a\s+new|new)\s+chat\s?app\b[\s:]*(.*)$/i.exec(rest.trim());
+  if (!m) return null;
+  const said = rowWords(m[1]!.trim());
+  // (No row in the words: `names` is all of them.)
+  const words = said.names.trim();
+  const name = /^(?:my|mine|my own|me|own)$/i.test(words) ? "" : typedName(words);
+  const n = normalizeName(name);
+  const tail = said.row ? ` ${rowLabel(said.row).toLowerCase()}` : "";
+  if (n && usedChat() && [...(await chatApps()), ...(await waitingChats())].some((a) => normalizeName(a.name) === n)) return { known: `${name}${tail}` };
+  const no = name ? await nameProblem(name) : null;
+  if (no) return { result: { status: "not_done", say: no } };
+  if (!isEndpointId(app.session)) return { result: { say: `Type this in the session that ${name || "the chat app"} must reach.` } };
+  if (said.row) return { result: await mcpCommand(app, `start ${name}${tail}`, typed) };
+  // (The line of each row stays a share too: the person sees it in their window.)
+  const r = rowChoice(app.sessionLabel, [name || "your chat app"], (row) => `share a chat app ${name || "my own"} ${rowLabel(row).toLowerCase()}`);
+  if (!name) r.say = `${String(r.say)}\n  For another person: ${cmd("share a chat app <name>")}`;
+  if (!typed) await app.listFromAgent(r, true);
+  return { result: r };
 }
 
 const startLine = (name: string, row: ChatRow | null): string => cmd(`mcp start${name ? ` ${name}` : ""}${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`);
@@ -84,9 +116,12 @@ const typedName = (words: string): string => {
   return APP_WORDS.test(normalizeName(n)) ? "" : n;
 };
 /** Words that a line about connections reads as something else: a connection with that name could never be named. */
-const NO_NAME = /^(?:all|none|again|list|status|start|on|open|connect|stop|off|close|end|disconnect|rename|with|to|webhook|session|me|ask|read|read only|always|yes|no|\d+)$/;
+const NO_NAME = /^(?:all|none|no name|again|list|status|start|on|open|connect|stop|off|close|end|disconnect|rename|with|to|webhook|session|me|ask|read|read only|always|yes|no|\d+)$/;
 
-/** Why a connection cannot have this name, or null. `but`: the connection that gets it (its own old name is free). */
+/**
+ * Why a connection cannot have this name, or null. `but`: the connection that gets it by a rename (its own old name is
+ * free, and a name that waits for its sign-in is taken; a start with such a name shows its link again).
+ */
 async function nameProblem(name: string, but = ""): Promise<string | null> {
   const n = normalizeName(name);
   if (name.length > CHAT_NAME_MAX) return answer(failed("This name is too long"), { notes: [`At most ${CHAT_NAME_MAX} signs.`] });
@@ -97,29 +132,28 @@ async function nameProblem(name: string, but = ""): Promise<string | null> {
   if ((await allEndpoints()).some((e) => !e.parked && same(e.name))) return answer(failed(`Your session "${name}" has this name already`), { notes: ["Choose another one."] });
   const other = Object.entries((await loadChat()).apps).find(([id, a]) => id !== but && a.key && !a.stopped && same(a.name));
   if (other) return answer(failed(`${other[1].name} is connected already`), { notes: ["Choose another name, or disconnect that one first."], next: step("disconnect it", cmd(`mcp stop ${other[1].name}`)) });
+  const waits = but ? (await waitingChats()).find((a) => a.id !== but && same(a.name)) : undefined;
+  if (waits) return answer(failed(`${waits.name} has a link that waits already`), { notes: ["Choose another name, or end that link first."], next: step("end it", cmd(`mcp stop ${waits.name}`)) });
   return null;
 }
 
 const noPrompts = (): string => answer(failed("Nothing was opened"), { notes: ["Connect a chat app in Claude Code, Codex, Antigravity or OpenCode."] });
 
+/** Every answer of peerlink goes to the model of this agent, also of a line that the person typed. */
+const agentReads = (app: SessionApp): boolean => app.agentOfNow === "opencode";
+
 /**
  * Where the answer of "mcp start" goes, by the place (root.mjs: what each place can show). true: only the person reads it;
  * else the answer that says what the person types, and where. The answer of a line that a hook took from the person's own
  * prompt (Claude Code, Codex, Antigravity: app.promptRun) is shown to the person and never to the model. OpenCode has no
- * such place: every answer of peerlink goes to its model, also of a line that the person typed. There the person's own line
- * makes an address with no row (as a copy that somebody else is faster with: the app is in, with no session, and the
- * person sees who came in); a row needs a place that only the person reads.
+ * such place: every answer of peerlink goes to its model, also of a line that the person typed. There no row hangs on the
+ * address (`seen` in chat-store.ts): as a copy that somebody else is faster with, the app is in, with no session, and the
+ * person sees who came in. The row that they chose is kept, and the line that gives it comes after the sign-in.
  */
 function personOnly(app: SessionApp, typed: boolean, row: ChatRow | null, name: string): true | string {
   const line = startLine(name, row);
   if (typed && app.promptRun) return true;
-  if (typed && app.agentOfNow === "opencode") {
-    if (!row) return true;
-    return answer(failed("Nothing was opened"), {
-      notes: ["In OpenCode the agent reads the address, so it comes with no row."],
-      next: step("connect it, then share with a row", startLine(name, null)),
-    });
-  }
+  if (typed && agentReads(app)) return true;
   return answer(failed("Nothing was opened"), {
     notes: [typed ? "Type the line alone, as the first thing of a prompt." : "The address shows only to the user, never to an agent."],
     next: step("do it, the user types", line),
@@ -130,9 +164,18 @@ function personOnly(app: SessionApp, typed: boolean, row: ChatRow | null, name: 
 async function report(app: SessionApp): Promise<Record<string, unknown>> {
   if (app.outsideTurn) return { say: answer("Your chat apps are not shown here", { notes: ["A message from outside started this turn."] }) };
   const apps = usedChat() ? await chatApps() : [];
-  const codes = (await waitingCodes()).map(([, a]) => [a.called ?? "no name", `code works until ${clock(a.until)}`] as const);
-  const waiting = codes.length ? [{ title: codes.length === 1 ? "Code that waits" : "Codes that wait", rows: codes }] : [];
-  if (!apps.length) return { say: answer("No chat app is connected", { groups: waiting, next: step("connect one", cmd("mcp start <name>")) }) };
+  await noteNames().catch(() => {});
+  const named = await waitingChats();
+  const fresh = await waitingCodes();
+  const codes = await Promise.all(
+    fresh.map(async ([id, a]) => {
+      const list = (await chosenNow({ ...a, id, name: a.called ?? "", waits: true })).filter((s) => !s.parked);
+      return [a.called ?? "no name", `${list.length ? list.map((s) => `${s.name} (${rowLabel(s.row).toLowerCase()})`).join(", ") : "no session"}   link works until ${clock(a.until)}`] as const;
+    }),
+  );
+  const waiting = codes.length ? [{ title: "Not connected yet", rows: codes }] : [];
+  const next = named.length ? step("see a link again", cmd(`mcp start ${named[0]!.name}`)) : step("connect one", cmd("mcp start <name>"));
+  if (!apps.length) return { say: answer("No chat app is connected", { groups: waiting, next }) };
   const used = await lastUses(app);
   const here = isEndpointId(app.session) ? { session: app.session, helper: process.pid } : undefined;
   const rows = await Promise.all(
@@ -142,7 +185,7 @@ async function report(app: SessionApp): Promise<Record<string, unknown>> {
       return [a.name, `${reach.length ? reach.map((r) => `${r.name} (${rowLabel(r.row).toLowerCase()})`).join(", ") : "no session"}${last === undefined ? "" : `   ${last ? `used ${ago(last)}` : "never used"}`}${ownName(a) ? `   ${a.host}` : ""}`] as const;
     }),
   );
-  return { say: answer(`${count(apps.length, "chat app")} ${apps.length === 1 ? "is" : "are"} connected`, { groups: [{ title: "Chat apps", rows }, ...waiting], next: step("connect one more", cmd("mcp start <name>")) }) };
+  return { say: answer(`${count(apps.length, "chat app")} ${apps.length === 1 ? "is" : "are"} connected`, { groups: [{ title: "Chat apps", rows }, ...waiting], next: named.length ? next : step("connect one more", cmd("mcp start <name>")) }) };
 }
 
 /** Does the name come from the person? Then the list also says where the app is (else the name says it). */
@@ -171,13 +214,32 @@ const validBase = (chat: string | undefined): chat is string => !!chat && /^(?:h
 
 /**
  * A fresh address for one chat app, for 24 hours. `row`: the first app that signs in also gets this session, with that row.
- * `name`: what the person calls this connection. One code waits for each name (and one with no name): a new start with the
- * same name ends the one before.
+ * `name`: what the person calls this connection. One address waits for each name (and one with no name). The same name
+ * again shows the same link (it was sent already, so it must not die with no word); a start with no name makes a new one.
  */
 async function start(app: SessionApp, row: ChatRow | null, name: string): Promise<Record<string, unknown>> {
   if (!app.seesPrompts()) throw new UserError(noPrompts());
+  const again = name ? (await waitingChats()).find((a) => normalizeName(a.name) === normalizeName(name) && addrIn(a.url)) : undefined;
+  if (again) {
+    // (The agent reads it now: no row hangs on it from here on.)
+    if (agentReads(app) && !again.seen) {
+      await changeChat((f) => {
+        const a = f.apps[again.id];
+        if (!a || a.key) return;
+        const list = chosenFor(a);
+        choose(a, []);
+        a.seen = 1;
+        choose(a, list);
+      });
+      await tellFirst(app, again.id);
+    }
+    if (row) await chooseHere(app, again, app.session, row);
+    const now = (await waitingChats()).find((a) => a.id === again.id);
+    if (now) return startScreen(app, now, true);
+  }
   const apps = usedChat() ? await chatApps() : [];
   const [addr, id] = [toB64url(randomBuf(16)), toB64url(randomBuf(16))];
+  const seen = agentReads(app);
   const until = Date.now() + CHAT_START_MS;
   // Here first: syncChat of another window closes an address at the server that this computer does not know.
   const keep: string[] = [];
@@ -188,12 +250,13 @@ async function start(app: SessionApp, row: ChatRow | null, name: string): Promis
       if (a.until > Date.now() && normalizeName(a.called ?? "") !== normalizeName(name)) keep.push(k);
       else delete f.apps[k];
     }
-    f.apps[id] = { url: "", name: "", ...(name ? { called: name } : {}), host: "", key: "", at: Date.now(), until, opener: app.session, ...(row ? { first: { session: app.session, row } } : {}) };
+    f.apps[id] = { url: "", name: "", ...(name ? { called: name } : {}), host: "", key: "", at: Date.now(), until, opener: app.session, ...(seen ? { seen: 1 } : {}) };
+    if (row) choose(f.apps[id]!, [{ session: app.session, row }]);
   });
   const undo = () => changeChat((f) => void delete f.apps[id]);
   let chat: string | undefined;
   try {
-    const r = await request(app, "mcp_open", { app: id, hash: chatHash(addr), session: app.session, v: CHAT_PROTOCOL, ...(keep.length ? { keep } : {}), ...(row || name ? { first: lockChatFirst(addr, { ...(row ? { session: app.sessionLabel, row } : {}), ...(name ? { name } : {}) }) } : {}) });
+    const r = await request(app, "mcp_open", { app: id, hash: chatHash(addr), session: app.session, v: CHAT_PROTOCOL, ...(keep.length ? { keep } : {}), ...((row && !seen) || name ? { first: lockChatFirst(addr, { ...(row && !seen ? { session: app.sessionLabel, row } : {}), ...(name ? { name } : {}) }) } : {}) });
     // A server from before (one address for each session) took this as its own kind of start: close that again. It has no chat apps of this kind.
     if (r.v !== CHAT_PROTOCOL) {
       await undo();
@@ -218,6 +281,16 @@ async function start(app: SessionApp, row: ChatRow | null, name: string): Promis
   await changeChat((f) => {
     if (f.apps[id]) f.apps[id]!.url = url;
   });
+  const a = (await loadChat()).apps[id];
+  if (!a) throw new UserError(answer(failed("Nothing was opened"), { notes: ["It was ended in another window."] }));
+  return startScreen(app, { ...a, id, name, waits: true }, false);
+}
+
+/** The screen of an address that waits: what to send or type, who it lets in, and what that app gets. `again`: it was shown before. */
+async function startScreen(app: SessionApp, a: Waiting, again: boolean): Promise<Record<string, unknown>> {
+  const [name, url, addr] = [a.name, a.url, addrIn(a.url)];
+  const chat = url.slice(0, url.indexOf("/m/"));
+  const apps = usedChat() ? await chatApps() : [];
   // The one-time code of the shared address (the directory listings of Claude and ChatGPT): the person types it at the
   // sign-in. A chat server that does not answer: the person's own address, as before.
   const code = await codeFor(chat, addr);
@@ -227,7 +300,9 @@ async function start(app: SessionApp, row: ChatRow | null, name: string): Promis
   // (The name in Claude's dialog is the account, never a session: one connector reaches every session that is shared with it.)
   const account = (await loadState()).username ?? "";
   // Somebody else can have been faster with the address of the last start: who connected a short time ago?
-  const recent = apps.filter((a) => Date.now() - (a.connected ?? 0) < JUST_NOW_MS).sort((x, y) => (y.connected ?? 0) - (x.connected ?? 0))[0];
+  const recent = apps.filter((x) => Date.now() - (x.connected ?? 0) < JUST_NOW_MS).sort((x, y) => (y.connected ?? 0) - (x.connected ?? 0))[0];
+  const gets = (await chosenNow(a)).filter((s) => !s.parked);
+  const me = gets.some((s) => s.row === "me");
   // The facts as rows; the one line under them is the security fact (no end-to-end encryption).
   const rows: Row[] = [
     ...(name
@@ -248,13 +323,17 @@ async function start(app: SessionApp, row: ChatRow | null, name: string): Promis
           ["In Claude", claudeLink(url, account)],
           ["In ChatGPT", "chatgpt.com/plugins > + > Add custom MCP server"],
         ] as Row[])),
-    ["It lets in", `one chat app, ${name ? "" : "one time, "}for 24 hours. Keep one session open`],
-    row ? ["It gets", `"${app.sessionLabel}" (${name && row === "me" ? "as you: only for your own app" : rowLabel(row)})`] : ["It reaches", name ? "no session until you share one" : "no session until you share one with it"],
+    ["It lets in", `one chat app, ${again ? `until ${clock(a.until)}: the same link as before` : `${name ? "" : "one time, "}for 24 hours. Keep one session open`}`],
+    gets.length
+      ? [a.seen ? "You chose" : "It gets", gets.map((s) => `"${s.name}" (${name && s.row === "me" ? "as you: only for your own app" : rowLabel(s.row)})`).join(", ")]
+      : ["It reaches", name ? "no session until you share one" : "no session until you share one with it"],
+    ["The agent", a.seen && gets.length ? "read this link, so you say your choice once more after the sign-in" : null],
     // (The person who types the line alone finds here how a connection gets a name; "It's me" is only for their own app.)
-    ["With a name", name || row === "me" ? null : `${startLine("<name>", row)}   (for another person)`],
-    ["Last sign-in", recent ? `${recent.name}, ${Math.max(1, Math.round((Date.now() - (recent.connected ?? 0)) / 60_000))} min ago. Not you? ${cmd(`mcp stop ${recent.name}`)}` : null],
+    ["With a name", name || me ? null : `${startLine("<name>", gets[0]?.row ?? null)}   (for another person)`],
+    ["Last sign-in", recent ? `${recent.name}, ${Math.max(1, Math.round((Date.now() - (recent.connected ?? 0)) / 60_000))} min ago. Not ${ownName(recent) ? recent.name : "you"}? ${cmd(`mcp stop ${recent.name}`)}` : null],
   ];
-  return { say: answer(name ? `${name} can connect a chat app now${copied ? `   ${done("link copied")}` : ""}` : `Add peerlink in your chat app${copied ? `   ${done(code ? "code copied" : "address copied")}` : ""}`, { facts: rows, notes: [NO_ENCRYPTION], ...(name && !row ? { next: step("share a session after that", cmd(`share ${name}`)) } : {}) }) };
+  const head = name ? `${name} can connect a chat app now${copied ? `   ${done("link copied")}` : ""}` : `Add peerlink in your chat app${copied ? `   ${done(code ? "code copied" : "address copied")}` : ""}`;
+  return { say: answer(head, { facts: rows, notes: [NO_ENCRYPTION], ...(name && !gets.length ? { next: step("choose what it can do here", cmd(`share ${name}`)) } : {}) }) };
 }
 
 /** The chat server's one-time code for a new address (8 signs, XXXX-XXXX), or null when it does not give one. */
@@ -320,32 +399,54 @@ async function endCode(app: SessionApp, id: string): Promise<void> {
   await changeChat((f) => void delete f.apps[id]);
 }
 
+/** The word for the link of a start with no name, in a line and in a list. */
+const NO_LINK_NAME = "no name";
+
 async function stop(app: SessionApp, name: string): Promise<Record<string, unknown>> {
   const apps = usedChat() ? await chatApps() : [];
   const said = normalizeName(name);
-  const fresh = usedChat() ? Object.entries((await loadChat()).apps).filter(([, a]) => !a.key) : [];
-  // "mcp stop mostafa": a code with that name that nobody used yet ends too (alone, or with the connection of that name).
-  const named = said ? fresh.filter(([, a]) => normalizeName(a.called ?? "") === said) : [];
-  for (const [id] of named) await endCode(app, id);
-  const codeOf = named.length ? `The code of ${named[0]![1].called} does not work any more` : null;
-  if (!apps.length) {
-    await dropUnknownChats();
-    if (codeOf) return { say: done(codeOf) };
-    if (!name) for (const [id] of fresh) await endCode(app, id);
-    if (!name && fresh.length) return { say: done(fresh.length === 1 ? "The code of your last start does not work any more" : `${count(fresh.length, "code")} of your last starts do not work any more`) };
-    return { say: answer(name && fresh.length ? `No chat app or code has the name ${name.trim()}` : "No chat app is connected", { notes: [`Nothing was changed.${name && fresh.length ? ` Codes that wait: ${and(fresh.map(([, a]) => a.called ?? "one with no name"))}.` : ""}`], next: step("connect one", cmd("mcp start <name>")) }) };
-  }
+  // The links that nobody used yet, with a name or with none.
+  const fresh = usedChat() ? await waitingCodes() : [];
+  const called = (a: { called?: string }): string => a.called ?? NO_LINK_NAME;
+  const endLink = async ([id, a]: (typeof fresh)[number]): Promise<Record<string, unknown>> => {
+    await endCode(app, id);
+    return { say: done(a.called ? `The link of ${a.called} does not work any more` : "The link of your last start does not work any more") };
+  };
   let a: Connected | undefined;
   if (name) {
     a = apps.find((x) => normalizeName(x.name) === said) ?? (apps.length === 1 && /^(?:chat|mcp)$/.test(said) ? apps[0] : undefined);
-    if (!a && codeOf) return { say: done(codeOf) };
-    if (!a) return { say: answer(`No chat app with the name ${name.trim()} is connected`, { notes: [`Nothing was changed. Connected: ${and(apps.map((x) => x.name))}.`] }) };
-  } else if (apps.length === 1) a = apps[0];
+    // "mcp stop mostafa": a link with that name that nobody used yet ends too (alone, or with the connection of that name).
+    const link = fresh.find(([, x]) => normalizeName(called(x)) === said);
+    const ended = link ? await endLink(link) : null;
+    if (!a) {
+      if (ended) return ended;
+      await dropUnknownChats();
+      const all = [...apps.map((x) => x.name), ...fresh.map(([, x]) => called(x))];
+      return { status: "not_done", say: answer(all.length ? `No chat app has the name ${name.trim()}` : "No chat app is connected", { notes: [`Nothing was changed.${all.length ? ` Their names: ${and(all)}.` : ""}`], ...(all.length ? {} : { next: step("connect one", cmd("mcp start <name>")) }) }) };
+    }
+  } else if (apps.length + fresh.length === 1) {
+    if (fresh.length) return endLink(fresh[0]!);
+    a = apps[0];
+  } else if (!apps.length && !fresh.length) {
+    await dropUnknownChats();
+    return { say: answer("No chat app is connected", { notes: ["Nothing was changed."], next: step("connect one", cmd("mcp start <name>")) }) };
+  }
   // Several: the list, and nothing stops (the way back from a stop is long: a new address, the chat app again, each share again).
   // (The first row changes nothing: Enter on the list never disconnects one.)
   if (!a) {
-    const question = `${count(apps.length, "chat app")} are connected. Disconnect which one?`;
-    return { say: question, choose: { question, multi: false, options: [{ label: "None: keep them all", then: "not now" }, ...apps.map((x) => ({ label: `Disconnect ${x.name}`, then: `mcp stop ${x.name}` }))] } };
+    const question = "Disconnect which chat app?";
+    return {
+      say: question,
+      choose: {
+        question,
+        multi: false,
+        options: [
+          { label: "None: keep them all", then: "not now" },
+          ...apps.map((x) => ({ label: `Disconnect ${x.name}`, then: `mcp stop ${x.name}` })),
+          ...fresh.map(([, x]) => ({ label: `End the link of ${x.called ?? "the start with no name"} (${NOT_YET})`, then: `mcp stop ${called(x)}` })),
+        ],
+      },
+    };
   }
   const r = await disconnect(app, a);
   return {
@@ -356,27 +457,38 @@ async function stop(app: SessionApp, name: string): Promise<Record<string, unkno
   };
 }
 
-/** "mcp rename claude chat mostafa": the longest name of a connection at the start of the words, then its new name. With one connection the new name is enough. */
+/**
+ * "mcp rename claude chat mostafa": the longest name at the start of the words, then its new name. With one chat app the new
+ * name is enough. A name that waits for its sign-in can change too: its link stays the same.
+ */
 async function rename(app: SessionApp, words: string): Promise<Record<string, unknown>> {
-  const apps = usedChat() ? await chatApps() : [];
-  const usage = { say: `Type the new name: ${cmd(`mcp rename ${apps[0]?.name ?? "<name>"} <new name>`)}` };
+  const apps: Array<Connected | Waiting> = usedChat() ? [...(await chatApps()), ...(await waitingChats())] : [];
   if (!apps.length) return { say: answer("No chat app is connected", { next: step("connect one with a name", cmd("mcp start <name>")) }) };
   const parts = words.trim().replace(/\s+(?:to|as)\s+/i, " ").split(/\s+/).filter(Boolean);
-  let old: Connected | undefined;
+  let old: Connected | Waiting | undefined;
   let next = parts.join(" ");
-  for (let n = parts.length - 1; n > 0 && !old; n--) {
+  for (let n = parts.length; n > 0 && !old; n--) {
     old = apps.find((x) => normalizeName(x.name) === normalizeName(parts.slice(0, n).join(" ")));
     if (old) next = parts.slice(n).join(" ");
   }
+  // (Only its old name, from the list of an agent that has no box to go on in: the line with it, for the new name.)
+  if (!parts.length || (old && !next)) return { say: answer("Type the new name", { next: step("rename it", cmd(`mcp rename ${(old ?? apps[0]!).name} <new name>`)) }) };
   if (!old && apps.length === 1) old = apps[0];
   const clean = cleanSessionName(next);
-  if (!old || !clean) return parts.length ? { say: answer("Which connection gets the new name?", { notes: [`Connected: ${and(apps.map((x) => x.name))}.`], next: step("name one", cmd(`mcp rename ${apps[0]!.name} <new name>`)) }) } : usage;
+  if (!old || !clean) return { say: answer("Which chat app gets the new name?", { notes: [`Their names: ${and(apps.map((x) => x.name))}.`], next: step("name one", cmd(`mcp rename ${apps[0]!.name} <new name>`)) }) };
   const no = await nameProblem(clean, old.id);
   if (no) return { status: "not_done", say: no };
   const was = old.name;
   await changeChat((f) => {
-    if (f.apps[old!.id]) f.apps[old!.id]!.name = clean;
+    const a = f.apps[old!.id];
+    // (It can sign in at this moment: then it has a key, and its name is `name`.)
+    if (a?.key) a.name = clean;
+    else if (a) a.called = clean;
   });
+  if (isWaiting(old)) {
+    await tellFirst(app, old.id);
+    return { say: answer(done(`${was} is called ${clean} now`), { notes: [`It is ${NOT_YET}. Its link stays the same.`], next: step("see the link", cmd(`mcp start ${clean}`)) }) };
+  }
   return { say: answer(done(`${was} is called ${clean} now`), { notes: ["Its sessions and their rows stay as they are."], next: step("disconnect it", cmd(`mcp stop ${clean}`)) }) };
 }
 
@@ -386,9 +498,6 @@ async function rename(app: SessionApp, words: string): Promise<Record<string, un
 async function takenNames(but: string): Promise<string[]> {
   return [...Object.entries((await loadChat()).apps).flatMap(([id, a]) => (id !== but && a.name ? [a.name] : [])), ...(await loadContacts()).map((c) => c.name), ...(await allEndpoints()).map((e) => e.name)];
 }
-
-/** The address id inside the address of a chat app ("https://chat.peerlink-cli.com/m/<id>"), or "". */
-const addrIn = (url: string): string => /\/m\/([A-Za-z0-9_-]{22})$/.exec(url)?.[1] ?? "";
 
 /**
  * A chat app signed in (the relay's notice "mcp_connected"). The line for the person, or null when this computer does not
@@ -416,13 +525,18 @@ export async function onConnected(app: SessionApp, data: Record<string, unknown>
   const before = await chatApps();
   const name = freeChatName(host, local, await takenNames(id), pending?.called);
   let ok = false;
-  let first: { session: string; row: ChatRow } | undefined;
+  let called = pending?.called;
+  let gets: FirstShare[] = [];
+  let wants: FirstShare[] = [];
   await changeChat((f) => {
     const a = f.apps[id];
     // (The notice can come a little late: the clock of the server decides the exact end.)
     ok = !!key && (local || !!host) && !!a && !a.key && !a.stopped && a.url === pending?.url && a.until > Date.now() - 2 * 60_000;
     if (!ok) return;
-    first = a!.first;
+    // (From the file of this moment: the person can have changed the choice while the sign-in ran.)
+    if (a!.seen) wants = chosenFor(a!);
+    else gets = chosenFor(a!);
+    called = a!.called;
     f.apps[id] = { url: a!.url, name, host: local ? "an app on this computer" : host, key, at: a!.at, until: 0, connected: Date.now(), proven: 1 };
   });
   if (!ok) {
@@ -432,19 +546,33 @@ export async function onConnected(app: SessionApp, data: Record<string, unknown>
   }
   const a = (await chatApps()).find((x) => x.id === id)!;
   // (A name of the person's own is mostly another person: "Not mostafa?", never "Not you?".)
-  const notYou = `Not ${name === pending?.called ? name : "you"}? ${cmd(`mcp stop ${name}`)}`;
-  // "peerlink mcp start <row>": the person's typed choice in that session, for the first app that signs in.
-  if (first && isEndpointId(first.session)) {
-    const r = await shareChat(app, a, first.row, first.session).catch(() => null);
-    if (r && !r.full && !r.gone) return `${name} is connected, and ${first.row === "me" ? "it is you here" : first.row === "always" ? "it is always allowed here" : first.row === "read" ? "it can read here" : "it can write here"}. ${notYou}`;
+  const notYou = `Not ${name === called ? name : "you"}? ${cmd(`mcp stop ${name}`)}`;
+  // What the person chose for it, at the start or while the link waited: the first app that signs in gets it now.
+  const failedIn: string[] = [];
+  for (const s of gets) {
+    if (!isEndpointId(s.session)) continue;
+    const r = await shareChat(app, a, s.row, s.session).catch(() => null);
+    const e = r && !r.full && !r.gone ? null : await endpointById(s.session);
+    if (e && !e.parked) failedIn.push(e.name);
   }
+  const reach = await reachOf(a);
+  const again = failedIn.length ? ` Not shared with it: ${and(failedIn)}. Type there: ${cmd(`share ${name}`)}.` : "";
+  if (reach.length === 1) {
+    const [s] = reach;
+    const can = s!.row === "me" ? "it is you" : s!.row === "always" ? "it is always allowed" : s!.row === "read" ? "it can read" : "it can write";
+    return `${name} is connected, and ${can} in ${s!.name}.${again} ${notYou}`;
+  }
+  if (reach.length) return `${name} is connected. It reaches ${reaches(reach)}.${again} ${notYou}`;
+  // (The agent read the link, OpenCode: the choice was only kept. The person says it once more, now that the app is known.)
+  const want = (await Promise.all(wants.map(async (s) => ({ ...s, e: await endpointById(s.session) })))).find((s) => s.e && !s.e.parked);
+  if (want) return `${name} is connected (at ${a.host}). To give it ${rowLabel(want.row)}, type in ${want.e!.name}: ${cmd(`share ${name} ${rowLabel(want.row).toLowerCase()}`)}. ${notYou}`;
   // The same name two times: the person had an app from this host already (two accounts there, or a lost sign-in).
-  const older = name === pending?.called ? undefined : before.find((x) => name.startsWith(`${x.name}-`));
+  const older = name === called ? undefined : before.find((x) => name.startsWith(`${x.name}-`));
   if (older) {
     const last = (await lastUses(app)).get(older.id);
     return `${name} is connected, beside ${older.name}${last === undefined ? "" : last ? ` (used ${ago(last)})` : " (never used)"}. To keep only the new one: ${cmd(`mcp stop ${older.name}`)}`;
   }
-  return `${name} is connected (at ${a.host}). ${notYou}`;
+  return `${name} is connected (at ${a.host}).${again} To share this session with it: ${cmd(`share ${name}`)}. ${notYou}`;
 }
 
 /**
@@ -469,6 +597,7 @@ export async function syncChat(app: SessionApp): Promise<string[]> {
     if (e instanceof RelayCallError && (e.code === "mcp_off" || /does not know|unknown op/.test(e.message))) return lines;
     throw e;
   }
+  await noteNames().catch(() => {});
   const known = new Map(server.map((a) => [a.app, a]));
   const local = (await loadChat()).apps;
   const old = (t: number) => Date.now() - t > 60_000;
@@ -493,7 +622,25 @@ export async function syncChat(app: SessionApp): Promise<string[]> {
       await changeChat((f) => void delete f.apps[id]);
       await endAddress(a.url);
       lines.push(`${a.name} is not connected any more. To connect it again: ${startAgain(a)}`);
-    } else if (!a.key && !known.has(id) && old(a.at)) await changeChat((f) => void delete f.apps[id]);
+    } else if (!a.key && !known.has(id) && old(a.at)) {
+      let mine = false;
+      await changeChat((f) => {
+        mine = !!f.apps[id] && !f.apps[id]!.key;
+        if (mine) delete f.apps[id];
+      });
+      // (One window says it. A link that the person ended is not in the file any more.)
+      if (mine && a.called) lines.push(`The link of ${a.called} ended${a.until <= Date.now() ? ": nobody used it in 24 hours" : ""}. A new one: ${startLine(a.called, null)}`);
+    } else if (!a.key && known.has(id)) {
+      // (A chosen session that is gone, or a change that the server did not hear: the sign-in page says what is true.)
+      const there = await chosenNow({ ...a, id, name: a.called ?? "", waits: true });
+      const less = there.length < chosenFor(a).length;
+      if (less)
+        await changeChat((f) => {
+          const x = f.apps[id];
+          if (x && !x.key) choose(x, chosenFor(x).filter((s) => there.some((t) => t.session === s.session)));
+        });
+      if (less || a.untold) await tellFirst(app, id);
+    }
   }
   for (const s of server) {
     const a = local[s.app];

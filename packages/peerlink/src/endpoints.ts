@@ -197,8 +197,10 @@ const CARRY_MS = 15 * 60_000;
 interface Past {
   /** Sessions that wrote to a person, or have something from one. */
   used: Set<string>;
-  /** Sessions that are shared with a chat app. */
+  /** Sessions that are shared with a chat app, or that one gets at its sign-in. */
   doors: Set<string>;
+  /** The chat apps that get a session at their sign-in: session id -> their ids. */
+  waits: Map<string, string[]>;
   hooks: Map<string, string[]>;
   me: string | null;
 }
@@ -211,7 +213,10 @@ async function readPast(): Promise<Past> {
   for (const f of st.files_in ?? []) used.add(f.session);
   const hooks = new Map<string, string[]>();
   for (const [name, h] of Object.entries((await readJson<{ hooks?: Record<string, { session?: string }> }>(homeFile("hooks.json")))?.hooks ?? {})) if (h?.session) hooks.set(h.session, [...(hooks.get(h.session) ?? []), name]);
-  return { used, doors: new Set(Object.values((await readJson<EndpointsFile>(homeFile("endpoints.json")))?.byDir ?? {}).filter((e) => e?.chats?.length).map((e) => e.id)), hooks, me };
+  // The chat apps that get a session at their sign-in (chat-wait.ts): it is a door too, so its conversation keeps it.
+  const waits = new Map<string, string[]>();
+  for (const a of st.chat_waits ?? []) if (a.until > Date.now()) for (const id of a.sessions) waits.set(id, [...(waits.get(id) ?? []), a.id]);
+  return { waits, used, doors: new Set([...Object.values((await readJson<EndpointsFile>(homeFile("endpoints.json")))?.byDir ?? {}).filter((e) => e?.chats?.length).map((e) => e.id), ...waits.keys()]), hooks, me };
 }
 
 export interface OpenAs {
@@ -241,7 +246,9 @@ export async function openConversation(dir: string, agent: string | null, win: A
   const moves: Array<[from: string, to: string]> = [];
   const dropped: Array<{ id: string; code: string }> = [];
   // A chat app is a sender with a name like "claude chat": a new session in a folder with that name gets a number.
-  const chatNames = ((await loadState()).chat_apps ?? []).map((a) => normalizeName(a.name));
+  // (Also of one that did not sign in yet: its link was sent with that name.)
+  const st = await loadState();
+  const chatNames = [...(st.chat_apps ?? []), ...(st.chat_waits ?? []).filter((a) => a.until > Date.now())].map((a) => normalizeName(a.name));
   await updateJson<EndpointsFile>("endpoints", empty, (f) => {
     let base = folderEntry(f, abs, key, agent, fid);
     const baseKey = Object.keys(f.byDir).find((k) => f.byDir[k] === base)!;
@@ -301,7 +308,7 @@ export async function openConversation(dir: string, agent: string | null, win: A
       if (named) (e.named = named), (e.name = name);
     };
     const news = (from: Endpoint): StartNews | undefined => {
-      const n: StartNews = { ...(from.shares.length ? { before: [...from.shares] } : {}), ...(from.chats?.length ? { chats: [...from.chats] } : {}), ...(past.hooks.has(from.id) ? { hooks: past.hooks.get(from.id)! } : {}) };
+      const n: StartNews = { ...(from.shares.length ? { before: [...from.shares] } : {}), ...(from.chats?.length || past.waits.has(from.id) ? { chats: [...(from.chats ?? []), ...(past.waits.get(from.id) ?? [])] } : {}), ...(past.hooks.has(from.id) ? { hooks: past.hooks.get(from.id)! } : {}) };
       return Object.keys(n).length ? n : undefined;
     };
 

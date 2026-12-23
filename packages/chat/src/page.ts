@@ -99,10 +99,11 @@ const from = (w: Who): string =>
  */
 const ownerOf = (owner: string | null): string => (owner ? esc(owner) : "the owner");
 const Owner = (owner: string | null): string => (owner ? esc(owner) : "The owner");
-type First = { session: string; row: ChatRow } | null;
+type First = { session: string; row: ChatRow; more?: number } | null;
 
-/** What the app gets by this sign-in: no session, or (for "peerlink mcp start <row>") the one session where the owner typed it. */
-const gets = (first: First, owner: string | null, done = false): string =>
+/** What the app gets by this sign-in: no session, or what the owner chose for it at the start or while the address waited. */
+const gets = (first: First, owner: string | null, done = false): string => `${getsOne(first, owner, done)}${first?.more ? ` It also reaches ${first.more} more ${first.more === 1 ? "session" : "sessions"}, each with the permission that ${ownerOf(owner)} chose.` : ""}`;
+const getsOne = (first: First, owner: string | null, done: boolean): string =>
   !first
     ? `It reaches no coding session ${done ? "yet" : "now"}. ${Owner(owner)} shares each session with it.`
     : first.row === "me"

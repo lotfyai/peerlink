@@ -146,6 +146,8 @@ describe("a chat app as a sender: what the chat Worker and the helper make in th
     expect([openForPage(link, words), openForPage(toHex(sha256(new TextEncoder().encode(link))), words), openForPage(toB64url(randomBytes(16)), words)]).toEqual(["shop", null, null]);
     const first = lockChatFirst(link, { session: "shop", row: "me" });
     expect([openChatFirst(link, first), openChatFirst("x".repeat(22), first), openChatFirst(link, lockForPage(link, '{"session":"shop","row":"admin"}')), openChatFirst(link, "")]).toEqual([{ session: "shop", row: "me" }, null, null, null]);
+    // More sessions, chosen while the address waited: how many, and nothing that is no number.
+    for (const [more, says] of [[2, { more: 2 }], [0, {}], [-1, {}], ["9", {}], [1e6, { more: 99 }]] as const) expect(openChatFirst(link, lockForPage(link, JSON.stringify({ session: "shop", row: "read", more })))).toEqual({ session: "shop", row: "read", ...says });
     for (const bad of ["", "AAAA", "not base64 !", toB64(randomBytes(10))]) expect([openChatName(key, bad), openChatAnswer(key, bad), openForPage(link, bad)]).toEqual([null, null, null]);
   });
 

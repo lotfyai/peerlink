@@ -32,9 +32,10 @@ import { allEndpoints, endpointById, folderGone, helperOf, isEndpointId } from "
 import { statusRows, wakeWords } from "./wake-helper.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { hookTrouble, listHooks } from "./hooks.ts";
-import { mcpCommand } from "./mcp.ts";
-import { chatHint, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
-import { chatApp, chatApps, usedChat } from "./chat-store.ts";
+import { mcpCommand, shareNewChat } from "./mcp.ts";
+import { chatHint, chatLabel, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
+import { chatApp, chatApps, usedChat, waitingChats } from "./chat-store.ts";
+import { waitingHere } from "./chat-wait.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
@@ -590,6 +591,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "ask") rest1 = rest1.replace(/\s+for\s+access$/i, "");
   // A chat app in the line ("share with claude chat it's me", "unshare claude chat", "message claude chat: ..."): it is a
   // sender like a person, with its own words (chat-share.ts). Other names of the same line go on below.
+  // "share a chat app mostafa" (the row "a chat app" of the share list): a new one is made on the way of the share; a name
+  // that exists already is that chat app (mcp.ts).
+  const fresh = first === "share" ? await shareNewChat(app, rest1, typed || app.typedCommand(args)) : null;
+  if (fresh && "result" in fresh) return fresh.result;
+  if (fresh) rest1 = fresh.known;
   const chat = await chatWords(app, first, rest1, typed || app.typedCommand(args), rawRest);
   if (chat) {
     if (!chat.rest || first !== "share") return chat.result;
@@ -1239,25 +1245,32 @@ function fitRows(people: Array<{ label: string; then: string }>, tail: Array<{ l
   return [...people.slice(start, start + room), { label: `More people (${left} more)`, then: more(start + room) }, ...tail];
 }
 
+/** Beside a name that has this session already. */
+const HAS_IT = "   has it already: change how";
+
 /**
  * "share" with no name: one list for everybody who can get this session. The contacts, the colleagues of my org (Ask first
- * only), each chat app that is connected and does not have this session yet, then a new chat app and a webhook. One choice:
- * a row is one line. With more people than fit, "More people" shows the next ones; the last rows stay.
+ * only), who has it already, each chat app by its name (connected or not yet), then a new chat app and a webhook. One
+ * choice: a row is one line. With more people than fit, "More people" shows the next ones; the last rows stay.
  */
 async function shareList(app: SessionApp, ep: { name: string; shares: string[]; chats?: string[] }, contacts: Contact[], from: number): Promise<Record<string, unknown>> {
-  const open = contacts.filter((c) => !ep.shares.includes(c.code)).map((c) => ({ label: c.name, then: `share ${short(c)}` }));
+  const has = (c: Contact): boolean => ep.shares.includes(c.code);
+  const row = (c: Contact, more = ""): { label: string; then: string } => ({ label: `${c.name}${more}`, then: `share ${short(c)}` });
+  const open = contacts.filter((c) => !has(c)).map((c) => row(c));
   const mates = (await colleaguesToShare(app).catch(() => [] as string[])).map((name) => ({ label: `${name} (colleague, Ask first)`, then: `share ${name}` }));
-  const apps = usedChat() ? (await chatApps()).filter((a) => !ep.chats?.includes(a.id)) : [];
-  const connected = usedChat() && (await chatApps()).length > 0;
-  // A chat app that is connected: its row shares this session with it (the three rows next). None: the row says that it
-  // connects one first, and that is what it does (mcp start); the chat app gets a session when one is shared with it.
+  // The chat apps by name, connected or not yet: the row shares this session with it (the permissions come next). Then a new
+  // one, on the way of the same share (mcp.ts shareNewChat). Who has the session already stands last: its permission can
+  // change here too (owner, 2026-12-23: "cannot see anyone here to select the permission").
+  const apps = usedChat() ? [...(await chatApps()), ...(await waitingChats())] : [];
+  const here = new Set([...(ep.chats ?? []), ...(await waitingHere(app.session)).map((w) => w.a.id)]);
+  const again = [...contacts.filter(has).map((c) => row(c, HAS_IT)), ...apps.filter((a) => here.has(a.id)).map((a) => ({ label: `${a.name}${HAS_IT}`, then: `share ${a.name}` }))];
   const tail = [
-    ...apps.map((a) => ({ label: `${a.name}   chat app`, then: `share ${a.name}` })),
-    { label: connected ? "Another chat app (Claude, ChatGPT): connect it first" : "A chat app (Claude, ChatGPT): connect one first", then: "mcp start" },
+    ...apps.filter((a) => !here.has(a.id)).map((a) => ({ label: chatLabel(a), then: `share ${a.name}` })),
+    { label: `${apps.length ? "Another" : "A"} chat app (Claude, ChatGPT)`, then: "share a chat app" },
     { label: "A webhook (GitHub, Stripe, a script)", then: "webhook start" },
   ];
   const question = `Share "${ep.name}" with whom?`;
-  return { say: question, choose: { question, multi: false, options: fitRows([...open, ...mates], tail, from, (next) => `share more ${next}`) } };
+  return { say: question, choose: { question, multi: false, options: fitRows([...open, ...mates, ...again], tail, from, (next) => `share more ${next}`) } };
 }
 
 /** Codes that are not contacts and wrote to me: their messages wait at the server (never shown here). */

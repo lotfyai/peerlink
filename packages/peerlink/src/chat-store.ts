@@ -10,8 +10,13 @@ import { CHAT_APP_RE, chatAppName, type ChatRow } from "@peerlink/protocol";
 import { CHAT_CODE } from "../../../plugin/hooks/approval.mjs";
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
 import { normalizeName } from "./names.ts";
-import { updateState } from "./store.ts";
+import { loadState, updateState } from "./store.ts";
 
+/** A session and the row that a chat app gets there at its sign-in. */
+export interface FirstShare {
+  session: string;
+  row: ChatRow;
+}
 export interface ChatApp {
   /** Its address, as the person added it in the chat app. It works for ONE sign-in: after that it opens nothing. */
   url: string;
@@ -31,8 +36,20 @@ export interface ChatApp {
   until: number;
   /** When it signed in. */
   connected?: number;
-  /** "peerlink mcp start <row>": the session where it was typed, and the row. The first app that signs in gets that share. */
-  first?: { session: string; row: ChatRow };
+  /**
+   * What the first app that signs in gets: chosen at the start ("mcp start mostafa read only") or while the address waits
+   * ("share mostafa read only"). `also`: further sessions. (Two fields: a helper before 0.3.9 knows only `first`.)
+   */
+  first?: FirstShare;
+  also?: FirstShare[];
+  /**
+   * The address was shown where the agent reads it too (OpenCode). Then no row hangs on it (M4 of the sixth review): what the
+   * person chose is only kept in `wants`, and after the sign-in peerlink shows the line that gives it.
+   */
+  seen?: 1;
+  wants?: FirstShare[];
+  /** The server did not hear the last change of these yet (its sign-in page says them). */
+  untold?: 1;
   /** The session that typed the start: it shows the notice. */
   opener?: string;
   /** Stopped here, and the server did not hear it yet (no connection at that moment). */
@@ -63,17 +80,55 @@ const load = async (): Promise<ChatFile> => {
 };
 export const loadChat = load;
 
-/** Change the file. The names of the connected chat apps (no keys) go into state.json: the Tab key reads no key file. */
+/** What the person chose for a chat app that did not sign in yet. */
+export const chosenFor = (a: ChatApp): FirstShare[] => (a.seen ? (a.wants ?? []) : [...(a.first ? [a.first] : []), ...(a.also ?? [])]);
+export function choose(a: ChatApp, list: FirstShare[]): void {
+  for (const k of ["first", "also", "wants"] as const) delete a[k];
+  if (a.seen) {
+    if (list.length) a.wants = list;
+    return;
+  }
+  const [first, ...also] = list;
+  if (first) a.first = first;
+  if (also.length) a.also = also;
+}
+
+/**
+ * A start with a name that nobody used yet ("mcp start mostafa", its link was sent). The person can already share sessions
+ * with that name: `name` is what they called it, and there is no key.
+ */
+export type Waiting = ChatApp & { id: string; waits: true };
+export const isWaiting = (a: Connected | Waiting): a is Waiting => (a as Waiting).waits === true;
+const waitingOf = (f: ChatFile): Waiting[] => Object.entries(f.apps).flatMap(([id, a]) => (!a.key && a.called && !a.stopped && a.until > Date.now() ? [{ ...a, name: a.called, id, waits: true as const }] : []));
+/** The names that wait for their sign-in, the oldest first. */
+export const waitingChats = async (): Promise<Waiting[]> => (usedChat() ? waitingOf(await load()).sort((x, y) => x.at - y.at) : []);
+/** A name whose link ended with no sign-in (it is told one time, then forgotten: mcp.ts syncChat). */
+export const endedChat = async (name: string): Promise<string | null> =>
+  usedChat() ? (Object.values((await load()).apps).find((a) => !a.key && a.called && a.until <= Date.now() && normalizeName(a.called) === normalizeName(name))?.called ?? null) : null;
+
+/** The names of the chat apps, connected and waiting (no keys, no links), in state.json: the lists and the bar read no key file. */
+export async function noteNames(file?: ChatFile): Promise<void> {
+  if (!file && !usedChat()) return;
+  const f = file ?? (await load());
+  const names = connectedOf(f).map((a) => ({ id: a.id, name: a.name, at: a.connected ?? a.at }));
+  const waits = waitingOf(f).map((a) => ({ id: a.id, name: a.name, until: a.until, sessions: chosenFor(a).map((s) => s.session) }));
+  const now = await loadState();
+  if (JSON.stringify([now.chat_apps ?? [], now.chat_waits ?? []]) === JSON.stringify([names, waits])) return;
+  await updateState((s) => {
+    if (names.length) s.chat_apps = names;
+    else delete s.chat_apps;
+    if (waits.length) s.chat_waits = waits;
+    else delete s.chat_waits;
+  });
+}
+
+/** Change the file, and the names in state.json with it. */
 export async function changeChat(fn: (f: ChatFile) => void): Promise<ChatFile> {
   const f = await updateJson<ChatFile>("chat", empty, (x) => {
     if (typeof x.apps !== "object" || !x.apps) x.apps = {};
     fn(x);
   });
-  const names = connectedOf(f).map((a) => ({ id: a.id, name: a.name, at: a.connected ?? a.at }));
-  await updateState((s) => {
-    if (names.length) s.chat_apps = names;
-    else delete s.chat_apps;
-  });
+  await noteNames(f);
   return f;
 }
 

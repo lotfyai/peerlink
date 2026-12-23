@@ -54,9 +54,9 @@ describe("a name for each connection", () => {
     if (process.env.SHOW) console.log(said);
     // One link to send, the code beside it, and the next step with the name.
     expect(said).toMatch(/^mostafa can connect a chat app now\n\n {2}Send this MCP link: +http\S+\/m\/[\w-]{22}\n {2}They can: +open it, or add it as an MCP server in their app\n {2}Or this code: +[0-9A-Z]{4}-[0-9A-Z]{4} [^\n]*\n/);
-    expect(said).toMatch(/\n {2}To share a session after that: \S+ share mostafa$/);
+    expect(said).toMatch(/\n {2}To choose what it can do here: \S+ share mostafa$/);
     expect(await typed("mcp start muse")).toMatch(/^muse can connect a chat app now\n/);
-    expect(await typed("mcp")).toMatch(/^No chat app is connected\n\n {2}Codes that wait:\n {4}mostafa {3}code works until (?:tomorrow )?\d\d:\d\d\n {4}muse {6}code works until (?:tomorrow )?\d\d:\d\d\n/);
+    expect(await typed("mcp")).toMatch(/^No chat app is connected\n\n {2}Not connected yet:\n {4}mostafa {3}no session {3}link works until (?:tomorrow )?\d\d:\d\d\n {4}muse {6}no session {3}link works until (?:tomorrow )?\d\d:\d\d\n\n {2}To see a link again: \S+ mcp start mostafa$/);
     // The first code still works after the second start.
     const { app } = await signIn("mostafa");
     expect(await names()).toEqual(["mostafa"]);
@@ -110,20 +110,22 @@ describe("a name for each connection", () => {
     await typed("mcp start guest");
     const guest = (await code("guest"))!.url;
     await typed("mcp start other");
-    expect(await typed("mcp stop guest")).toBe("✓ The code of guest does not work any more");
+    expect(await typed("mcp stop guest")).toBe("✓ The link of guest does not work any more");
     expect((await new ChatApp(guest, CLAUDE).begin()).status).toBe(404);
     // The other code still waits, and no connection was touched.
     expect((await new ChatApp((await code("other"))!.url, CLAUDE).begin()).status).toBe(200);
     expect(await names()).toEqual(["mostafa", "phone", "tablet"]);
-    expect(await typed("mcp stop nobody")).toMatch(/^No chat app with the name nobody is connected\n\n {2}Nothing was changed\./);
+    expect(await typed("mcp stop nobody")).toMatch(/^No chat app has the name nobody\n\n {2}Nothing was changed\. Their names: mostafa, phone, tablet and 1 more\.$/);
     await typed("mcp stop other");
   }, 60_000);
 
-  it("the same name again: the code before ends; a start with no name ends only the code with no name", async () => {
+  it("the same name again: the same link, it was sent already; a start with no name ends only the code with no name", async () => {
     await typed("mcp start guest");
     const first = (await code("guest"))!.url;
-    await typed("mcp start guest");
-    expect((await new ChatApp(first, CLAUDE).begin()).status).toBe(404);
+    const again = await typed("mcp start guest");
+    expect(again).toContain(first);
+    expect(again).toMatch(/\n {2}It lets in: +one chat app, until (?:tomorrow )?\d\d:\d\d: the same link as before\n/);
+    expect((await new ChatApp(first, CLAUDE).begin()).status).toBe(200);
     await typed("mcp start");
     const bare = (await code())!.url;
     await typed("mcp start");
@@ -140,7 +142,7 @@ describe("a name for each connection", () => {
     expect(await typed("mcp rename claude chat laptop")).toMatch(/^✓ claude chat is called laptop now/);
     expect(await names()).toEqual(["laptop", "mostafa", "phone", "tablet"]);
     expect(await typed("mcp")).toMatch(/laptop {4}shop \(always allow\)/);
-    expect(await typed("mcp rename nobody x")).toMatch(/^Which connection gets the new name\?/);
+    expect(await typed("mcp rename nobody x")).toMatch(/^Which chat app gets the new name\?/);
     expect(await typed("mcp rename laptop phone")).toMatch(/^✗ phone is connected already/);
     expect(await names()).toEqual(["laptop", "mostafa", "phone", "tablet"]);
   }, 60_000);
