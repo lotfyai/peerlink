@@ -36,6 +36,7 @@ import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
 import { chatToolRefusal, inProject, isChatTool, isInboxPath, noProjectText, decide, folderProblem, hookCommands, insideSandbox, isSafeCommand, isSecretPath, makesProgramName, mentionsSecret, opensInbox, persistentKind, programByPattern, reachesPeerlinkPlace, ruleFits, readTurnOnly, runsPeerlink, yesTurnRuns, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { PRIVATE_LINE, bareCode, receivedHome } from "../../../plugin/hooks/lib.mjs";
+import { secretLine } from "../../../plugin/hooks/root.mjs";
 import { notHere } from "./private-here.ts";
 
 type Json = Record<string, unknown>;
@@ -412,8 +413,8 @@ export function windowNotice(home: string, dir: string, text: string): boolean {
 
 /**
  * A private line that the person typed in OpenCode: "peerlink email <address>", "/peer org <address>", "peerlink 4821
- * 7730", a webhook's signing secret (PRIVATE_LINE in plugin/hooks/lib.mjs, the one rule of every agent), or the 8 digits
- * alone while a code from a mail waits. Its words after the root, or null. OpenCode gives every typed line to the model,
+ * 7730", a webhook's signing secret (PRIVATE_LINE in plugin/hooks/lib.mjs, the one rule of every agent), the 8 digits
+ * alone while a code from a mail waits, or such a secret alone while a webhook waits for it. Its words after the root, or null. OpenCode gives every typed line to the model,
  * so such a line never goes on (the prompt hook stops it).
  */
 export function privateTyped(text: unknown, home: string, session = ""): string | null {
@@ -422,6 +423,12 @@ export function privateTyped(text: unknown, home: string, session = ""): string 
   const words = /^\/?peerlink\s+([\s\S]+)$/i.exec(t)?.[1] ?? /^\/peer\s+([\s\S]+)$/i.exec(t)?.[1] ?? null;
   if (words !== null && PRIVATE_LINE.test(words.trim())) return words.trim();
   if (bareCode(t) && codeOpen(home, session)) return t;
+  // The secret of a service alone, while a webhook waits for it.
+  try {
+    return secretLine(t, readFileSync(path.join(home, "run", "secret-open"), "utf8"));
+  } catch {
+    /* no webhook waits */
+  }
   return null;
 }
 

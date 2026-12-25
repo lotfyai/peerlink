@@ -167,10 +167,16 @@ describe("event URLs", () => {
     expect((await local()).deploy).toEqual(before.deploy);
   });
 
-  it("Slack and Linear make their own secret: peerlink asks for it and makes nothing", async () => {
-    const r = await p.call("create_hook", { name: "slack", provider: "slack" });
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain("Slack makes the signing secret itself");
+  it("Slack and Linear make their own secret: with none the webhook waits, and the agent hears that it never asks for it", async () => {
+    const r = await p.call("create_hook", { name: "slack-later", provider: "slack", instruction: "Answer in the thread.", allowed_commands: ["npm test"] });
+    expect(r.isError, r.text).toBe(false);
+    expect(flat(r.text)).toContain("Never ask for the secret in the chat");
+    expect(r.text).not.toMatch(/\/h\//);
+    // The person gives it with a line of their own: the instruction and the commands stay.
+    const given = "0a".repeat(16);
+    expect((await p.call("command", { args: `webhook start slack slack-later ${given}` })).data.say).toMatch(/^✓ Webhook slack-later is ready/);
+    expect(JSON.parse(await fs.readFile(path.join(home, "hooks.json"), "utf8")).hooks["slack-later"]).toMatchObject({ signing_secret: given, instruction: "Answer in the thread.", allowed_commands: ["npm test"] });
+    await p.call("command", { args: "webhook stop slack-later" });
     const ok = await p.call("create_hook", { name: "slack", provider: "slack", signing_secret: ["fake", "slack", "signing", "value"].join("-") });
     expect(ok.isError, ok.text).toBe(false);
     expect(ok.text).not.toContain("Event Subscriptions");
@@ -202,7 +208,6 @@ describe("event URLs", () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string; choose?: { options: Array<{ then: string }> } };
     expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "gitlab-server", "slack", "linear", "sentry", "other"].map((x) => `webhook start ${x}`));
     // GitLab.com: GitLab makes the signing token (GitLab's own advice for new webhooks); the server never sees it.
-    expect((await run("webhook start gitlab")).say).toMatch(/^What is the signing token of your GitLab webhook\?\n\n {2}1 {2}In the GitLab project[\s\S]*Generate signing token[\s\S]*peerlink webhook start gitlab <the token>$/);
     const lab = await run(`webhook start gitlab whsec_${Buffer.from("a-gitlab-signing-key-0123456789").toString("base64")}`);
     expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*At GitLab: +the form where you made the signing token\n {2}URL: +http/);
     expect(lab.say).not.toContain("Secret token");
@@ -210,7 +215,7 @@ describe("event URLs", () => {
     const own = await run("webhook start gitlab-server");
     expect(own.say).toMatch(/Webhook gitlab-2 is ready[\s\S]*Secret token: +[0-9a-f]{64}/);
     expect((await hookNames())).toContain("gitlab-2");
-    expect((await run("webhook start stripe")).say).toMatch(/^What is the signing secret of your Stripe webhook\?[\s\S]*Reveal secret[\s\S]*peerlink webhook start stripe <the secret>$/);
+    expect((await run("webhook start stripe")).say).toMatch(/^✓ Webhook stripe has a URL now\n\n {2}URL: +http\S+\/h\/\S+\n[\s\S]*Reveal secret[\s\S]*peerlink webhook start stripe <the secret>$/);
     const stripe = (await run("webhook start stripe whsec_" + "0123456789abcdef")).say;
     expect(stripe).toContain("Webhook stripe is ready");
     expect((await run("webhook start nightly")).say).toContain("Webhook nightly is ready");
@@ -248,10 +253,7 @@ describe("event URLs", () => {
     await run("webhook stop github-actions");
   });
 
-  it("Stripe makes its own secret: peerlink asks for it first; a wrong session name makes nothing", async () => {
-    const r = await p.call("create_hook", { name: "pay", provider: "stripe" });
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain("Stripe makes the signing secret itself");
+  it("a wrong session name makes nothing", async () => {
     const s = await p.call("create_hook", { name: "pay", provider: "github", session: "payments" });
     expect(s.isError).toBe(true);
     expect(s.text).toContain('you have no session named "payments"');

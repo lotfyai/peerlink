@@ -13,7 +13,7 @@
 // Errors: Antigravity goes on when a hook fails or is too slow, so a guarded turn answers "deny" for each error in here.
 // Outside a guarded turn an error ends in silence. No network.
 import net from "node:net";
-import { PRIVATE_LINE, bareCode, clearLines, clearTaint, codeWaits, fastCommand, findHelpers, hookJson, linksApart, processInfo, readInput, readTaint, request, shown as typedHere, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, bareCode, bareSecret, clearLines, clearTaint, codeWaits, fastCommand, findHelpers, hookJson, linksApart, processInfo, readInput, readTaint, request, shown as typedHere, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
 import { decide, exposes, hookCommands, inboxPathOf, noteOutsideWrite, noteOwnWork, opensInbox, outsideReason, outsideWrites, ownTool } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
@@ -123,7 +123,8 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   if (str(input.rootConversationId) && input.rootConversationId !== conversation) return;
   if (input.invocationNum !== 0 && input.invocationNum !== undefined) return;
   const steps = lastSteps(input.transcriptPath);
-  const text = str(input.lastUserInput);
+  // (The secret of a service alone, while a webhook waits for it, is the line that gives it: lib.mjs bareSecret.)
+  const text = bareSecret(str(input.lastUserInput)) ?? str(input.lastUserInput);
   const dataDir = cliDataDir(input.transcriptPath);
   // Its first prompt: the person made this conversation in the open window (/clear), so the window keeps its session.
   const fresh = steps?.length === 1;

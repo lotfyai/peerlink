@@ -75,11 +75,11 @@ const OTHERS = [
 /**
  * What "webhook start" can make (SERVICES in webhook-command.ts). `need`: every webhook can get a name, and some services
  * need one more value: the row only puts the line into the box, and this line says what to type (register.js). Enter with
- * nothing more still runs: the webhook gets the name of its service, or peerlink says where to find the value and the line
- * comes back into the box.
+ * nothing more still runs: the webhook gets the name of its service. When the service makes the secret itself, the URL
+ * comes first, and the line comes back into the box for the secret.
  */
 const CALLED = "Type a name for it, for example muse. Enter alone: the service's name.";
-const SECRET = "Type a name if you want, then paste the secret. Enter alone: where it is.";
+const SECRET = "Enter alone: you get its URL. Or type a name, or paste the secret.";
 const SERVICES = [
   ["github", "events of a repository", CALLED],
   ["github-actions", "a workflow step, checked with GitHub's token", "Type a name, owner/repository, or both. Enter alone: this folder's own."],

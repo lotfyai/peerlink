@@ -245,6 +245,23 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     for (const w of ["webhook start github-actions sara/app", "webhook start github", "webhook start stripe", "webhook start sentry", "webhook start", "webhook stop stripe", "webhook list", "org list", "org members", "org", "org all"]) expect(secret(w), w).toBe(false);
   });
 
+  it("a webhook waits for its secret: the line comes back into the box, also with a name; a secret alone is given to it, and never a prompt", async () => {
+    const KEY = "5e".repeat(32);
+    helper = (line) => ({ say: line.includes(KEY) ? "✓ Webhook web is ready" : "✓ Webhook web has a URL now\n\n  URL:   https://relay.example/h/x\n\n  1  Save it.\n  To finish: peerlink webhook start sentry web <the secret>" });
+    expect(await enterBox("/peer webhook start sentry web")).toBe(false);
+    await new Promise((ok) => setTimeout(ok, 150));
+    expect(box.text).toBe("/peer webhook start sentry web ");
+    // The person pastes over it, or empties the box first: only the secret, while the webhook waits.
+    await fs.writeFile(path.join(home, "run", "secret-open"), JSON.stringify({ until: Date.now() + 60_000, waits: [{ service: "sentry", name: "web" }] }));
+    ran.length = 0;
+    expect(await enterBox(KEY)).toBe(false);
+    await settle();
+    expect([box.text, ran]).toEqual(["", [`peerlink webhook start sentry web ${KEY}`]]);
+    // Nothing waits any more: such a text is a prompt like any other.
+    await fs.rm(path.join(home, "run", "secret-open"));
+    expect(await enterBox(KEY)).toBe(true);
+  });
+
   it("SECURITY: nothing private is in a line that Claude Code runs or the model reads", async () => {
     const seen: string[] = [];
     const watch = { ...$, prompt: { ...$.prompt, fill: async (x: { text: string }) => (seen.push(x.text), $.prompt.fill(x)) } };

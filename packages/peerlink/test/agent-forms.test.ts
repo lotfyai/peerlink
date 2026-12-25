@@ -136,6 +136,12 @@ describe("OpenCode: a typed private line never reaches the model; the person rea
     await fs.writeFile(path.join(home, "run", "code-open"), String(Date.now() + 600_000));
     expect(privateTyped("4821-7730", home, "ses_1")).toBe("4821-7730");
     expect(privateTyped("my port is 48217730", home, "ses_1")).toBeNull();
+    // The secret of a service alone, while a webhook waits for it.
+    const key = "5e".repeat(32);
+    expect(privateTyped(key, home, "ses_1")).toBeNull();
+    await fs.writeFile(path.join(home, "run", "secret-open"), JSON.stringify({ until: Date.now() + 60_000, waits: [{ service: "sentry", name: "web" }] }));
+    expect(privateTyped(key, home, "ses_1")).toBe(`webhook start sentry web ${key}`);
+    await fs.rm(path.join(home, "run", "secret-open"));
     const { o, ctx } = fakeOpenCode();
     const stop = await plainPlugin({ home }).setup(ctx);
     const w = await openWindow();

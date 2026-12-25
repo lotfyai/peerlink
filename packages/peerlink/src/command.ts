@@ -37,7 +37,7 @@ import { mcpCommand, shareNewChat } from "./mcp.ts";
 import { chatHint, chatLabel, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
 import { chatApp, chatApps, usedChat, waitingChats } from "./chat-store.ts";
 import { waitingHere } from "./chat-wait.ts";
-import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
+import { secretFor, webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
 import { NUMBER, fromNumber, notNowAnswer, recipients } from "./pick.ts";
@@ -969,6 +969,8 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
   // ("username" and "mcp" ask by themselves: app.ts usernameCommand, mcp.ts.)
   if ((first === "webhook" || first === "webhooks") && webhookOpens(rest)) {
     const x = webhookName(rest);
+    const waiting = await secretFor(app, rest);
+    if (waiting) return { what: `Save this secret for the webhook "${waiting}"? Then its events wake "${app.sessionLabel}".`, shows: ["webhook", waiting], wish: { act: "webhook" as const, who: x.who ?? [waiting] } };
     return webhookQuestion(app, x.name, x.rotate, [], x.who ? { who: x.who } : {});
   }
   return null;

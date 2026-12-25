@@ -421,6 +421,20 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     await w.hook("Stop");
   });
 
+  it("a secret alone, while a webhook waits for it: the turn ends before the model, and the webhook is ready", async () => {
+    const key = "7f".repeat(32);
+    const first = await w.type("/peer webhook start sentry web");
+    expect([first.stopped, first.shown]).toEqual([true, expect.stringContaining("/h/")]);
+    await w.hook("Stop");
+    const given = await w.type(key);
+    expect(given.stopped).toBe(true);
+    expect(given.shown).toContain("Webhook web is ready");
+    expect(given.model).not.toContain(key);
+    await w.hook("Stop");
+    expect((await w.type("/peer webhook stop web")).shown).toContain("The webhook web is off");
+    await w.hook("Stop");
+  });
+
   it("the Node.js sleeper (Windows) does the same: three tools, a tool call cannot wake it, a typed command does", async () => {
     const h = await newHome("agy-node");
     initIdentity(h, relay.url, "Nora");

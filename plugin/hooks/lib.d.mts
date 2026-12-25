@@ -52,6 +52,7 @@ export function clearLines(say: string, width?: number): string;
 /** A line (after the word peerlink) with a mail address or a mail code: never for the model. */
 export const PRIVATE_LINE: RegExp;
 export function bareCode(prompt: unknown): boolean;
+export function bareSecret(prompt: unknown): string | null;
 export function codeWaits(sessionId: unknown, now?: number): boolean;
 /** A typed command in any of its forms ("/peerlink x", "$peerlink-x"), as "peerlink x". `say`: the answer when it cannot run. */
 export function typedCommand(prompt: unknown, place?: "" | "antigravity"): { text: string; say?: string };

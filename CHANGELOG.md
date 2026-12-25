@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.14
+
+- **The URL comes first.** Sentry, Stripe and Linear want the webhook's URL before they give the secret, but `/peer webhook start sentry` asked for the secret first and showed no URL. Now it shows the URL, the steps at the service, and the line for the secret. Slack and GitLab.com work in the same way. With the secret in the first line, the webhook is ready at once, as before.
+- A webhook without its secret takes no event, and nothing of a request reaches the agent. `/peer webhook` says "waits for its secret", and `/peer webhook <name>` shows the URL and the steps again.
+- **The steps for Sentry use the words of its page:** Settings > Custom Integrations, and Issues > Created. They say that Sentry hides the Client Secret after 5 minutes.
+- **A new secret for a webhook that works:** `/peer webhook start sentry <name> <the new secret>`. The URL stays the same. Before, you had to make the webhook again.
+- **A secret pasted alone goes to its webhook.** While a webhook waits, a prompt that is only a secret of that service never reaches the model, in Claude Code, Codex, OpenCode and Antigravity. In Claude Code the line also comes back into the box, so you only paste the secret and press Enter.
+- **The agent never needs the secret.** Ask it for a webhook with your own instruction: it makes the webhook, and you give the secret with your own line, which never goes into the conversation.
+
 ## 0.3.13
 
 - **Sentry can wake a session: `/peer webhook start sentry`.** An internal integration of Sentry calls the webhook itself, with no program between. The signature is checked on your computer, with the integration's Client Secret. The first screen says where to find it, and Sentry's token in its place is refused with a clear line.

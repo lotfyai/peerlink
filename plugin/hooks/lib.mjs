@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
 import { screenLine, shapeLog } from "./screen-rule.mjs";
-import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, knownFirstWord, linksApart, shown as shownAs, shownInTerminal, typedRoot, unknownWord } from "./root.mjs";
+import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, knownFirstWord, linksApart, secretLine, shown as shownAs, shownInTerminal, typedRoot, unknownWord } from "./root.mjs";
 export { knownFirstWord, unknownWord };
 
 export { ROOT, ROOT_TAKEN, linksApart };
@@ -335,6 +335,16 @@ export const PRIVATE_LINE = /^(?:email\s+\S|webhooks?\s+start\s+(?:stripe|slack|
 export function bareCode(prompt) {
   if (typeof prompt !== "string" || prompt.length > 40 || !/^[\s\d\u0660-\u0669\u06f0-\u06f9-]+$/u.test(prompt)) return false;
   return (prompt.match(/-/g) ?? []).length <= 1 && (prompt.match(/[\d\u0660-\u0669\u06f0-\u06f9]/gu) ?? []).length === 8;
+}
+
+/** A prompt that is only the secret of a service, while a webhook waits for it: "peerlink webhook start sentry <secret>". Or null. */
+export function bareSecret(prompt) {
+  try {
+    const line = secretLine(prompt, readFileSync(path.join(home(), "run", "secret-open"), "utf8"));
+    return line && `peerlink ${line}`;
+  } catch {
+    return null; // no webhook waits
+  }
 }
 
 /**

@@ -9,8 +9,8 @@ import { ago, answer, count, done, facts, failed, list, off as notNow, step, typ
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints } from "./endpoints.ts";
-import { localHook, type LocalHook } from "./hook-local.ts";
-import { actionsYaml, createHook, hmacTestCommand, hookTrouble, listHooks, reposHere, repositoryOf, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
+import { localHook, needsSecret, type LocalHook } from "./hook-local.ts";
+import { actionsYaml, createHook, giveSecret, hmacTestCommand, hookName, hookTrouble, listHooks, reposHere, repositoryOf, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
 import { isGitlabSigningToken } from "./hook-check.ts";
 import { SAMPLE_EVENTS, signedSample } from "./hook-sample.ts";
 import type { SessionApp } from "./session-app.ts";
@@ -20,8 +20,12 @@ interface Service {
   word: string;
   name: string;
   provider: Provider;
-  /** The service makes the signing secret itself: the question for it, and where it is (lines of a numbered list). */
-  secret?: { question: string; word: "secret" | "token"; where: readonly string[] };
+  /**
+   * The service makes the signing secret itself, and most of them only after they have the webhook's URL. So the URL comes
+   * first: these steps use it, and end where the person copies the secret (the owner, 2026-12-25: "where is webhook url?").
+   * Each step is one line of at most 73 signs.
+   */
+  secret?: { word: "secret" | "token"; steps: readonly string[] };
   /** A service on the person's own server: its events may come from any network. */
   ownServer?: boolean;
 }
@@ -34,11 +38,11 @@ export const SERVICES: readonly Service[] = [
     provider: "stripe",
     // docs.stripe.com/webhooks and /workbench/event-destinations (read 2026-12-18).
     secret: {
-      question: "What is the signing secret of your Stripe webhook?",
       word: "secret",
-      where: [
+      steps: [
         "In Stripe, open Workbench > Webhooks (dashboard.stripe.com/webhooks).",
-        "Create an event destination: the events, then Webhook endpoint. As URL, type any https URL for now.",
+        "Create an event destination: the events, then Webhook endpoint.",
+        "Put the URL into Endpoint URL, and save it.",
         "Open the new destination. Select Reveal secret, and copy it (whsec_...).",
       ],
     },
@@ -49,9 +53,12 @@ export const SERVICES: readonly Service[] = [
     provider: "gitlab",
     // docs.gitlab.com/user/project/integrations/webhooks (read 2026-12-18).
     secret: {
-      question: "What is the signing token of your GitLab webhook?",
       word: "token",
-      where: ["In the GitLab project, open Settings > Webhooks, and select Add new webhook.", "Select Generate signing token, and copy it. Keep the page open."],
+      steps: [
+        "In the GitLab project, open Settings > Webhooks > Add new webhook.",
+        "Put the URL into URL. At Trigger, select Pipeline events.",
+        "Select Generate signing token, and copy it. Then save the webhook.",
+      ],
     },
   },
   { word: "gitlab-server", name: "GitLab on your own server", provider: "gitlab", ownServer: true },
@@ -59,8 +66,15 @@ export const SERVICES: readonly Service[] = [
     word: "slack",
     name: "Slack",
     provider: "slack",
-    // docs.slack.dev/authentication/verifying-requests-from-slack (read 2026-12-18).
-    secret: { question: "What is the signing secret of your Slack app?", word: "secret", where: ["Open your app at api.slack.com/apps.", "Open Basic Information. At App Credentials, show the Signing Secret, and copy it."] },
+    // docs.slack.dev/authentication/verifying-requests-from-slack and /apis/events-api/using-http-request-urls (read 2026-12-18).
+    secret: {
+      word: "secret",
+      steps: [
+        "Open your app at api.slack.com/apps. Turn Event Subscriptions on.",
+        "Put the URL into Request URL. Add the bot events, and save it.",
+        "Open Basic Information > App Credentials, and copy the Signing Secret.",
+      ],
+    },
   },
   {
     word: "linear",
@@ -68,24 +82,28 @@ export const SERVICES: readonly Service[] = [
     provider: "linear",
     // linear.app/developers/webhooks (read 2026-12-18).
     secret: {
-      question: "What is the signing secret of your Linear webhook?",
       word: "secret",
-      where: ["In Linear, open Settings > API, and select New webhook.", "Type a label and any https URL for now. Choose the events, and save it.", "Copy the signing secret of the webhook."],
+      steps: [
+        "In Linear, open Settings > API > New webhook.",
+        "Type a label, and put the URL into URL. Choose the events, and save it.",
+        "Copy the signing secret of the webhook.",
+      ],
     },
   },
   {
     word: "sentry",
     name: "Sentry",
     provider: "sentry",
-    // docs.sentry.io/organization/integrations/integration-platform (internal integrations, webhooks; read 2026-12-25).
+    // The form of a new internal integration (the owner's picture, 2026-12-25). Sentry shows the Client Secret for 5 minutes
+    // after the integration is made (getsentry/sentry, sentry_app.py is_secret_visible), then only "Rotate client secret".
     secret: {
-      question: "What is the Client Secret of your Sentry integration?",
       word: "secret",
-      where: [
-        "In Sentry, open Settings > Developer Settings > Custom Integrations. Select Create New Integration > Internal Integration.",
-        "Type a name, and any https URL for now as Webhook URL.",
-        "At Permissions, set Issue & Event to Read. At Webhooks, select issue.",
-        "Save it, and copy the Client Secret (not the token).",
+      steps: [
+        "In Sentry, open Settings > Custom Integrations > Create New Integration.",
+        "Select Internal Integration, and type a name.",
+        "Put the URL into Webhook URL.",
+        "Set Issue & Event to Read. Select Issues > Created. Save it.",
+        "Copy the Client Secret at once: Sentry hides it after 5 minutes.",
       ],
     },
   },
@@ -118,7 +136,7 @@ export const AT_THE_SERVICE: Record<Provider, string> = {
   gitlab: "Delete it at GitLab too: Settings > Webhooks, then Delete.",
   slack: "Turn it off at Slack too: your app > Event Subscriptions.",
   linear: "Delete it at Linear too: Settings > API, the webhook, then Delete.",
-  sentry: "Delete it at Sentry too: Settings > Developer Settings, the integration.",
+  sentry: "Delete it at Sentry too: Settings > Custom Integrations.",
   "hmac-sha256": "Remove its URL from your script too.",
 };
 
@@ -130,7 +148,7 @@ const NEW_URL_AT: Record<Provider, readonly [string, string]> = {
   gitlab: ["Put it at GitLab", "Settings > Webhooks > the webhook > Edit > URL"],
   slack: ["Put it at Slack", "your app > Event Subscriptions > Request URL"],
   linear: ["Put it at Linear", "Settings > API > the webhook > URL"],
-  sentry: ["Put it at Sentry", "Developer Settings > your integration > Webhook URL"],
+  sentry: ["Put it at Sentry", "Custom Integrations > your integration > Webhook URL"],
   "hmac-sha256": ["Put it", "in your script"],
 };
 
@@ -229,7 +247,7 @@ const mine = async (app: SessionApp): Promise<{ here: string[]; elsewhere: numbe
 
 /** The state of one webhook, in a few words. */
 const stateOf = (h: Record<string, unknown>): string =>
-  h.enabled === false ? notNow("turned off: too many events") : typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : notNow("waits for its first event");
+  h.needs_secret ? notNow("waits for its secret") : h.enabled === false ? notNow("turned off: too many events") : typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : notNow("waits for its first event");
 
 async function report(app: SessionApp): Promise<Say> {
   if (app.outsideTurn) return { say: answer("Your webhooks are not shown here", { notes: ["A message from outside started this turn."] }) };
@@ -238,6 +256,7 @@ async function report(app: SessionApp): Promise<Say> {
   const elsewhere = all.length - here.length;
   const more = elsewhere ? `${elsewhere} more in your other sessions.` : null;
   const waits = app.outsideStatus();
+  const unfinished = here.find((h) => h.needs_secret);
   // (One line: what the person must act on first.)
   const note = waits ? `${waits}.` : (troubles(here)[0] ?? app.hookNote() ?? more);
   return {
@@ -245,7 +264,7 @@ async function report(app: SessionApp): Promise<Say> {
       ? answer(`${count(here.length, "webhook wakes", "webhooks wake")} this session`, {
           groups: [{ title: "Webhooks", rows: here.map((h) => [String(h.name), stateOf(h)]) }],
           notes: [note],
-          next: waits ? step("let the commands run again", "peerlink webhook resume") : here.length === 1 ? step("see its URL", `peerlink webhook ${String(here[0]!.name)}`) : step("see the URL of one", "peerlink webhook <name>"),
+          next: waits ? step("let the commands run again", "peerlink webhook resume") : unfinished ? step(`finish ${String(unfinished.name)}`, `peerlink webhook ${String(unfinished.name)}`) : here.length === 1 ? step("see its URL", `peerlink webhook ${String(here[0]!.name)}`) : step("see the URL of one", "peerlink webhook <name>"),
         })
       : answer("No webhook wakes this session", { notes: [more], next: step("add one", "peerlink webhook start") }),
   };
@@ -283,21 +302,45 @@ export function nameAndValue(s: Service, rest: string): { name: string; value: s
 
 async function start(app: SessionApp, word: string, said: string, byPerson: boolean): Promise<Say> {
   const moved = said ? null : await takeHookHere(app, word);
-  if (moved) return { say: answer(done(`The webhook ${moved} comes to this session now`), { notes: ["The URL is the same."], next: step("stop it", `peerlink webhook stop ${moved}`) }) };
+  if (moved) {
+    const it = await localHook(moved);
+    if (it && needsSecret(it)) return pending(app, moved, it, byPerson);
+    return { say: answer(done(`The webhook ${moved} comes to this session now`), { notes: ["The URL is the same."], next: step("stop it", `peerlink webhook stop ${moved}`) }) };
+  }
   const s = serviceOf(word);
   // "webhook start deploy": a name for a service of their own.
   if (!s) return signed(app, [word, said].filter(Boolean).join(" "), byPerson);
   if (s.provider === "hmac-sha256") return signed(app, said || (await freeName(app, "events")), byPerson);
   const { name: called, value: rest } = nameAndValue(s, said);
   const line = `peerlink webhook start ${s.word}${called ? ` ${called}` : ""}`;
-  // The service makes the secret: the question for it, with where it is, and the line with the value to add.
-  if (s.secret && !rest) return { say: answer(s.secret.question, { notes: numbered(s.secret.where), next: step("give it", `${line} <the ${s.secret.word}>`) }) };
+  // The service makes the secret, and the person does not have it yet: the URL first, then where the secret is, and the line
+  // that takes it. The same line again shows the same webhook, and makes no second one.
+  if (s.secret && !rest) {
+    const open = await unfinishedHere(app, s.provider, called);
+    if (open.length) return pending(app, open[0]!, (await localHook(open[0]!))!, byPerson);
+    app.markExposed();
+    const h = await createHook(app, { name: called || (await freeName(app, s.word)), provider: s.provider });
+    return pending(app, String(h.name), (await localHook(String(h.name)))!, byPerson, true);
+  }
   // A secret in the wrong form never makes a webhook: no real event of the service would pass its check (the tour: "start
   // stripe not-a-secret" made one). Stripe's starts with whsec_; Slack's is 32 hexadecimal signs; Sentry's is 64
   // (its token, sntryi_..., stands beside it on the same page).
   const form = s.word === "stripe" ? /^whsec_[A-Za-z0-9+/=_-]{16,}$/ : s.word === "slack" ? /^[0-9a-f]{32}$/i : s.word === "sentry" ? /^[0-9a-f]{64}$/i : null;
   if (s.secret && rest && form && !form.test(rest.trim()))
     return { say: answer(failed(`This is not a ${s.name.split(" ")[0]} ${s.secret.word}`), { notes: [s.word === "stripe" ? "It starts with whsec_." : s.word === "sentry" ? "Copy the Client Secret (64 letters and digits), not the token." : "It is 32 letters and digits."], next: step("give it", `${line} <the ${s.secret.word}>`) }) };
+  // The secret of a webhook that has its URL already: it is saved here, and the webhook works from this moment.
+  if (rest && (s.secret || s.ownServer)) {
+    const to = await takesSecret(app, s, called, byPerson);
+    if (Array.isArray(to)) return { say: answer(failed("Which webhook gets this secret?"), { notes: [`These wait for one: ${list(to)}.`], next: step("give it", `peerlink webhook start ${s.word} <name> <the ${s.secret?.word ?? "token"}>`) }) };
+    if (to) {
+      const first = needsSecret((await localHook(to))!);
+      await giveSecret(app, to, rest);
+      const session = (await localHook(to))!.session;
+      const other = session !== app.session ? (await allEndpoints()).find((e) => e.id === session)?.name : undefined;
+      const wakes = other || app.eventsWake() ? `The next event from ${s.name.split(/[ .]/)[0]} wakes ${other ? `"${other.slice(0, 24)}"` : "this session"}.` : "Its events show at your next prompt: this window cannot wake up.";
+      return { say: answer(done(first ? `Webhook ${to} is ready` : `Webhook ${to} has the new secret`), { notes: [first ? wakes : "Its URL is the same."], next: step("test it", `peerlink webhook test ${to}`) }) };
+    }
+  }
   // GitHub Actions: the repository whose runs may send. A missing one is a question, never a failure.
   let repository: string | undefined;
   if (s.provider === "github-actions") {
@@ -318,6 +361,54 @@ async function start(app: SessionApp, word: string, said: string, byPerson: bool
   if (!byPerson) return hidden(app, head, name);
   const copied = s.provider === "github-actions" && (await copyToClipboard(actionsYaml(String(h.url), String(h.key))));
   return { say: setupScreen(app, head, name, { provider: s.provider, url: String(h.url), secret: typeof h.signing_secret === "string" ? h.signing_secret : null, key: String(h.key ?? app.identity.publicKeysB64.box_pk), repository, copied, onlyFailures: s.provider === "github" }) };
+}
+
+/**
+ * This session's webhooks of one service that still wait for their secret (`called`: only the one with this name). `any`: in
+ * every session of the person (their own line names it, and the webhook stays with its session).
+ */
+async function unfinishedHere(app: SessionApp, provider: Provider, called = "", any = false): Promise<string[]> {
+  const out: string[] = [];
+  const name = called ? hookName(called) : "";
+  for (const h of await listHooks(app)) {
+    const n = String(h.name);
+    if ((any || h.session === app.session) && h.needs_secret && (!name || n === name) && (await localHook(n))?.provider === provider) out.push(n);
+  }
+  return out;
+}
+
+/**
+ * Which webhook a typed secret is for: the one that waits for it, or (only by the person's own line, with its name) one that
+ * works already and gets a new secret, for example after "Rotate client secret" at Sentry. null: none, a new webhook is
+ * made with it. Several names: the person must say which one.
+ */
+async function takesSecret(app: SessionApp, s: Service, called: string, byPerson: boolean): Promise<string | string[] | null> {
+  const open = s.ownServer ? [] : await unfinishedHere(app, s.provider, called, byPerson && called !== "");
+  if (open.length) return open.length === 1 ? open[0]! : open;
+  if (!called || !byPerson) return null;
+  const name = hookName(called);
+  const mine = (await listHooks(app)).find((h) => h.name === name && h.session === app.session && h.enabled !== false);
+  return mine && (await localHook(name))?.provider === s.provider ? name : null;
+}
+
+/** For the question before an agent's call: does this line give a waiting webhook its secret? Its name, or null. */
+export async function secretFor(app: SessionApp, rest: string): Promise<string | null> {
+  const m = /^start\s+(\S+)\s+([\s\S]+)$/i.exec(rest);
+  const s = m ? serviceOf(m[1]!) : undefined;
+  if (!m || !s?.secret) return null;
+  const { name, value } = nameAndValue(s, m[2]!);
+  const open = value ? await unfinishedHere(app, s.provider, name) : [];
+  return open.length === 1 ? open[0]! : null;
+}
+
+/** A webhook that has its URL and waits for the secret of its service: the URL, what to do there, and the line that ends it. */
+function pending(app: SessionApp, name: string, h: LocalHook, byPerson: boolean, made = false): Say {
+  const head = made ? done(`Webhook ${name} has a URL now`) : `Webhook ${name} waits for its secret`;
+  return byPerson ? { say: pendingScreen(head, name, h) } : hidden(app, head, name);
+}
+function pendingScreen(head: string, name: string, h: LocalHook): string {
+  const s = SERVICES.find((x) => x.provider === h.provider && x.secret)!;
+  return answer(head, { facts: [["URL", h.url ?? null]], notes: numbered(s.secret!.steps), next: step("finish", `peerlink webhook start ${s.word} ${name === s.word ? "" : `${name} `}<the ${s.secret!.word}>`) });
 }
 
 export const REPOSITORY_QUESTION = "Which GitHub repository sends the events?";
@@ -418,10 +509,10 @@ export function setupScreen(app: Pick<SessionApp, "eventsWake">, head: string, n
       break;
     case "sentry":
       rows = [
-        ["At Sentry", "Settings > Developer Settings > your integration"],
+        ["At Sentry", "Settings > Custom Integrations > your integration"],
         ["Webhook URL", x.url],
-        ["Webhooks", "issue"],
-        ["Test", "assign an issue to yourself"],
+        ["Webhooks", "Issues > Created, or the boxes you want"],
+        ["Test", "make a new error in your app"],
       ];
       break;
     case "github-actions":
@@ -480,6 +571,7 @@ async function details(app: SessionApp, name: string, byPerson: boolean): Promis
 /** The details of one webhook from this computer's own entry (also for a terminal: cli.ts). */
 export function detailsText(app: Pick<SessionApp, "eventsWake">, name: string, h: LocalHook, key: string): string {
   if (!h.url) return answer(failed(`Webhook ${name} has no URL on this computer`), { notes: ["The answer of the server was lost when it was made."], next: step("make a new URL", `peerlink webhook rotate ${name}`) });
+  if (needsSecret(h)) return pendingScreen(`Webhook ${name} waits for its secret`, name, h);
   return setupScreen(app, `Webhook ${name}`, name, { provider: h.provider, url: h.url, secret: h.signing_secret, key, ...(h.actions ? { repository: h.actions.repo } : {}), ...(h.instruction ? { instruction: h.instruction } : {}), allowed: h.allowed_commands ?? [], onlyFailures: h.only_failures === true });
 }
 
@@ -558,6 +650,7 @@ async function testEvent(app: SessionApp, name: string | undefined, event: strin
   if (!n) return { say: answer(failed("Name the webhook to test"), { notes: [here.length ? `Here: ${here.join(", ")}.` : "No webhook wakes this session."], next: step("test one", "peerlink webhook test <name>") }) };
   const h = await localHook(n);
   if (!h || typeof h.url !== "string" || !/^https?:/.test(h.url)) return { say: answer(failed(`No webhook ${n} on this computer`), { next: step("see them", "peerlink webhook list") }) };
+  if (needsSecret(h)) return { say: answer(failed("No test event sent"), { notes: [`The webhook ${n} waits for its secret.`], next: step("finish it", `peerlink webhook ${n}`) }) };
   const events = SAMPLE_EVENTS[h.provider];
   const ev = event ?? events[0];
   // (The events are a row: a service's names can be long.)

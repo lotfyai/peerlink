@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, linksApart, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, personLine, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint, waitForHelpers, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, linksApart, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, personLine, bareCode, bareSecret, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint, waitForHelpers, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -185,6 +185,10 @@ async function main() {
       // A run with no window (wake.ts): Claude Code runs this hook some milliseconds after it started peerlink's helper, before
       // that helper is ready. The hook of the run's one fixed prompt waits for the run's own helper (at most 12 seconds).
       if (!helper && process.env.PEERLINK_WAKE_RUN && typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT) [helper = null, ...others] = await waitForHelpers(input.session_id, 12000);
+      // The secret of a service alone, while a webhook waits for it: it is the line "webhook start sentry <secret>", so it is a
+      // private line from here on, and the model never reads it.
+      const pasted = userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length ? bareSecret(input.prompt) : null;
+      if (pasted) input.prompt = pasted;
       // Fast path (Claude Code): an exact peerlink command that the user typed runs in the helper, with
       // no model turn; its answer is shown to the user and the prompt goes no further. The helper
       // checks the form first and answers handled:false when it is not exact (then the model handles it).

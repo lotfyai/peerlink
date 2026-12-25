@@ -530,7 +530,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
     "create_hook",
     {
       description:
-        `Create a public event URL bound to this session (default) for GitHub, Stripe, GitLab, Slack, Linear, Sentry or any system. (The command tool's "webhook start <service>" does the same in one step.) When the user already said what to do ("tell me when CI fails"), that is the instruction: ask only for what is missing. Else ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret; Stripe, Slack, Linear, Sentry and GitLab.com make their own: ask the user for it (signing_secret; GitLab's signing token starts with whsec_; Sentry's is the Client Secret of an internal integration). hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp. The result never holds the URL or the secret: they show only to the user. When it is made, tell the user to type: peerlink webhook <name> (it shows the URL, the secret and the steps at the service).`,
+        `Create a public event URL bound to this session (default) for GitHub, Stripe, GitLab, Slack, Linear, Sentry or any system. (The command tool's "webhook start <service>" does the same in one step.) When the user already said what to do ("tell me when CI fails"), that is the instruction: ask only for what is missing. Else ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret; Stripe, Slack, Linear, Sentry and GitLab.com make their own, most of them only after they have the URL: leave signing_secret out, and never ask for it in the chat. The webhook is made and waits; the user gives the secret with a line of their own that you never see (peerlink webhook <name> shows it). hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp. The result never holds the URL or the secret: they show only to the user. When it is made, tell the user to type: peerlink webhook <name> (it shows the URL, the secret and the steps at the service).`,
       inputSchema: {
         name: z.string().min(1).max(40),
         instruction: z.string().max(2000).optional(),
@@ -561,7 +561,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
       app().markExposed();
       const q = webhookQuestion(app(), a.name, false, a.allowed_commands ?? [], a);
       // (After the person's yes the result shows on their screen: peerlink's short form, never the record.)
-      return app().whenAsked(q, async () => ({ ...forTheAgent(await createHook(app(), a)), say: answer(done(`The webhook ${a.name} is made`), { next: step("see its URL", `peerlink webhook ${a.name}`) }) }));
+      return app().whenAsked(q, async () => ({ ...forTheAgent(await createHook(app(), a)), say: answer(done(`The webhook ${a.name} is made`), { next: step("see its URL and steps", `peerlink webhook ${a.name}`) }) }));
     }),
   );
 

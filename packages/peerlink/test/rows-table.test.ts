@@ -55,12 +55,12 @@ describe("a row whose line needs one more value never runs: it fills the box and
     expect(nexts("peerlink webhook start ")).toEqual([
       ["github", "webhook start github", "needs: Type a name for it, for example muse. Enter alone: the service's name."],
       ["github-actions", "webhook start github-actions", "needs: Type a name, owner/repository, or both. Enter alone: this folder's own."],
-      ["stripe", "webhook start stripe", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
-      ["gitlab", "webhook start gitlab", "needs: Type a name if you want, then paste the token. Enter alone: where it is."],
+      ["stripe", "webhook start stripe", "needs: Enter alone: you get its URL. Or type a name, or paste the secret."],
+      ["gitlab", "webhook start gitlab", "needs: Enter alone: you get its URL. Or type a name, or paste the token."],
       ["gitlab-server", "webhook start gitlab-server", "needs: Type a name for it, for example muse. Enter alone: the service's name."],
-      ["slack", "webhook start slack", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
-      ["linear", "webhook start linear", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
-      ["sentry", "webhook start sentry", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
+      ["slack", "webhook start slack", "needs: Enter alone: you get its URL. Or type a name, or paste the secret."],
+      ["linear", "webhook start linear", "needs: Enter alone: you get its URL. Or type a name, or paste the secret."],
+      ["sentry", "webhook start sentry", "needs: Enter alone: you get its URL. Or type a name, or paste the secret."],
       ["other", "webhook start other", "needs: Type a name for it, for example deploy. Enter alone: events."],
     ]);
   });

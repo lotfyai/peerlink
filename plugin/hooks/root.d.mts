@@ -20,3 +20,5 @@ export declare function joinedInvite(text: string): string;
 export declare function unknownWord(word: string, rest?: string): string;
 /** Is this a first word after the root that peerlink knows? */
 export declare function knownFirstWord(word: string): boolean;
+/** A prompt that is only the secret of a service, while a webhook waits for it: the line that gives it, or null. */
+export declare function secretLine(prompt: unknown, marker: unknown, now?: number): string | null;

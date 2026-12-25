@@ -16,7 +16,7 @@ import { SETUP_LINE, packageOf } from "./version.ts";
 const run = promisify(execFile);
 
 export type { Provider } from "./hook-local.ts";
-import { loadLocalHooks as loadLocal, setLocalHook as setLocal, type LocalHook, type Provider } from "./hook-local.ts";
+import { needsSecret, loadLocalHooks as loadLocal, setLocalHook as setLocal, type LocalHook, type Provider } from "./hook-local.ts";
 import { actionsRule } from "./hook-oidc.ts";
 import { isGitlabSigningToken } from "./hook-check.ts";
 import { VERSION } from "./setup.ts";
@@ -47,7 +47,7 @@ function setupSteps(provider: Provider, url: string, secret: string | null, key:
     case "linear":
       return ["In Linear, open Settings > API > Webhooks, and change the URL of the webhook:", rows([["URL", url]]), "Then save it."];
     case "sentry":
-      return ["In Sentry, open Settings > Developer Settings > Custom Integrations > your integration, and change:", rows([["Webhook URL", url], ["Webhooks", "issue"]]), "Then save it."];
+      return ["In Sentry, open Settings > Custom Integrations > your integration, and change:", rows([["Webhook URL", url], ["Webhooks", "Issues > Created"]]), "Then save it."];
     case "github-actions":
       return [
         "Add this step at the end of a job in .github/workflows:",
@@ -188,7 +188,7 @@ export async function githubRepo(dir = projectDir()): Promise<string | null> {
 }
 
 /** The name as the server stores it: lower case letters, digits, - and _. */
-const hookName = (words: string): string => words.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+/, "").slice(0, 40);
+export const hookName = (words: string): string => words.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+/, "").slice(0, 40);
 
 /** My webhooks at the server, as it lists them. */
 async function serverHooks(app: PeerApp): Promise<Array<Record<string, unknown>>> {
@@ -207,6 +207,22 @@ async function ownSessionId(words: string, self: string): Promise<string> {
 
 /** What the agent may do by itself when an event of a webhook wakes it. */
 export const COMMANDS_SENTENCE = "In a turn that an event starts, the agent cannot run shell commands by itself.";
+
+/** A GitLab signing token that was cut while it was copied: no real event would pass its check. */
+function checkSecret(provider: Provider, secret: string | undefined): void {
+  if (provider === "gitlab" && secret?.startsWith("whsec_") && !isGitlabSigningToken(secret))
+    throw new UserError(answer(failed("Not saved: this GitLab signing token is not complete"), { notes: ["It starts with whsec_ and has about 50 characters. Copy it again."] }));
+}
+
+/** The secret that the service made, for a webhook of this computer: only here, and the next event is checked with it. */
+export async function giveSecret(app: PeerApp, words: string, secret: string): Promise<void> {
+  app.assertUserTurn("saving the secret of a webhook");
+  const name = hookName(words);
+  const entry = (await loadLocal()).hooks[name];
+  if (!entry) throw new UserError(answer(failed(`No webhook ${name.slice(0, 30)} on this computer`), { next: step("see them", "peerlink webhook list") }));
+  checkSecret(entry.provider, secret);
+  await setLocal(name, { ...entry, signing_secret: secret });
+}
 
 /** The answer of a request did not come back: the server may have done the work (a lost answer), or may not. */
 const lostOnTheWay = (e: unknown): boolean => e instanceof RelayCallError && (e.code === "timeout" || e.code === "disconnected");
@@ -227,26 +243,15 @@ export async function createHook(
   const provider: Provider = a.provider ?? "github";
   const name = hookName(a.name) || "events";
   const ownServer = a.own_server === true && (provider === "gitlab" || provider === "github");
-  // GitLab.com: its signing token (GitLab 19.0 and newer), so that the peerlink server never sees a secret. A GitLab of the
-  // person's own server can be older: then peerlink makes a secret token, as before.
-  if ((provider === "slack" || provider === "linear" || provider === "sentry" || provider === "stripe" || (provider === "gitlab" && !ownServer)) && !a.signing_secret) {
-    const [service, word, where] =
-      provider === "stripe"
-        ? ["Stripe", "secret", "At Stripe: Workbench > Webhooks > your destination > Reveal secret."]
-        : provider === "slack"
-          ? ["Slack", "secret", "At Slack: your app > Basic Information > Signing Secret."]
-          : provider === "gitlab"
-            ? ["GitLab", "token", "At GitLab: Settings > Webhooks > Add new webhook > Generate signing token."]
-            : provider === "sentry"
-              ? ["Sentry", "secret", "At Sentry: your internal integration > Client Secret (Settings > Developer Settings)."]
-              : ["Linear", "secret", "At Linear: Settings > API > New webhook, then its signing secret."];
-    throw new UserError(answer(failed(`Not made: ${service} makes the signing ${word} itself`), { notes: [where], next: step("give it", `peerlink webhook start ${provider} <the ${word}>`) }));
-  }
-  if (provider === "gitlab" && a.signing_secret?.startsWith("whsec_") && !isGitlabSigningToken(a.signing_secret))
-    throw new UserError(answer(failed("Not made: this GitLab signing token is not complete"), { notes: ["It starts with whsec_ and has about 50 characters. Copy it again."] }));
+  // (GitLab.com: its signing token, GitLab 19.0 and newer, so that the peerlink server never sees a secret. A GitLab of the
+  // person's own server can be older: then peerlink makes a secret token, as before.)
+  checkSecret(provider, a.signing_secret);
   // Signed providers always get a secret: the URL is only a routing id.
   // (GitHub Actions: GitHub's own token is the proof, so there is no secret.)
-  const secret = provider === "github-actions" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
+  // Stripe, Slack, Linear, Sentry and GitLab.com make it themselves, most of them only after they have the URL: the webhook
+  // is made without it, takes no event, and waits until the person gives it (giveSecret).
+  const theirs = provider === "slack" || provider === "linear" || provider === "sentry" || provider === "stripe" || (provider === "gitlab" && !ownServer);
+  const secret = provider === "github-actions" ? null : (a.signing_secret ?? (theirs ? null : toHex(randomBuf(32))));
   const repository = provider === "github-actions" ? (a.repository ? (repositoryOf(a.repository) ?? a.repository) : await repoHere()) : undefined;
   if (provider === "github-actions" && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository ?? ""))
     throw new UserError(answer(failed("Not made: which GitHub repository sends the events?"), { notes: [a.repository ? "That is not owner/name, for example acme/shop." : "This folder has no single GitHub remote."], next: step("give it", "peerlink webhook start github-actions <owner>/<name>") }));
@@ -341,6 +346,7 @@ export async function createHook(
       out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: the user adds it by hand, with the steps of: peerlink webhook ${name}`;
     }
   }
+  if (needsSecret(saved)) return { ...out, waits: `The webhook takes no event yet: ${provider} makes its secret after it has the URL. The user types "peerlink webhook ${name}": it shows the URL, the steps, and the line for the secret. Never ask for the secret in the chat.` };
   return { ...out, ...(secret ? { signing_secret: secret } : {}), ...(provider === "hmac-sha256" || provider === "github-actions" ? { key } : {}), setup: setupSteps(provider, url, secret, key) };
 }
 
@@ -402,6 +408,7 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
           : `(not on this computer: the address of a webhook is kept only where it was made. It still works. For a new address, type: peerlink webhook rotate ${name})`),
       instruction: mine?.instruction ?? "(not on this device)",
       allowed_commands: mine?.allowed_commands ?? [],
+      ...(mine && !mine.lost && needsSecret(mine) ? { needs_secret: true } : {}),
       ...(mine?.github_repo ? { github_repo: mine.github_repo } : {}),
     };
   });

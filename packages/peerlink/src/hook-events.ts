@@ -33,7 +33,7 @@ import {
   verifyHookSignature,
   type HookHeaders,
 } from "./hook-check.ts";
-import { localHook, setLocalHook, urlsOf, type LocalHook } from "./hook-local.ts";
+import { needsSecret, localHook, setLocalHook, urlsOf, type LocalHook } from "./hook-local.ts";
 import { actionsFields, checkActionsToken, type ActionsClaims } from "./hook-oidc.ts";
 import { SEALED_TYPE, macOf, readOpened, sha256Hex, signedText } from "./hook-sealed.ts";
 import type { FileIn } from "./store.ts";
@@ -182,6 +182,7 @@ export class HookEvents {
       return { r: "false", message: "this webhook belongs to another session" };
     }
     const headers = f.headers as HookHeaders;
+    if (needsSecret(local)) return this.beforeSecret(headers, body);
     const sealed = (headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase() === SEALED_TYPE;
     const got = sealed ? await this.checkSealed(f.hook, local, body, f.file !== undefined) : await this.checkSigned(local, f, headers, body);
     if ("bad" in got) return this.falseEvent(f.hook, got.bad);
@@ -229,6 +230,16 @@ export class HookEvents {
       }
     });
     return { r: "taken" };
+  }
+
+  /**
+   * A request for a webhook that has no secret yet: nothing can check it, so nothing of it goes to the agent. It is no false
+   * event (the service has the URL, and the person is on the way to give the secret), so its network is not paused. Slack
+   * asks at once, when its form gets the URL, for the word that it sent: that word alone goes back.
+   */
+  private beforeSecret(headers: HookHeaders, body: Uint8Array): Answer {
+    const challenge = urlChallenge(parseHookBody(headers, body));
+    return challenge !== null ? { r: "challenge", challenge } : { r: "refused", message: "this webhook waits for its signing secret. Nothing was delivered" };
   }
 
   /** A request that a service or a script signed: the service's own check, with the secret of this computer. */

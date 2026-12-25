@@ -200,3 +200,29 @@ export function joinedInvite(text) {
 }
 /** The roots that each place takes with a sign. (The plain word peerlink, with no sign, counts everywhere.) */
 export const SIGNED = { claude: { slash: ["peer"] }, opencode: { slash: ["peer"] }, antigravity: { slash: ["peer"] }, codex: { dollar: ["peerlink"] }, terminal: {} };
+
+/**
+ * A prompt that is only the secret of a service, while a webhook of this computer waits for it ("webhook start sentry"
+ * showed the URL and asked for the secret, and a person pastes the secret alone): the line that it stands for, or null.
+ * `marker` is run/secret-open (hook-local.ts): the names of the webhooks that wait, never a secret. Only a text in the exact
+ * form of a waiting service is taken; every other prompt goes to the agent as before.
+ */
+const SECRET_FORMS = { stripe: /^whsec_[A-Za-z0-9+/=_-]{16,190}$/, gitlab: /^whsec_[A-Za-z0-9+/=]{16,190}$/, slack: /^[0-9a-f]{32}$/i, linear: /^lin_wh_[A-Za-z0-9]{10,190}$/, sentry: /^[0-9a-f]{64}$/i };
+export function secretLine(prompt, marker, now = Date.now()) {
+  if (typeof prompt !== "string" || prompt.length > 400 || !marker) return null;
+  const t = prompt.replace(/<\/?pasted_content\b[^>]*>/g, "").trim();
+  if (t.length < 24 || /\s/.test(t)) return null;
+  let m = null;
+  try {
+    m = JSON.parse(String(marker));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(m?.waits) || !(Number(m.until) > now)) return null;
+  const hits = m.waits.filter((w) => Object.hasOwn(SECRET_FORMS, String(w?.service)) && SECRET_FORMS[w.service].test(t) && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(String(w.name)));
+  if (!hits.length) return null;
+  // (Two that wait at one service: with no name, and peerlink asks which one.)
+  const { service } = hits.at(-1);
+  const same = hits.filter((w) => w.service === service);
+  return `webhook start ${service} ${same.length === 1 ? `${same[0].name} ` : ""}${t}`;
+}

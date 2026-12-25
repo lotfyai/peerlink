@@ -5,7 +5,7 @@
 // older Claude Code, safe mode), the normal hooks of peerlink answer the long form "peerlink ...".
 import { SLASH, answers, complete, hereIn, homeRows, namesFrom, needOf, secret } from "./complete.mjs";
 import { AZURE, links, markOf, pieces } from "./paint.mjs";
-import { WORDS, linksApart, shown, unknownWord } from "./root.mjs";
+import { WORDS, linksApart, secretLine, shown, unknownWord } from "./root.mjs";
 
 /** The root as a person can type it in the box: "/peer", and the long word, with a slash or not (root.mjs). */
 const R = "(?:\\/?peerlink|\\/peer)";
@@ -126,10 +126,11 @@ let hint = null;
  */
 export function refillOf(words, text) {
   const last = String(text ?? "").trimEnd().split("\n").at(-1) ?? "";
+  // (A webhook's secret in the wrong form: the line goes back up to the place of the secret, never with it.)
   const m = /(?:^|:\s+)(?:\/peer(?:link)?|peerlink)\s+([^<\n]*?)\s*<[^\n]*$/.exec(last);
   const line = m?.[1]?.trim() ?? "";
   const ran = String(words ?? "").trim().toLowerCase();
-  return line && ran && line.toLowerCase().startsWith(ran) ? `${line} ` : null;
+  return line && ran && (line.toLowerCase().startsWith(ran) || (/^webhook start \S+/i.test(line) && ran.startsWith(`${line.toLowerCase()} `))) ? `${line} ` : null;
 }
 
 /** What the list asks, by the command. */
@@ -701,7 +702,11 @@ async function quietly($, words) {
   const t0 = Date.now();
   let text = (await privately($, words)).replace(/\n{3,}/g, "\n\n");
   // (The code waits now: its list over the box says how to give it, and the row says it only once.)
+  const plain = text;
   text = await withList($, text, t0);
+  // A webhook with a name that waits for its secret now: the line goes back into the box, and the person pastes the secret.
+  const again = text === plain ? refillOf(words, text) : null;
+  if (again) void ask($, again);
   try {
     $.ui.status(undefined);
   } catch {
@@ -917,6 +922,9 @@ export const register = (on) => {
     // A question's list with no row marked: Enter does what it does with no list (nothing, in an empty box).
     // The 8 digits of a mail's code while one waits: never a prompt for the model (the hook's rule, lib.mjs codeWaits).
     if (isCode(text.trim()) && (await codeWait($).catch(() => null))) return runHidden($, e, next, text.trim());
+    // The secret of a service alone, while a webhook waits for it: the line that gives it, never a prompt for the model.
+    const given = /^\S{24,230}$/.test(text.trim()) ? secretLine(text, await $.fs.read(`${home}/run/secret-open`).catch(() => null)) : null;
+    if (given) return runHidden($, e, next, given);
     // A private line (a mail address, a code, a webhook's secret) before any list: it never runs as a row or a prompt.
     const early = new RegExp(`^${R}(?:\\s+|-(?=email\\s))([\\s\\S]+)$`, "i").exec(text.trim())?.[1];
     if (early && secret(early) && !theirs(text.trim())) return runHidden($, e, next, early);

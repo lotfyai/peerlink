@@ -153,7 +153,7 @@ You add nothing in the chat app again: one connector reaches every session that 
 
 ## Webhooks
 
-In a session, `/peer webhook` shows its webhooks, `/peer webhook start` makes one (choose the service in a list), and `/peer webhook stop` ends one. Give it a name of your own behind the service: `/peer webhook start github muse`. With a secret or a repository, the name comes first: `/peer webhook start stripe muse <the secret>`, `/peer webhook start github-actions muse acme/shop`. With no name it is called like its service. Each webhook belongs to one session. Only `/peer webhook start` makes a webhook: another word after `webhook`, also a typing mistake, makes nothing and names the nearest command. Or use your own words:
+In a session, `/peer webhook` shows its webhooks, `/peer webhook start` makes one (choose the service in a list), and `/peer webhook stop` ends one. Give it a name of your own behind the service: `/peer webhook start github muse`. With a repository, the name comes first: `/peer webhook start github-actions muse acme/shop`. With no name it is called like its service. Each webhook belongs to one session. Only `/peer webhook start` makes a webhook: another word after `webhook`, also a typing mistake, makes nothing and names the nearest command. Or use your own words:
 
 > tell me when CI fails
 
@@ -163,9 +163,9 @@ A GitHub webhook listens to one event by default, `workflow_run`. With the defau
 
 **Test a webhook.** `/peer webhook test <name>` sends a sample event of that service (a failed GitHub run, a failed Stripe payment, a failed GitLab pipeline, a Slack message, a Linear issue, a new issue at Sentry), signed with the webhook's own secret, from your computer to its URL. You see how your agent handles an event, and nothing changes at the service. Another event: `/peer webhook test github push` (GitHub: `workflow_run`, `push`, `pull_request`, `issues`; Stripe: `payment_intent.payment_failed`, `invoice.paid`, `charge.refunded`; GitLab: `pipeline`, `merge_request`, `push`; Sentry: `issue.created`, `issue.resolved`, `event_alert.triggered`).
 
-peerlink checks the signatures of GitHub, Stripe, GitLab, Slack, Linear and Sentry, and of any program that signs with `hmac-sha256`. **The check runs on your own computer**, in the helper of the session: the signing secret is saved there (`~/.peerlink/hooks.json`) and nowhere else. The peerlink server has no secret. It passes each request on to your open session and stores nothing of it. Stripe, Slack, Linear, Sentry and GitLab make the signing secret themselves: get it first, then give it to the agent. For Stripe: in Workbench > Webhooks, create an event destination (Webhook endpoint) with any https URL, select Reveal secret and copy it (a Stripe secret starts with `whsec_`; peerlink refuses another text), type `/peer webhook start stripe <the secret>`, then change the destination's Endpoint URL to the one you get. For Sentry, see [below](#sentry). A line with a signing secret never goes into the conversation. An event without a correct signature never reaches the agent: the helper drops it, and the sender hears `401`.
+peerlink checks the signatures of GitHub, Stripe, GitLab, Slack, Linear and Sentry, and of any program that signs with `hmac-sha256`. **The check runs on your own computer**, in the helper of the session: the signing secret is saved there (`~/.peerlink/hooks.json`) and nowhere else. The peerlink server has no secret. It passes each request on to your open session and stores nothing of it. Stripe, Slack, Linear, Sentry and GitLab make the signing secret themselves, and most of them only after they have the URL. So the URL comes first: `/peer webhook start stripe` shows the URL, the steps at Stripe, and the line for the secret. Then type that line, `/peer webhook start stripe <the secret>`, and the webhook works. Until then it takes no event, and `/peer webhook` says that it waits for its secret. If you closed the steps, `/peer webhook stripe` shows them again. If you have the secret already, give it in the first line. A line with a signing secret never goes into the conversation. The secret pasted alone, while its webhook waits (for 24 hours), goes to that webhook too, and not to the agent. An event without a correct signature never reaches the agent: the helper drops it, and the sender hears `401`.
 
-**GitLab.** In the GitLab project, open Settings > Webhooks > Add new webhook and select **Generate signing token** (GitLab's own advice for new webhooks, [webhooks](https://docs.gitlab.com/user/project/integrations/webhooks/)). Copy the token (`whsec_...`), keep the page open, and type `/peer webhook start gitlab <the token>`. Put the URL that you get into the same form, and save it. GitLab signs each event with that token and its time; your helper checks both, and the peerlink server never sees the token. A GitLab on your own server: `/peer webhook start gitlab-server`, with its signing token, or with none (then peerlink makes a secret token, the older way, which travels with each event).
+**GitLab.** In the GitLab project, open Settings > Webhooks > Add new webhook and select **Generate signing token** (GitLab's own advice for new webhooks, [webhooks](https://docs.gitlab.com/user/project/integrations/webhooks/)). Put the URL from `/peer webhook start gitlab` into the same form, copy the token (`whsec_...`), save the form, and type `/peer webhook start gitlab <the token>`. GitLab signs each event with that token and its time; your helper checks both, and the peerlink server never sees the token. A GitLab on your own server: `/peer webhook start gitlab-server`, with its signing token, or with none (then peerlink makes a secret token, the older way, which travels with each event).
 
 **GitHub Actions, with GitHub's own token.** `/peer webhook start github-actions` gives you a step for a workflow:
 
@@ -183,7 +183,7 @@ steps:
       PEERLINK_HOOK_KEY: <your public key>
       PEERLINK_HOOK_STATUS: ${{ job.status }}
     # One fixed version of peerlink. To update it, change the number.
-    run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.13.tgz hook send --wait 60
+    run: npx -y https://peerlink-cli.com/dl/peerlink-cli-0.3.14.tgz hook send --wait 60
 ```
 
 The step runs peerlink's own sender. It seals the event for your public key on GitHub's computer, so the peerlink server cannot read it. GitHub signs an identity token for each run ([OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)), and your helper checks that it comes from your repository and was made for this URL and this one event. Nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send a status (`PEERLINK_HOOK_STATUS`) and a short text (`PEERLINK_HOOK_TEXT`); a pull request from a fork gets no token from GitHub, so nothing arrives for it. To send a file too, for example a test report, add `--file report.xml` to the last line. `continue-on-error` keeps your job green when the session is closed.
@@ -231,14 +231,15 @@ A program can also send a form (`multipart/form-data`) with one file and short t
 
 A new error in your app can wake a session. Sentry calls the webhook itself; nothing stands between.
 
-1. In Sentry, open **Settings > Developer Settings > Custom Integrations**, and select **Create New Integration > Internal Integration**.
-2. Type a name, and any https URL for now as **Webhook URL**. At **Permissions**, set **Issue & Event** to **Read**. At **Webhooks**, select **issue**. Save it.
-3. Copy the **Client Secret** of the integration (64 letters and digits). It is not the token, which starts with `sntryi_`.
-4. Type `/peer webhook start sentry <the secret>`. Then put the URL that you get into the integration's **Webhook URL**.
+1. Type `/peer webhook start sentry`. You get the URL of the webhook.
+2. In Sentry, open **Settings > Custom Integrations**, and select **Create New Integration > Internal Integration**.
+3. Type a name, and put the URL into **Webhook URL**. At **Permissions**, set **Issue & Event** to **Read**. At **Webhooks**, select **Issues > Created**, or the boxes that you want. Select **Save Changes**.
+4. Copy the **Client Secret** (64 letters and digits) at once: Sentry hides it 5 minutes after you make the integration. Then only **Rotate client secret** on the same page gives a new one. It is not the token, which starts with `sntryi_`.
+5. Type `/peer webhook start sentry <the secret>`.
 
-To test it, assign an issue to yourself in Sentry, or type `/peer webhook test sentry`.
+To test it, type `/peer webhook test sentry`, or make a new error in your app.
 
-**What the agent sees:** the resource and the action (`issue.created`, `issue.resolved`, `issue.assigned`, `issue.archived`, `issue.unresolved`), the short id of the issue, the project, the level, the status, the substatus and the link. Alerts (`event_alert`, `metric_alert`), errors and comments show the same few fields, as far as Sentry sends them. The title of an issue and its culprit are not shown: they come from the error itself, so a visitor of your app can choose their words. To allow them, ask your agent to make the webhook with text (`allow_text`); they are then marked as text from outside. The agent needs the Client Secret from you for that, so the secret is then in that conversation.
+**What the agent sees:** the resource and the action (`issue.created`, `issue.resolved`, `issue.assigned`, `issue.archived`, `issue.unresolved`), the short id of the issue, the project, the level, the status, the substatus and the link. Alerts (`event_alert`, `metric_alert`), errors and comments show the same few fields, as far as Sentry sends them. The title of an issue and its culprit are not shown: they come from the error itself, so a visitor of your app can choose their words. To allow them, ask your agent to make the webhook with text (`allow_text`); they are then marked as text from outside. The same way gives a Sentry webhook an instruction of your own, or commands that may run. The agent makes the webhook without the secret, and you give it with the line that `/peer webhook <name>` shows.
 
 A Sentry on your own server works in the same way.
 
@@ -271,7 +272,7 @@ Good to know:
 - A webhook keeps its name. In a session, type `/peer webhook list` to see your webhooks, `/peer webhook rotate deploy` for a new URL (the old one works for 24 more hours), and `/peer webhook off deploy` to stop it. Your own words work too.
 - A webhook wakes the session where you made it. To make it for another session, type it there.
 - The URL and the signing secret of a webhook are only on the computer where you made it. The server cannot show them again.
-- A new signing secret at the service: type `/peer webhook off <name>`, then ask for the webhook again with the new secret. The URL changes too.
+- A new signing secret at the service (Stripe, GitLab, Slack, Linear, Sentry): type `/peer webhook start stripe <name> <the new secret>`. The URL and the instruction stay the same. For another webhook, type `/peer webhook off <name>`, then make it again: the URL changes too.
 - One network can send 60 requests a minute and 3,000 a day to one webhook; other networks go on. Real events at that number for 10 minutes turn a webhook off, and peerlink tells you. Make it again with the same name. Events with a wrong signature never turn a webhook off, and never count against your own numbers (120 real events a minute and 2,000 a day for all your webhooks).
 - When a GitHub, Stripe, GitLab.com or Linear webhook gets an event with a wrong signature, it takes events only from the networks that the service publishes for its webhooks, until 00:00 UTC (GitHub's, Stripe's, GitLab.com's and Linear's own lists, bundled with the server). A GitLab of your own server (`gitlab-server`) takes events from any network, and so does each Sentry webhook, because a Sentry can run on your own server too.
 - New keys (`rotate_keys`): a sender that seals for your old public key works for 7 more days. Then give it the new key: start the webhook again.
