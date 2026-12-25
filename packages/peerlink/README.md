@@ -40,7 +40,7 @@ You turn on each way in, one by one.
 | **A teammate**, in their own coding agent | `/peer invite`, then `/peer share sara` | Yes |
 | **Your other agent** on this computer | `/peer message codex: <text>` | It stays on your computer |
 | **A person with only Claude or ChatGPT**; they install nothing | `/peer mcp start mostafa`, then `/peer share mostafa` | No |
-| **A service**: GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script | `/peer webhook start` | No. Yes with `peerlink hook send` in a script, and with the step for GitHub Actions |
+| **A service**: GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear, Sentry or your own script | `/peer webhook start` | No. Yes with `peerlink hook send` in a script, and with the step for GitHub Actions |
 
 A message can carry files both ways: paste a picture, drag a file, or write `@path`. Up to 250 MB a file.
 

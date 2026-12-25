@@ -4,7 +4,7 @@ import { OFFENSIVE, OFFENSIVE_PART, OFFENSIVE_SHORT, WORDS_NO_NAMES } from "./bl
 
 /** peerlink itself, agents, companies and official words. Compared by the look-alike form, also as a part between hyphens ("claude-support", "0penai"). */
 const BRANDS = new Set(
-  ("peerlink anthropic claude codex openai chatgpt gemini google opencode copilot cursor github gitlab stripe slack linear cloudflare vscode microsoft admin support security " +
+  ("peerlink anthropic claude codex openai chatgpt gemini google opencode copilot cursor github gitlab stripe slack linear sentry cloudflare vscode microsoft admin support security " +
     "official relay root system postmaster noreply billing payment payments invoice")
     .split(" ")
     .map(usernameSkeleton),

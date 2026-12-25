@@ -115,6 +115,12 @@ describe("a relay that lies", () => {
       throw new RelayCallError(0, "bad_request", "a signing secret of at least 16 characters is required");
     });
     await expect(createHook(app, { name: "old2", provider: "github" })).rejects.toThrow("Not made: this peerlink server is too old");
+    // A server before 0.3.13 does not know Sentry: the same words, never the server's list of kinds.
+    app.conn = server((op) => {
+      if (op === "list_hooks") return { hooks: [] };
+      throw new RelayCallError(400, "bad_request", "signing must be one of: github, stripe, hmac-sha256, gitlab, slack, linear, github-actions");
+    });
+    await expect(createHook(app, { name: "old3", provider: "sentry", signing_secret: "5e".repeat(32) })).rejects.toThrow("Not made: this peerlink server is too old");
     expect(await local()).toEqual(before);
     // What the server was told: the name, the session and the kind. Never a secret.
     for (const a of asked.filter((x) => x.op === "create_hook")) expect(Object.keys(a.args).sort()).toEqual(["name", "session", "signing"]);

@@ -2,7 +2,7 @@
 // hears at a limit (src/hooks.ts limitAnswer, outsideAnswer). Pure functions: no object, no network.
 import { describe, expect, it } from "vitest";
 import { HOOK_RANGES, RANGES_READ } from "../src/hook-ranges.ts";
-import { CLOSED_AFTER, HookGate, WIDE_AFTER, inRange, parseRange, pauseMs, servicesOf, sourceOf, type Learned } from "../src/hook-gate.ts";
+import { CLOSED_AFTER, HookGate, STRICT_KINDS, WIDE_AFTER, inRange, parseRange, pauseMs, servicesOf, sourceOf, withBodyId, type Learned } from "../src/hook-gate.ts";
 import { closedAnswer, limitAnswer, outsideAnswer, SIGNING_KINDS } from "../src/hooks.ts";
 
 const headers = (h: Record<string, string> = {}) => new Headers(h);
@@ -11,11 +11,13 @@ const OK = { status: 200, body: { ok: true } };
 
 describe("the networks that the services publish for their webhooks", () => {
   it("the bundled list: every service, every entry a network, from the service's own page, and not older than the code that reads it", () => {
-    expect(Object.keys(HOOK_RANGES).sort()).toEqual(["github", "gitlab", "linear", "stripe"]);
+    expect(Object.keys(HOOK_RANGES).sort()).toEqual(["github", "gitlab", "linear", "sentry", "stripe"]);
+    // A Sentry on a company's own server sends from any network, so a Sentry webhook is never limited to the list.
+    expect([...STRICT_KINDS].sort()).toEqual(["github", "gitlab", "linear", "stripe"]);
     for (const [kind, s] of Object.entries(HOOK_RANGES)) {
       expect(s.ranges.length, kind).toBeGreaterThan(0);
       for (const r of s.ranges) expect(parseRange(r), `${kind} ${r}`).not.toBeNull();
-      expect(s.page).toMatch(/^https:\/\/(docs\.github\.com|docs\.stripe\.com|docs\.gitlab\.com|linear\.app)\//);
+      expect(s.page).toMatch(/^https:\/\/(docs\.github\.com|docs\.stripe\.com|docs\.gitlab\.com|linear\.app|docs\.sentry\.io)\//);
     }
     expect(RANGES_READ).toMatch(/^\d{4}-\d\d-\d\d$/);
   });
@@ -31,12 +33,13 @@ describe("the networks that the services publish for their webhooks", () => {
     expect(parseRange("0.0.0.0/0") && inRange("8.8.8.8", parseRange("0.0.0.0/0")!)).toBe(true);
   });
 
-  it("servicesOf: GitHub's, Stripe's, GitLab.com's and Linear's senders; any other network is none of them", () => {
+  it("servicesOf: GitHub's, Stripe's, GitLab.com's, Linear's and Sentry's senders; any other network is none of them", () => {
     expect(servicesOf("140.82.115.10")).toEqual(["github"]);
     expect(servicesOf("2606:50c0:8000::153")).toEqual(["github"]);
     expect(servicesOf("54.187.174.169")).toEqual(["stripe"]);
     expect(servicesOf("34.74.226.7")).toEqual(["gitlab"]);
     expect(servicesOf("35.231.147.226")).toEqual(["linear"]);
+    expect(servicesOf("34.141.31.19")).toEqual(["sentry"]);
     expect(servicesOf("10.1.2.3")).toEqual([]);
     expect(servicesOf("2001:db8::1")).toEqual([]);
     expect(servicesOf("unknown")).toEqual([]);
@@ -59,6 +62,19 @@ describe("the source of a request", () => {
     expect(sourceOf("198.51.100.7", headers({ "x-github-hook-id": "4242" })).key).toBe("net:198.51.100.7");
     // A header cannot carry a sentence into the key.
     expect(sourceOf("140.82.115.10", headers({ "x-github-hook-id": "1 2:3|x" })).key).toBe("svc:github:123x");
+  });
+});
+
+describe("a service that names the sender's webhook in the body", () => {
+  const named = (ip: string, body: unknown) => withBodyId(sourceOf(ip, headers()), new TextEncoder().encode(typeof body === "string" ? body : JSON.stringify(body)));
+  it("Linear's webhookId and Sentry's installation.uuid, each only inside that service's own networks", () => {
+    expect(named("35.231.147.226", { webhookId: "w-1" })).toMatchObject({ key: "svc:linear:w-1", shared: false });
+    expect(named("34.141.31.19", { installation: { uuid: "7a48-c9" } })).toMatchObject({ key: "svc:sentry:7a48-c9", shared: false });
+    expect(named("34.141.31.19", { installation: { uuid: "7a 48:c|9" } }).key).toBe("svc:sentry:7a48c9");
+    expect(named("34.141.31.19", { webhookId: "w-1" })).toMatchObject({ key: "svc:sentry:", shared: true });
+    expect(named("35.231.147.226", { installation: { uuid: "x" } })).toMatchObject({ key: "svc:linear:", shared: true });
+    expect(named("198.51.100.7", { installation: { uuid: "x" } }).key).toBe("net:198.51.100.7");
+    for (const odd of ["", "{no", "null", "[]", '{"installation":null}', '{"installation":"x"}']) expect(named("34.141.31.19", odd), odd).toMatchObject({ key: "svc:sentry:", shared: true });
   });
 });
 
@@ -163,6 +179,8 @@ describe("what a service hears at a limit: never an answer that gets the webhook
     expect([of("slack", 60), of("slack", 36_000)]).toEqual([[429, "60", null], [200, null, false]]);
     expect([of("linear", 60), of("linear", 3 * 3600), of("linear", 36_000)]).toEqual([[429, "60", null], [429, "10800", null], [200, null, false]]);
     expect([of("stripe", 60), of("stripe", 36_000)]).toEqual([[429, "60", null], [429, "36000", null]]);
+    // Sentry tries again after 5 and 10 minutes, but only after an error such as 502, never after a 429; it turns nothing off.
+    expect([of("sentry", 60), of("sentry", 600), of("sentry", 36_000)]).toEqual([[502, "60", null], [502, "600", null], [429, "36000", null]]);
     for (const k of ["hmac-sha256", "github-actions"]) expect(of(k, 36_000), k).toEqual([429, "36000", null]);
     expect(limitAnswer("gitlab", 60, "too many events. Nothing was delivered.").body.message).toBe("too many events. Nothing was delivered, and this event is lost.");
     for (const k of SIGNING_KINDS) expect(limitAnswer(k, 1, "x. Nothing was delivered.").status, k).not.toBe(503);

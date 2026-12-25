@@ -1,6 +1,6 @@
-// Made by scripts/hook-ranges.mjs on 2026-12-18 from each service's own list. Do not change it by hand: run the script.
+// Made by scripts/hook-ranges.mjs on 2026-12-25 from each service's own list. Do not change it by hand: run the script.
 // The networks from which each service sends its webhooks (src/hook-gate.ts uses them).
-export const RANGES_READ = "2026-12-18";
+export const RANGES_READ = "2026-12-25";
 
 export const HOOK_RANGES = {
   "github": {
@@ -55,6 +55,21 @@ export const HOOK_RANGES = {
       "35.243.134.228/32",
       "35.246.206.27/32",
       "35.246.210.220/32"
+    ]
+  },
+  "sentry": {
+    "page": "https://docs.sentry.io/security-legal-pii/security/ip-ranges/",
+    "ranges": [
+      "104.155.149.19/32",
+      "104.155.159.182/32",
+      "130.211.230.102/32",
+      "34.141.31.19/32",
+      "34.141.4.162/32",
+      "34.61.215.243/32",
+      "34.71.103.17/32",
+      "35.184.238.160/32",
+      "35.222.255.47/32",
+      "35.234.78.236/32"
     ]
   },
   "gitlab": {

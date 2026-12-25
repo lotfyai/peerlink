@@ -6,7 +6,7 @@
 // when the session is not open. Pure functions and one small class, unit tested.
 import { HOOK_PART_BYTES, toB64, type HookAnswerFrame } from "@peerlink/protocol";
 
-export const SIGNING_KINDS = ["github", "stripe", "hmac-sha256", "gitlab", "slack", "linear", "github-actions"] as const;
+export const SIGNING_KINDS = ["github", "stripe", "hmac-sha256", "gitlab", "slack", "linear", "sentry", "github-actions"] as const;
 export type SigningKind = (typeof SIGNING_KINDS)[number];
 
 /** The headers of one request, lower case. They are passed on to the helper and never stored. */
@@ -69,6 +69,11 @@ const MINUTE = 60_000;
  *    off. 503 only for 2 minutes (a short break), then 200.
  *  - linear: 3 more tries (after 1 minute, 1 hour, 6 hours), and a URL that stays unresponsive "might be disabled".
  *    503 only for 2 minutes, then 200.
+ *  - sentry: 2 more tries (after 5 and 10 minutes), but only after a timeout or an error such as 502: it never repeats after a
+ *    503, a 504 or any 4xx. A failure that is answered in time turns nothing off. So always a failure, and 502 (againStatus):
+ *    an event comes when the session opens in the next 10 minutes, and Sentry's list of requests shows the others as failed.
+ *    (Its pages name no repeat: read in its open source on 2026-12-25, sentry_apps/tasks/sentry_apps.py and
+ *    utils/sentry_apps/webhooks.py.)
  *  - hmac-sha256, github-actions: the person's own sender (a script, `peerlink hook send`, peerlink's step for GitHub
  *    Actions). It reads the answer, and nobody turns anything off: always 503.
  */
@@ -80,7 +85,11 @@ export const RETRY_FOR_MS: Record<SigningKind, number> = {
   slack: 2 * MINUTE,
   linear: 2 * MINUTE,
   gitlab: 0,
+  sentry: Infinity,
 };
+
+/** The failure after which this service sends the event again by itself. Sentry repeats after a 502, and not after a 503. */
+const againStatus = (kind: SigningKind): number => (kind === "sentry" ? 502 : 503);
 
 /** What a person can do at the service, for the service's own list of deliveries. */
 const AGAIN: Partial<Record<SigningKind, string>> = {
@@ -88,6 +97,7 @@ const AGAIN: Partial<Record<SigningKind, string>> = {
   stripe: "Stripe sends it again by itself (in live mode for up to 3 days).",
   slack: "Slack sends it again by itself in the next minutes.",
   linear: "Linear sends it again by itself.",
+  sentry: "Sentry sends it again by itself, 2 times in the next 10 minutes.",
   "hmac-sha256": "Send it again when the session is open.",
   "github-actions": "Send it again when the session is open.",
 };
@@ -101,7 +111,7 @@ export function closedAnswer(kind: SigningKind, closedForMs: number): HookAnswer
   // (For ever is for ever, also for a session that was never open.)
   if (RETRY_FOR_MS[kind] === Infinity || closedForMs < RETRY_FOR_MS[kind])
     return {
-      status: 503,
+      status: againStatus(kind),
       headers: { "retry-after": "300" },
       body: { ok: false, error: "session_closed", message: ["The session of this webhook is closed. Nothing was saved.", AGAIN[kind]].filter(Boolean).join(" ") },
     };
@@ -111,9 +121,9 @@ export function closedAnswer(kind: SigningKind, closedForMs: number): HookAnswer
 /**
  * How long each service goes on trying by itself after a failure (its own page, read on 2026-12-18; the links are in
  * docs/GUIDE.md): GitHub and GitLab never try again; Slack at once, after 1 and after 5 minutes; Linear after 1 minute, 1 hour
- * and 6 hours; Stripe for up to 3 days. peerlink's own senders read the answer themselves.
+ * and 6 hours; Stripe for up to 3 days; Sentry after 5 and 10 minutes. peerlink's own senders read the answer themselves.
  */
-const TRIES_FOR_S: Record<SigningKind, number> = { github: 0, gitlab: 0, slack: 5 * 60, linear: 6 * 3600, stripe: 3 * 86_400, "hmac-sha256": Infinity, "github-actions": Infinity };
+const TRIES_FOR_S: Record<SigningKind, number> = { github: 0, gitlab: 0, slack: 5 * 60, linear: 6 * 3600, stripe: 3 * 86_400, sentry: 10 * 60, "hmac-sha256": Infinity, "github-actions": Infinity };
 
 /**
  * A limit refuses a request for `seconds` (a minute, or until 00:00 UTC). The answer must never get the webhook turned off:
@@ -123,11 +133,14 @@ const TRIES_FOR_S: Record<SigningKind, number> = { github: 0, gitlab: 0, slack: 
  *    as failed, and a person can press "Redeliver".
  *  - Slack, Linear and Stripe try again by themselves: 429 when one of their next tries comes after the limit ends; else
  *    200 with "accepted": false (a try that fails again only counts against the webhook).
+ *  - Sentry never repeats after a 429: 502 when its next try comes after the limit ends; else 429, so that its list of
+ *    requests shows the event as failed (nothing is turned off for it).
  *  - peerlink's own senders: 429; `peerlink hook send --wait` tries again.
  */
 export function limitAnswer(kind: string, seconds: number, message: string): HookAnswer {
   const k = (SIGNING_KINDS as readonly string[]).includes(kind) ? (kind as SigningKind) : "hmac-sha256";
   const s = Math.max(1, Math.ceil(seconds));
+  if (k === "sentry") return { status: s <= TRIES_FOR_S[k] ? againStatus(k) : 429, headers: { "retry-after": String(s) }, body: { ok: false, error: "rate_limited", message } };
   if (k === "github" || s <= TRIES_FOR_S[k]) return { status: 429, headers: { "retry-after": String(s) }, body: { ok: false, error: "rate_limited", message } };
   return { status: 200, body: { ok: true, accepted: false, message: `${message.replace(/ ?Nothing was delivered\.$/, "")} Nothing was delivered, and this event is lost.` } };
 }
@@ -148,17 +161,20 @@ export function noAnswer(kind: SigningKind): HookAnswer {
   const message = "The session of this webhook did not answer in time. It is not known if it has the event.";
   // (GitLab sends nothing again by itself, and counts each failure.)
   if (RETRY_FOR_MS[kind] === 0) return { status: 200, body: { ok: true, accepted: false, message } };
-  return { status: 503, headers: { "retry-after": "60" }, body: { ok: false, error: "no_answer", message: `${message} If you send it again, it arrives one time.` } };
+  return { status: againStatus(kind), headers: { "retry-after": "60" }, body: { ok: false, error: "no_answer", message: `${message} If you send it again, it arrives one time.` } };
 }
 
 /**
  * How long the request of a service waits for the helper. `most`: the server's setting (5 seconds). Slack waits 3 seconds for
- * an answer and Linear 5, so they get less; a file needs time on a slow line.
+ * an answer, Linear 5 and Sentry 1, so they get less; a file needs time on a slow line.
  */
 export function answerMs(kind: SigningKind, file: boolean, most = 5000): number {
   if (file) return most * 6;
-  return kind === "slack" ? most / 2 : kind === "linear" ? most * 0.8 : most;
+  return kind === "slack" ? most / 2 : kind === "linear" ? most * 0.8 : kind === "sentry" ? most * 0.15 : most;
 }
+
+/** How long a request waits for a helper that is on its way back (a short break, a reload). Sentry's one second holds this and the answer. */
+export const backMs = (kind: SigningKind, most = 5000): number => Math.min(2000, (kind === "sentry" ? answerMs(kind, false, most) : most) / 2);
 
 /** What a provider may ask back when it checks a webhook URL: one plain token, never markup or a sentence. */
 const CHALLENGE = /^[A-Za-z0-9._~+/=-]{1,200}$/;

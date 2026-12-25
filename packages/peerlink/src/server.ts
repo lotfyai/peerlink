@@ -70,7 +70,7 @@ Commands. When the user asks in plain words (any language), call the command too
 - "message NAME: TEXT" (files: add @PATH, as the user named them; for an order like "tell her what we decided", write the text yourself). "reply NAME: TEXT".
 - "share NAME" (a contact or a connected chat app may write here; add the user's row words: "ask first"; "read only" for "they can ask, and change nothing"; "always allow" for "he can run things"; "it's me" for the user's other computer). "unshare NAME".
 - "mcp start NAME" (connect ChatGPT or Claude, mostly of another person; NAME is optional). "mcp" (the connected chat apps). "mcp stop NAME", "mcp rename OLD NEW".
-- "webhook start SERVICE (github, github-actions, stripe, gitlab, slack, linear, or other)", then the name that the user gives it, if any ("tell me when CI fails": github; "wake me when a payment fails": stripe). "webhook test NAME". "webhook off NAME".
+- "webhook start SERVICE (github, github-actions, stripe, gitlab, slack, linear, sentry, or other)", then the name that the user gives it, if any ("tell me when CI fails": github; "wake me when a payment fails": stripe). "webhook test NAME". "webhook off NAME".
 - "inbox" (what waits for me). "sessions" (where can I write). "status" (what happened to my message). "doctor" (is peerlink ok). "help".
 - "rename NAME" (this session). "block", "unblock", "remove NAME". "ask NAME" (access to their session). "allow", "deny NAME". "org". "service". "username".
 Never ask for a mail address or a mail code: the user types "peerlink email ADDRESS" or "peerlink org WORK-MAIL" alone.
@@ -530,14 +530,14 @@ export function createServer(getApp: () => SessionApp): McpServer {
     "create_hook",
     {
       description:
-        `Create a public event URL bound to this session (default) for GitHub, Stripe, GitLab, Slack, Linear or any system. (The command tool's "webhook start <service>" does the same in one step.) When the user already said what to do ("tell me when CI fails"), that is the instruction: ask only for what is missing. Else ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret; Stripe, Slack, Linear and GitLab.com make their own: ask the user for it (signing_secret; GitLab's signing token starts with whsec_). hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp. The result never holds the URL or the secret: they show only to the user. When it is made, tell the user to type: peerlink webhook <name> (it shows the URL, the secret and the steps at the service).`,
+        `Create a public event URL bound to this session (default) for GitHub, Stripe, GitLab, Slack, Linear, Sentry or any system. (The command tool's "webhook start <service>" does the same in one step.) When the user already said what to do ("tell me when CI fails"), that is the instruction: ask only for what is missing. Else ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret; Stripe, Slack, Linear, Sentry and GitLab.com make their own: ask the user for it (signing_secret; GitLab's signing token starts with whsec_; Sentry's is the Client Secret of an internal integration). hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp. The result never holds the URL or the secret: they show only to the user. When it is made, tell the user to type: peerlink webhook <name> (it shows the URL, the secret and the steps at the service).`,
       inputSchema: {
         name: z.string().min(1).max(40),
         instruction: z.string().max(2000).optional(),
-        provider: z.enum(["github", "github-actions", "stripe", "gitlab", "slack", "linear", "hmac-sha256"]).optional(),
+        provider: z.enum(["github", "github-actions", "stripe", "gitlab", "slack", "linear", "sentry", "hmac-sha256"]).optional(),
         signing_secret: z.string().min(16).max(200).optional(),
         session: z.string().max(40).optional(),
-        allow_text: z.boolean().optional().describe("Include titles, bodies and comments (only from people with write access). Default false."),
+        allow_text: z.boolean().optional().describe("Include titles, bodies and comments (GitHub: only from people with write access; Sentry: the title and the culprit of an issue). Default false."),
         header: z.string().max(100).optional(),
         timestamp_header: z.string().max(100).optional(),
         allowed_commands: z

@@ -7,7 +7,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { HOOK_PART_BYTES, fromB64, fromUtf8, openSealBox, randomBytes, toHex, utf8, type HookAnswerFrame, type SystemPlain } from "@peerlink/protocol";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { Mailbox } from "../src/presence.ts";
-import { RETRY_FOR_MS, answerMs, closedAnswer, helperAnswer, hookHeaders, noAnswer, SIGNING_KINDS } from "../src/hooks.ts";
+import { RETRY_FOR_MS, answerMs, backMs, closedAnswer, helperAnswer, hookHeaders, noAnswer, SIGNING_KINDS } from "../src/hooks.ts";
 import { call, connect, newClient, register, sleep, type Conn, type Frame } from "./helpers.ts";
 
 const KINDS = SIGNING_KINDS;
@@ -254,6 +254,8 @@ describe("when the session of a webhook is closed", () => {
     const a = await answers(await closed(1000));
     for (const k of ["github", "stripe", "slack", "linear", "hmac-sha256", "github-actions"] as const) expect([k, a[k].status, a[k].retry], k).toEqual([k, 503, "300"]);
     expect([a.gitlab.status, a.gitlab.accepted]).toEqual([200, false]);
+    // (Sentry tries again after a 502, and never after a 503.)
+    expect([a.sentry.status, a.sentry.accepted, a.sentry.message]).toEqual([502, undefined, "The session of this webhook is closed. Nothing was saved. Sentry sends it again by itself, 2 times in the next 10 minutes."]);
     expect(a.github.message).toBe('The session of this webhook is closed. Nothing was saved. GitHub does not send it again by itself: open the session, then press "Redeliver" on this delivery (possible for 3 days).');
     expect(a.stripe.message).toBe("The session of this webhook is closed. Nothing was saved. Stripe sends it again by itself (in live mode for up to 3 days).");
     expect(a.gitlab.message).toBe('The session of this webhook is closed. Nothing was saved, and this event is lost. To send it again: open the session, then select "Resend Request" for this event at GitLab (possible for 2 days).');
@@ -272,15 +274,21 @@ describe("when the session of a webhook is closed", () => {
     expect([a.stripe.status, a.stripe.accepted]).toEqual([200, false]);
     expect(a.stripe.message).toBe('The session of this webhook is closed. Nothing was saved, and this event is lost. To send it again: open the session, then press "Resend" for this event at Stripe (possible for 15 days).');
     for (const k of ["github", "hmac-sha256", "github-actions"] as const) expect([k, a[k].status], k).toEqual([k, 503]);
+    // Sentry turns nothing off for an answer that comes in time: its list shows each event as failed.
+    expect(a.sentry.status).toBe(502);
   });
 
   it("the table of the answers: for each service, how long 'try again' is said, and never a failure for GitLab", () => {
-    expect(RETRY_FOR_MS).toEqual({ github: Infinity, "hmac-sha256": Infinity, "github-actions": Infinity, stripe: 24 * 3600_000, slack: 120_000, linear: 120_000, gitlab: 0 });
+    expect(RETRY_FOR_MS).toEqual({ github: Infinity, "hmac-sha256": Infinity, "github-actions": Infinity, stripe: 24 * 3600_000, slack: 120_000, linear: 120_000, gitlab: 0, sentry: Infinity });
     // A session that was never open, or whose row is gone: as one that is closed for long.
     expect(closedAnswer("stripe", Infinity).status).toBe(200);
     expect(closedAnswer("github", Infinity).status).toBe(503);
     expect(noAnswer("gitlab")).toMatchObject({ status: 200, body: { ok: true, accepted: false } });
     expect(noAnswer("github")).toMatchObject({ status: 503, headers: { "retry-after": "60" }, body: { error: "no_answer" } });
+    expect(noAnswer("sentry")).toMatchObject({ status: 502, headers: { "retry-after": "60" }, body: { error: "no_answer" } });
+    // Sentry waits one second for the whole request: the wait for a helper that comes back and its answer stay under it.
+    expect([answerMs("sentry", false), backMs("sentry")]).toEqual([750, 375]);
+    expect([backMs("github"), backMs("slack"), backMs("github", 300)]).toEqual([2000, 2000, 150]);
     expect([answerMs("github", false), answerMs("slack", false), answerMs("linear", false), answerMs("hmac-sha256", true)]).toEqual([5000, 2500, 4000, 30_000]);
     expect(helperAnswer({ t: "hook_ok", n: "1", r: "nonsense" as "taken" })).toBeNull();
   });
@@ -593,6 +601,38 @@ describe("S3 of the sixth pass: a stranger with the address and an account at th
     await through(conn, path, '{"webhookId":"stranger-hook-1","type":"Issue"}', {}, { r: "false", message: "bad signature" }, LINEAR);
     expect((await post(path, '{"webhookId":"stranger-hook-1","type":"Issue"}', {}, LINEAR)).status).toBe(429);
     expect((await through(conn, path, '{"webhookId":"owner-hook-1","type":"Issue"}', {}, { r: "taken" }, LINEAR)).status).toBe(200);
+    conn.close();
+  });
+});
+
+describe("Sentry", () => {
+  const SENTRY = "35.184.238.160";
+  const body = (uuid: string, id = "1") => JSON.stringify({ action: "created", installation: { uuid }, data: { issue: { id } } });
+  it("the headers and the exact body go to the helper; a helper that does not answer: Sentry hears 502 inside its one second", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, "sentry", "errors");
+    const h = { "sentry-hook-resource": "issue", "sentry-hook-timestamp": "1700000000", "sentry-hook-signature": "ab".repeat(32), "request-id": "r1" };
+    const r = await through(conn, path, body("me"), h, { r: "taken" }, SENTRY);
+    expect([r.status, r.got.headers, fromUtf8(r.got.body)]).toMatchObject([200, h, body("me")]);
+    const t0 = Date.now();
+    const [res] = await Promise.all([post(path, body("me", "2"), h, SENTRY), helper(conn, null)]);
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([502, "no_answer"]);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(700);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    conn.close();
+  });
+
+  it("a stranger's own Sentry is paused at your address, and yours goes on; after a false event a Sentry on a company's own server still passes", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, "sentry", "errors");
+    await through(conn, path, body("stranger"), {}, { r: "false", message: "bad signature" }, SENTRY);
+    expect((await post(path, body("stranger"), {}, SENTRY)).status).toBe(502);
+    expect((await through(conn, path, body("me"), {}, { r: "taken" }, SENTRY)).status).toBe(200);
+    // (GitHub, Stripe, GitLab.com and Linear take only their own networks on such a day.)
+    expect((await through(conn, path, body("own-server"), {}, { r: "taken" }, "198.51.100.94")).status).toBe(200);
+    // A false event with no name of its sender, from Sentry's network: nobody is paused for it.
+    await through(conn, path, "{}", {}, { r: "false", message: "bad signature" }, SENTRY);
+    expect((await through(conn, path, "{}", {}, { r: "taken" }, SENTRY)).status).toBe(200);
     conn.close();
   });
 });

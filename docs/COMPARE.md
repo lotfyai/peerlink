@@ -33,7 +33,7 @@ Several good tools let coding agents work together. This page says what each one
 
 ## Chat apps and services
 
-- **peerlink:** another person's Claude or ChatGPT can ask your session with one link (ChatGPT needs a Business, Enterprise or Edu plan). GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear and your own script can wake it.
+- **peerlink:** another person's Claude or ChatGPT can ask your session with one link (ChatGPT needs a Business, Enterprise or Edu plan). GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear, Sentry and your own script can wake it.
 - **Claude Code** has [channels](https://code.claude.com/docs/en/channels), a research preview: messages from Telegram, Discord or iMessage and webhooks can reach a Claude Code session. You add each person to a list first.
 - **Concord** connects Claude and ChatGPT apps to its Cloud. We did not check incoming webhooks there.
 - For agmsg, hcom and the Codex plugin, we did not look for this.

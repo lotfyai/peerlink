@@ -72,7 +72,7 @@ export { Mailbox, Directory };
 // For the chat Worker (packages/chat), through a service binding only.
 export { ChatDoor } from "./chat-entry.ts";
 
-const VERSION = "0.3.12";
+const VERSION = "0.3.13";
 
 /**
  * Which build runs: the protocol number that a helper needs, the commit (the deploy's tag: `wrangler deploy --tag <commit>`,
@@ -336,7 +336,7 @@ export default {
           if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           return json({ ok: true, message: "this webhook URL works; send events with POST" });
         }
-        // (Linear names the sender's webhook in the body.)
+        // (Linear and Sentry name the sender's webhook in the body.)
         const src = withBodyId(hookSrc!, body);
         // One source at one address in one day: every request counts here, also a false one and one for a closed session. It
         // is the number of that source only: other senders, and the person's other webhooks, go on. A shared source of a

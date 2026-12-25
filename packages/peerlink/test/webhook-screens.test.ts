@@ -94,7 +94,7 @@ describe("GitHub Actions: the repository", () => {
 
 describe("a signing secret in a typed line", () => {
   it("the line is blocked, not only stopped: it never stays in the conversation, so the model never reads the secret", async () => {
-    for (const [service, secret] of [["stripe", "whsec_" + "abcdefghijklmnopqrstuvwxyz012345"], ["slack", "0123456789abcdef0123456789abcdef"], ["linear", "lin_wh_0123456789abcdef0123456789"]] as const) {
+    for (const [service, secret] of [["stripe", "whsec_" + "abcdefghijklmnopqrstuvwxyz012345"], ["slack", "0123456789abcdef0123456789abcdef"], ["linear", "lin_wh_0123456789abcdef0123456789"], ["sentry", "5e".repeat(32)]] as const) {
       const o = JSON.parse(await hookOut(`/peer webhook start ${service} ${secret}`)) as Record<string, unknown>;
       expect([service, o.decision, o.continue, o.stopReason], service).toEqual([service, "block", undefined, undefined]);
       expect(String(o.reason)).toMatch(new RegExp(`^✓ Webhook ${service} is ready`));
@@ -139,12 +139,16 @@ describe("the screens of each service", () => {
       await typed("/peer webhook start slack 0123456789abcdef0123456789abcdef"),
       await typed("/peer webhook start linear"),
       await typed("/peer webhook start linear lin_wh_0123456789abcdef0123456789"),
+      await typed("/peer webhook start sentry"),
+      await typed("/peer webhook start sentry sntryi_0123456789abcdef"),
+      await typed(`/peer webhook start sentry ${"5e".repeat(32)}`),
+      await typed("/peer webhook rotate sentry"),
       await typed("/peer webhook start github-actions acme/shop"),
       await typed("/peer webhook start other"),
       await typed("/peer webhook"),
     ];
     for (const s of screens) for (const l of s!.split("\n")) if (!/^ {5}|https?:\/\/|[0-9a-f]{40,}/.test(l)) expect(l.length, l).toBeLessThanOrEqual(80);
-    for (const n of ["github", "stripe", "slack", "linear", "github-actions", "events"]) await stop(n);
+    for (const n of ["github", "stripe", "slack", "linear", "sentry", "github-actions", "events"]) await stop(n);
   });
 
   it("GitHub: the steps in GitHub's own words, each value on its own line, and the test", async () => {
@@ -185,6 +189,32 @@ describe("the screens of each service", () => {
     expect(await typed("/peer webhook start gitlab")).toMatch(/^What is the signing token of your GitLab webhook\?\n[\s\S]*Generate signing token[\s\S]*\n {2}To give it: \/peer webhook start gitlab <the token>$/);
     expect(await typed("/peer webhook start slack")).toMatch(/^What is the signing secret of your Slack app\?\n[\s\S]*Basic Information\. At App Credentials, show the Signing Secret[\s\S]*\n {2}To give it: \/peer webhook start slack <the secret>$/);
     expect(await typed("/peer webhook start linear")).toMatch(/^What is the signing secret of your Linear webhook\?\n[\s\S]*Settings > API, and select New webhook[\s\S]*\n {2}To give it: \/peer webhook start linear <the secret>$/);
+  });
+
+  it("Sentry: the question says where the Client Secret is; its token is refused with the right name; then the URL and what to select", async () => {
+    expect(await typed("/peer webhook start sentry")).toBe(
+      [
+        "What is the Client Secret of your Sentry integration?",
+        "",
+        "  1  In Sentry, open Settings > Developer Settings > Custom Integrations.",
+        "     Select Create New Integration > Internal Integration.",
+        "  2  Type a name, and any https URL for now as Webhook URL.",
+        "  3  At Permissions, set Issue & Event to Read. At Webhooks, select issue.",
+        "  4  Save it, and copy the Client Secret (not the token).",
+        "  To give it: /peer webhook start sentry <the secret>",
+      ].join("\n"),
+    );
+    expect(await typed("/peer webhook start sentry errors sntryi_0123456789abcdef0123456789")).toBe(
+      "✗ This is not a Sentry secret\n\n  Copy the Client Secret (64 letters and digits), not the token.\n  To give it: /peer webhook start sentry errors <the secret>",
+    );
+    const s = (await typed(`/peer webhook start sentry errors ${"5e".repeat(32)}`))!;
+    expect(s).toMatch(/^✓ Webhook errors is ready\n\n {2}At Sentry: +Settings > Developer Settings > your integration\n {2}Webhook URL: +http\S+\n {2}Webhooks: +issue\n {2}Test: +assign an issue to yourself\n\n/);
+    // The person has the secret at Sentry: the screen does not show it again.
+    expect(s).not.toContain("5e5e");
+    expect(await typed("/peer webhook test errors")).toMatch(/^✓ Test event sent to errors: issue\.created\n/);
+    const e = await p.waitEvent((x) => x.meta.kind === "hook" && x.meta.hook_name === "errors");
+    expect(e.content).toContain('"issue": "SHOP-42"');
+    expect(await typed("/peer webhook stop errors")).toBe("✓ The webhook errors is off\n\n  Delete it at Sentry too: Settings > Developer Settings, the integration.");
   });
 
   it("a script: the test lines send a real event, the answer is the one the screen names, and the session gets it", async () => {
@@ -231,7 +261,7 @@ describe("the screens of each service", () => {
   });
 
   it("the list of services (Codex, OpenCode and Antigravity show it as text) says how a webhook gets a name", async () => {
-    expect(await typed("/peer webhook start")).toMatch(/^Which service sends the events\?\n\n {2}Type a name behind the service if you want one: webhook start github muse\n\n {4}1 {2}Not now\n {4}2 {2}GitHub /);
+    expect(await typed("/peer webhook start")).toMatch(/^Which service sends the events\?\n\n {2}Type a name behind the service if you want one: webhook start github muse\n\n {5}1 {2}Not now\n {5}2 {2}GitHub [\s\S]*\n {5}9 {2}Sentry\n {4}10 {2}Another service /);
   });
 
   it("a name with no secret yet: the question keeps the name in its last line; a secret is never taken for a name", async () => {

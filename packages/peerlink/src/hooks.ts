@@ -46,6 +46,8 @@ function setupSteps(provider: Provider, url: string, secret: string | null, key:
       return ["In your Slack app, open Event Subscriptions and turn it on:", rows([["Request URL", url]]), "Choose the events, then save it."];
     case "linear":
       return ["In Linear, open Settings > API > Webhooks, and change the URL of the webhook:", rows([["URL", url]]), "Then save it."];
+    case "sentry":
+      return ["In Sentry, open Settings > Developer Settings > Custom Integrations > your integration, and change:", rows([["Webhook URL", url], ["Webhooks", "issue"]]), "Then save it."];
     case "github-actions":
       return [
         "Add this step at the end of a job in .github/workflows:",
@@ -227,7 +229,7 @@ export async function createHook(
   const ownServer = a.own_server === true && (provider === "gitlab" || provider === "github");
   // GitLab.com: its signing token (GitLab 19.0 and newer), so that the peerlink server never sees a secret. A GitLab of the
   // person's own server can be older: then peerlink makes a secret token, as before.
-  if ((provider === "slack" || provider === "linear" || provider === "stripe" || (provider === "gitlab" && !ownServer)) && !a.signing_secret) {
+  if ((provider === "slack" || provider === "linear" || provider === "sentry" || provider === "stripe" || (provider === "gitlab" && !ownServer)) && !a.signing_secret) {
     const [service, word, where] =
       provider === "stripe"
         ? ["Stripe", "secret", "At Stripe: Workbench > Webhooks > your destination > Reveal secret."]
@@ -235,7 +237,9 @@ export async function createHook(
           ? ["Slack", "secret", "At Slack: your app > Basic Information > Signing Secret."]
           : provider === "gitlab"
             ? ["GitLab", "token", "At GitLab: Settings > Webhooks > Add new webhook > Generate signing token."]
-            : ["Linear", "secret", "At Linear: Settings > API > New webhook, then its signing secret."];
+            : provider === "sentry"
+              ? ["Sentry", "secret", "At Sentry: your internal integration > Client Secret (Settings > Developer Settings)."]
+              : ["Linear", "secret", "At Linear: Settings > API > New webhook, then its signing secret."];
     throw new UserError(answer(failed(`Not made: ${service} makes the signing ${word} itself`), { notes: [where], next: step("give it", `peerlink webhook start ${provider} <the ${word}>`) }));
   }
   if (provider === "gitlab" && a.signing_secret?.startsWith("whsec_") && !isGitlabSigningToken(a.signing_secret))
@@ -298,8 +302,8 @@ export async function createHook(
       });
     }
     await setLocal(name, before);
-    // A server before 0.3.0 wants the signing secret, to check events itself.
-    if (e instanceof RelayCallError && e.code === "bad_request" && /signing secret/.test(e.message)) throw new UserError(oldServer());
+    // A server before 0.3.0 wants the signing secret, to check events itself; one before 0.3.13 does not know Sentry.
+    if (e instanceof RelayCallError && e.code === "bad_request" && /signing secret|signing must be one of/.test(e.message)) throw new UserError(oldServer());
     throw e;
   }
   if (r.passes !== true) {

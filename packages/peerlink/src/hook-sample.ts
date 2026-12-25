@@ -2,7 +2,7 @@
 // the way that service signs (hook-check.ts verifyHookSignature), sent from this computer to the webhook's URL. The person
 // sees how their agent handles an event, with no change at the service. Nothing here is shown to an agent: the secret is
 // used on this computer only, and the screen names the event, never the URL or the secret.
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { fromB64 } from "@peerlink/protocol";
 import type { LocalHook, Provider } from "./hook-local.ts";
 import { isGitlabSigningToken } from "./hook-check.ts";
@@ -14,6 +14,7 @@ export const SAMPLE_EVENTS: Record<Provider, readonly string[]> = {
   gitlab: ["pipeline", "merge_request", "push"],
   slack: ["message"],
   linear: ["Issue"],
+  sentry: ["issue.created", "issue.resolved", "event_alert.triggered"],
   "hmac-sha256": ["test"],
   "github-actions": [],
 };
@@ -62,6 +63,22 @@ export function sampleBody(provider: Provider, event: string, repo = "you/projec
         webhookTimestamp: nowMs,
         data: { id: randomUUID(), identifier: "ENG-42", title: "The checkout button does nothing", url: "https://linear.app/you/issue/ENG-42" },
       };
+    case "sentry": {
+      const id = String(randomInt(1e9, 9e9));
+      const installation = { uuid: randomUUID() };
+      const actor = { type: "application", id: "sentry", name: "Sentry" };
+      const web_url = `https://you.sentry.io/issues/${id}/`;
+      const [resource, action] = event.split(".");
+      if (resource === "event_alert")
+        return { action, installation, data: { event: { event_id: randomBytes(16).toString("hex"), issue_id: id, level: "error", title: "TypeError: cart is undefined", culprit: "checkout in pay", web_url: `${web_url}events/1/` }, triggered_rule: "Errors in checkout" }, actor };
+      const resolved = action === "resolved";
+      return {
+        action,
+        installation,
+        data: { issue: { id, shortId: "SHOP-42", title: "TypeError: cart is undefined", culprit: "checkout in pay", level: "error", status: resolved ? "resolved" : "unresolved", substatus: resolved ? null : "new", project: { id: "1", name: "Shop", slug: "shop" }, web_url } },
+        actor,
+      };
+    }
     default:
       return { event, message: "A test event from peerlink", id: randomUUID() };
   }
@@ -84,6 +101,8 @@ export function signedSample(h: LocalHook, event: string, nowMs = Date.now()): {
       return { body, headers: { ...json, "x-slack-request-timestamp": ts, "x-slack-signature": `v0=${hex(s, `v0:${ts}:${body}`)}` } };
     case "linear":
       return { body, headers: { ...json, "linear-event": "Issue", "linear-delivery": randomUUID(), "linear-signature": hex(s, body) } };
+    case "sentry":
+      return { body, headers: { ...json, "sentry-hook-resource": event.split(".")[0]!, "sentry-hook-timestamp": ts, "request-id": randomUUID().replace(/-/g, ""), "sentry-hook-signature": hex(s, body) } };
     case "gitlab": {
       const kind = event === "push" ? "Push Hook" : event === "merge_request" ? "Merge Request Hook" : "Pipeline Hook";
       if (isGitlabSigningToken(s)) {

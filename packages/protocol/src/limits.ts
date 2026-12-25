@@ -16,7 +16,7 @@ export interface Limits {
   maxRequestsPerSender: number;
   /** A webhook event is at most this long. Checked before anything is passed on to a session. */
   maxHookBodyBytes: number;
-  /** The request of a service waits at most this long for the answer of the session's helper (Slack: half, Linear: four fifths; a file: 6 times). */
+  /** The request of a service waits at most this long for the answer of the session's helper (Slack: half, Linear: four fifths, Sentry: 15 percent; a file: 6 times). */
   hookAnswerMs: number;
   /** Proof-of-work bits for a NEW code (about 1 s on a laptop at 20). */
   powBits: number;

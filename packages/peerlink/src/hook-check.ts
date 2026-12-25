@@ -8,7 +8,7 @@ const hmacSha256 = async (key: string | Uint8Array, data: Uint8Array): Promise<U
 export const sha256Hex = async (data: Uint8Array | string): Promise<string> => createHash("sha256").update(data).digest("hex");
 const timingSafeEqual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && nodeEqual(a, b);
 
-export const SIGNING_KINDS = ["github", "stripe", "hmac-sha256", "gitlab", "slack", "linear", "github-actions"] as const;
+export const SIGNING_KINDS = ["github", "stripe", "hmac-sha256", "gitlab", "slack", "linear", "sentry", "github-actions"] as const;
 export type SigningKind = (typeof SIGNING_KINDS)[number];
 
 export interface SigningConfig {
@@ -122,6 +122,14 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
     if (typeof sent !== "number" || !Number.isFinite(sent)) return "missing or malformed timestamp webhookTimestamp";
     return Math.abs(nowMs - sent) > LINEAR_TOLERANCE_S * 1000 ? "timestamp outside tolerance" : null;
   }
+  if (cfg.kind === "sentry") {
+    // HMAC-SHA256 of the exact body, the key is the integration's Client Secret (docs.sentry.io, Integration Platform,
+    // Webhooks). Sentry's time and its Request-ID stand only in headers that nobody signed, so they prove nothing here: a
+    // copy of an event is known by its body (eventIds).
+    const h = (headers["sentry-hook-signature"] ?? "").trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(h)) return "missing signature header sentry-hook-signature";
+    return timingSafeEqual(fromHex(h), await hmacSha256(cfg.secret, body)) ? null : "bad signature";
+  }
   if (cfg.kind === "gitlab") {
     // GitLab's signing token: HMAC-SHA256 of "<webhook-id>.<webhook-timestamp>.<body>", the key is the token's base64 part,
     // and the header holds one or more "v1,<base64>" (the Standard Webhooks form). The server never sees the token.
@@ -166,6 +174,7 @@ const PROVIDER_HEADERS: Array<[string, SigningKind]> = [
   ["stripe-signature", "stripe"],
   ["x-slack-signature", "slack"],
   ["linear-signature", "linear"],
+  ["sentry-hook-signature", "sentry"],
   ["x-gitlab-token", "gitlab"],
 ];
 
@@ -207,7 +216,16 @@ function withPrefix(prefix: string, body: Uint8Array): Uint8Array {
   return out;
 }
 
-export function eventType(headers: HookHeaders, parsed: unknown): string | null {
+/** Sentry's names (issue, event_alert, root_cause_started): one plain word, so that nothing else goes into the event's type. */
+const sentryWord = (v: unknown): string | null => (typeof v === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(v) ? v : null);
+
+/** `kind`: the kind of this webhook. Sentry: "<resource>.<action>", for example "issue.created". */
+export function eventType(headers: HookHeaders, parsed: unknown, kind?: SigningKind): string | null {
+  if (kind === "sentry") {
+    const resource = sentryWord(headers["sentry-hook-resource"]?.trim());
+    const action = sentryWord((parsed as { action?: unknown } | null)?.action);
+    return resource && action ? `${resource}.${action}` : resource;
+  }
   const gh = headers["x-github-event"];
   if (gh) return `github:${gh}`;
   if (parsed && typeof parsed === "object" && typeof (parsed as { type?: unknown }).type === "string" && typeof (parsed as { object?: unknown }).object === "string" && (parsed as { object: string }).object === "event") {
@@ -231,6 +249,9 @@ export function hmacTimestampHeader(name: string | null | undefined): string {
  *  - hmac-sha256: the SHA-256 of the signed "<timestamp>.<body>" (the timestamp window is 5 minutes);
  *  - GitLab's signing token: webhook-id (signed, the same in GitLab's own repeats), and the SHA-256 of the body;
  *  - Linear: Linear-Delivery, and the SHA-256 of the body (its signed time allows 60 seconds);
+ *  - Sentry: the SHA-256 of the body, the only part that Sentry signs (never its Request-ID or its time). And for a new
+ *    issue, the id of the issue: Sentry writes the body again for each of its own tries, with a new count and time in it,
+ *    and an issue is new only one time;
  *  - slack, gitlab with the older secret token: the SHA-256 of the body.
  */
 export async function eventIds(kind: SigningKind, headers: HookHeaders, parsed: unknown, body: Uint8Array, tsHeader: string | null): Promise<string[]> {
@@ -246,6 +267,10 @@ export async function eventIds(kind: SigningKind, headers: HookHeaders, parsed: 
   // (A header that a false request sets is never remembered: only the ids of an event with a correct signature are.)
   if (kind === "gitlab" && headers["webhook-signature"] && headers["webhook-id"]) return [`glid:${headers["webhook-id"].slice(0, 100)}`, `sha256:${await sha256Hex(body)}`];
   if (kind === "linear" && headers["linear-delivery"]) return [`linear:${headers["linear-delivery"].slice(0, 100)}`, `sha256:${await sha256Hex(body)}`];
+  if (kind === "sentry") {
+    const issue = get(parsed, "action") === "created" ? get(parsed, "data.issue.id") : null;
+    return [...(typeof issue === "string" && issue ? [`sentry:new:${issue.slice(0, 100)}`] : []), `sha256:${await sha256Hex(body)}`];
+  }
   if (parsed && typeof parsed === "object" && (parsed as { object?: unknown }).object === "event") {
     const id = (parsed as { id?: unknown }).id;
     if (typeof id === "string") return [`stripe:${id.slice(0, 100)}`];
@@ -293,6 +318,8 @@ export interface SummaryOptions {
   allowText: boolean;
   /** Extra dotted paths the hook owner wants. Always marked untrusted. */
   extraFields: string[];
+  /** The kind of this webhook: a Sentry event is known by it, never by a header that the sender chose. */
+  kind?: SigningKind;
 }
 
 interface TextField {
@@ -457,7 +484,33 @@ function summarizeStripe(p: J, o: SummaryOptions): J {
   return quarantine(out);
 }
 
-/** Keep the allowed fields for GitHub and Stripe; otherwise the first `maxBytes` of the body, marked untrusted. */
+/**
+ * Sentry: which issue, in which project, its level and state, and its page. The same few fields for every resource, also for
+ * one that this version does not know (an alert has them in data.event, an error in data.error). The title and the culprit
+ * only when the owner turned text on: they come from the error itself, so a visitor of the app can choose their words.
+ */
+function summarizeSentry(event: string | null, p: J, o: SummaryOptions): J {
+  const first = (...paths: string[]): unknown => paths.map((path) => get(p, path)).find((v) => (typeof v === "string" && v !== "") || typeof v === "number");
+  const [resource, action] = (event ?? "").split(".");
+  const out = compact({
+    resource: resource || undefined,
+    action: action || undefined,
+    issue: first("data.issue.shortId", "data.event.issue_id", "data.error.issue_id", "data.issue_id"),
+    project: first("data.issue.project.slug", "data.project_slug"),
+    level: first("data.issue.level", "data.event.level", "data.error.level"),
+    status: first("data.issue.status"),
+    substatus: first("data.issue.substatus"),
+    url: first("data.issue.web_url", "data.event.web_url", "data.error.web_url", "data.web_url"),
+  });
+  const texts = {
+    title: { value: first("data.issue.title", "data.event.title", "data.error.title", "data.description_title"), assoc: "WRITE" },
+    culprit: { value: first("data.issue.culprit", "data.event.culprit", "data.error.culprit"), assoc: "WRITE" },
+  };
+  addText(out, texts, p, o);
+  return quarantine(out);
+}
+
+/** Keep the allowed fields for GitHub, Stripe and Sentry; otherwise the first `maxBytes` of the body, marked untrusted. */
 export function summarizePayload(
   event: string | null,
   parsed: unknown,
@@ -466,7 +519,11 @@ export function summarizePayload(
   o: SummaryOptions = { allowText: false, extraFields: [] },
 ): { summary: string; truncated: boolean } {
   let obj: J | null = null;
-  if (event?.startsWith("github:") && parsed && typeof parsed === "object") obj = summarizeGithub(event.slice(7), parsed as J, o);
+  if (o.kind === "sentry") {
+    // (Never the raw body, also when it cannot be read: an error's text comes from anybody who uses the app.)
+    obj = summarizeSentry(event, parsed && typeof parsed === "object" ? (parsed as J) : {}, o);
+    if (!parsed || typeof parsed !== "object") obj.note = "the payload could not be read, so nothing from it is shown";
+  } else if (event?.startsWith("github:") && parsed && typeof parsed === "object") obj = summarizeGithub(event.slice(7), parsed as J, o);
   else if (event?.startsWith("stripe:") && parsed && typeof parsed === "object") obj = summarizeStripe(parsed as J, o);
   else if (event?.startsWith("github:")) {
     // A GitHub event whose payload cannot be read: never the raw body (anyone who can open an issue writes in it).

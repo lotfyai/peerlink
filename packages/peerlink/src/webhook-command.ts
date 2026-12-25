@@ -1,5 +1,5 @@
-// "peerlink webhook ...": the webhooks of this session, for services (GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear
-// and any other that can sign what it sends). "start" makes one, "stop" ends one; each belongs to one session.
+// "peerlink webhook ...": the webhooks of this session, for services (GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear,
+// Sentry and any other that can sign what it sends). "start" makes one, "stop" ends one; each belongs to one session.
 //
 // The URL and the secret of a webhook are shown only where the person alone reads them: the answer of a line that a hook
 // took from the person's own prompt (Claude Code, Codex, Antigravity: byPerson), or their own terminal. Never in the result
@@ -73,6 +73,22 @@ export const SERVICES: readonly Service[] = [
       where: ["In Linear, open Settings > API, and select New webhook.", "Type a label and any https URL for now. Choose the events, and save it.", "Copy the signing secret of the webhook."],
     },
   },
+  {
+    word: "sentry",
+    name: "Sentry",
+    provider: "sentry",
+    // docs.sentry.io/organization/integrations/integration-platform (internal integrations, webhooks; read 2026-12-25).
+    secret: {
+      question: "What is the Client Secret of your Sentry integration?",
+      word: "secret",
+      where: [
+        "In Sentry, open Settings > Developer Settings > Custom Integrations. Select Create New Integration > Internal Integration.",
+        "Type a name, and any https URL for now as Webhook URL.",
+        "At Permissions, set Issue & Event to Read. At Webhooks, select issue.",
+        "Save it, and copy the Client Secret (not the token).",
+      ],
+    },
+  },
   { word: "other", name: "Another service or your own script (you sign with curl)", provider: "hmac-sha256" },
 ];
 // ("script" and "own": the words people use for "other": the tour typed "webhook start script ci".)
@@ -89,6 +105,7 @@ export const WHEN_CLOSED: Record<Provider, string> = {
   gitlab: 'A closed session gets nothing: the event is lost. To send it again: open the session, then select "Resend Request" at GitLab (possible for 2 days).',
   slack: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Slack tries again.",
   linear: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Linear tries again.",
+  sentry: "A closed session gets nothing. Sentry tries an event again after 5 and 10 minutes; if the session is still closed, the event is lost.",
   "github-actions": "A closed session gets nothing. The step tries for 1 minute, then the log of the run says that nothing was sent.",
   "hmac-sha256": "A closed session gets nothing: the sender hears 503, and nothing is saved. Send the event again when the session is open.",
 };
@@ -101,6 +118,7 @@ export const AT_THE_SERVICE: Record<Provider, string> = {
   gitlab: "Delete it at GitLab too: Settings > Webhooks, then Delete.",
   slack: "Turn it off at Slack too: your app > Event Subscriptions.",
   linear: "Delete it at Linear too: Settings > API, the webhook, then Delete.",
+  sentry: "Delete it at Sentry too: Settings > Developer Settings, the integration.",
   "hmac-sha256": "Remove its URL from your script too.",
 };
 
@@ -112,6 +130,7 @@ const NEW_URL_AT: Record<Provider, readonly [string, string]> = {
   gitlab: ["Put it at GitLab", "Settings > Webhooks > the webhook > Edit > URL"],
   slack: ["Put it at Slack", "your app > Event Subscriptions > Request URL"],
   linear: ["Put it at Linear", "Settings > API > the webhook > URL"],
+  sentry: ["Put it at Sentry", "Developer Settings > your integration > Webhook URL"],
   "hmac-sha256": ["Put it", "in your script"],
 };
 
@@ -274,10 +293,11 @@ async function start(app: SessionApp, word: string, said: string, byPerson: bool
   // The service makes the secret: the question for it, with where it is, and the line with the value to add.
   if (s.secret && !rest) return { say: answer(s.secret.question, { notes: numbered(s.secret.where), next: step("give it", `${line} <the ${s.secret.word}>`) }) };
   // A secret in the wrong form never makes a webhook: no real event of the service would pass its check (the tour: "start
-  // stripe not-a-secret" made one). Stripe's starts with whsec_; Slack's is 32 hexadecimal signs.
-  const form = s.word === "stripe" ? /^whsec_[A-Za-z0-9+/=_-]{16,}$/ : s.word === "slack" ? /^[0-9a-f]{32}$/i : null;
+  // stripe not-a-secret" made one). Stripe's starts with whsec_; Slack's is 32 hexadecimal signs; Sentry's is 64
+  // (its token, sntryi_..., stands beside it on the same page).
+  const form = s.word === "stripe" ? /^whsec_[A-Za-z0-9+/=_-]{16,}$/ : s.word === "slack" ? /^[0-9a-f]{32}$/i : s.word === "sentry" ? /^[0-9a-f]{64}$/i : null;
   if (s.secret && rest && form && !form.test(rest.trim()))
-    return { say: answer(failed(`This is not a ${s.name.split(" ")[0]} ${s.secret.word}`), { notes: [s.word === "stripe" ? "It starts with whsec_." : "It is 32 letters and digits."], next: step("give it", `${line} <the ${s.secret.word}>`) }) };
+    return { say: answer(failed(`This is not a ${s.name.split(" ")[0]} ${s.secret.word}`), { notes: [s.word === "stripe" ? "It starts with whsec_." : s.word === "sentry" ? "Copy the Client Secret (64 letters and digits), not the token." : "It is 32 letters and digits."], next: step("give it", `${line} <the ${s.secret.word}>`) }) };
   // GitHub Actions: the repository whose runs may send. A missing one is a question, never a failure.
   let repository: string | undefined;
   if (s.provider === "github-actions") {
@@ -394,6 +414,14 @@ export function setupScreen(app: Pick<SessionApp, "eventsWake">, head: string, n
         ["At Linear", "Settings > API > your webhook > URL"],
         ["URL", x.url],
         ["Test", "make or change an issue"],
+      ];
+      break;
+    case "sentry":
+      rows = [
+        ["At Sentry", "Settings > Developer Settings > your integration"],
+        ["Webhook URL", x.url],
+        ["Webhooks", "issue"],
+        ["Test", "assign an issue to yourself"],
       ];
       break;
     case "github-actions":

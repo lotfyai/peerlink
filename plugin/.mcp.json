@@ -2,7 +2,7 @@
   "mcpServers": {
     "peerlink": {
       "command": "npx",
-      "args": ["-y", "https://peerlink-cli.com/dl/peerlink-cli-0.3.12.tgz", "serve"]
+      "args": ["-y", "https://peerlink-cli.com/dl/peerlink-cli-0.3.13.tgz", "serve"]
     }
   }
 }

@@ -60,6 +60,7 @@ describe("a row whose line needs one more value never runs: it fills the box and
       ["gitlab-server", "webhook start gitlab-server", "needs: Type a name for it, for example muse. Enter alone: the service's name."],
       ["slack", "webhook start slack", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
       ["linear", "webhook start linear", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
+      ["sentry", "webhook start sentry", "needs: Type a name if you want, then paste the secret. Enter alone: where it is."],
       ["other", "webhook start other", "needs: Type a name for it, for example deploy. Enter alone: events."],
     ]);
   });

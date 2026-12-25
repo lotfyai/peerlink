@@ -15,6 +15,12 @@ import { networksOf } from "./util.ts";
 
 export type RangeKind = keyof typeof HOOK_RANGES;
 export const RANGE_KINDS = Object.keys(HOOK_RANGES) as RangeKind[];
+/**
+ * The services whose webhooks come only from their published networks: on a day with false events, nobody else is heard. Not
+ * Sentry: a Sentry on a company's own server sends from the company's network, and the server cannot tell which one it is.
+ * (Its list only names the sender: see withBodyId.)
+ */
+export const STRICT_KINDS: readonly string[] = RANGE_KINDS.filter((k) => k !== "sentry");
 
 // ---------------------------------------------------------------- networks
 
@@ -112,15 +118,20 @@ export function sourceOf(ip: string, headers: { get(name: string): string | null
   return { key: `net:${nets[0]}`, wide: nets.length > 1 ? `wide:${nets.at(-1)}` : null, svcs, shared: false };
 }
 
+/** Where a service's body names the sender's webhook: Linear's `webhookId`, Sentry's `installation.uuid`. */
+const BODY_ID: Partial<Record<RangeKind, (b: { webhookId?: unknown; installation?: { uuid?: unknown } | null }) => unknown>> = { linear: (b) => b.webhookId, sentry: (b) => b.installation?.uuid };
+
 /**
- * Linear names the sender's webhook in the body (`webhookId`). Only inside Linear's own networks does it mean that (there the
- * body is Linear's), as GitHub's header does: then a stranger's own Linear webhook is another source than the owner's.
+ * Linear and Sentry name the sender's webhook in the body. Only inside the service's own networks does it mean that (there the
+ * body is the service's), as GitHub's header does: then a stranger's own webhook there is another source than the owner's.
  */
 export function withBodyId(src: Source, body: Uint8Array): Source {
-  if (!src.shared || src.svcs[0] !== "linear" || !body.length || body.length > 2_000_000) return src;
+  const svc = src.svcs[0];
+  const idOf = svc && BODY_ID[svc];
+  if (!src.shared || !idOf || !body.length || body.length > 2_000_000) return src;
   try {
-    const id = String((JSON.parse(new TextDecoder().decode(body)) as { webhookId?: unknown }).webhookId ?? "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
-    return id ? { ...src, key: `svc:linear:${id}`, shared: false } : src;
+    const id = String(idOf(JSON.parse(new TextDecoder().decode(body)) as Parameters<typeof idOf>[0]) ?? "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
+    return id ? { ...src, key: `svc:${svc}:${id}`, shared: false } : src;
   } catch {
     return src;
   }
@@ -195,7 +206,7 @@ export class HookGate {
     const kind = h?.kind ?? "hmac-sha256";
     const full = h ? (this.full.get(h.code) ?? 0) : 0;
     if (full > now) return { why: "full", answer: limitAnswer(kind, (full - now) / 1000, FULL) };
-    if (h && h.strict > now && (RANGE_KINDS as string[]).includes(h.kind) && !(src.svcs as string[]).includes(h.kind)) return { why: "outside", answer: outsideAnswer(h.kind) };
+    if (h && h.strict > now && STRICT_KINDS.includes(h.kind) && !(src.svcs as string[]).includes(h.kind)) return { why: "outside", answer: outsideAnswer(h.kind) };
     const until = Math.max(this.srcs.get(`${hash}|${src.key}`)?.until ?? 0, src.wide ? (this.srcs.get(`${hash}|${src.wide}`)?.until ?? 0) : 0);
     if (until > now) return { why: "paused", answer: limitAnswer(kind, (until - now) / 1000, paused(until)) };
     const s = this.srcs.get(`${hash}|${src.key}`);

@@ -4,7 +4,7 @@
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
 import type { ActionsRule } from "./hook-oidc.ts";
 
-export type Provider = "github" | "github-actions" | "stripe" | "gitlab" | "slack" | "linear" | "hmac-sha256";
+export type Provider = "github" | "github-actions" | "stripe" | "gitlab" | "slack" | "linear" | "sentry" | "hmac-sha256";
 
 export interface LocalHook {
   /** The service signs its events with it (GitHub Actions: null, GitHub's own token is the proof). */
@@ -30,7 +30,7 @@ export interface LocalHook {
   /** hmac-sha256: the names of the two headers (default X-Signature, X-Timestamp). */
   header?: string;
   ts_header?: string;
-  /** GitHub: free text of people with write access may pass, and extra fields that the owner wants (always marked untrusted). */
+  /** GitHub: free text of people with write access may pass. Sentry: the title and the culprit of an issue. And extra fields that the owner wants (always marked untrusted). */
   allow_text?: boolean;
   extra_fields?: string[];
   /** GitHub Actions: which runs may send. */

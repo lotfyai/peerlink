@@ -19,7 +19,7 @@ const check = async (h: LocalHook, event: string): Promise<{ why: string | null;
 
 describe("HOOKTEST-001: a signed sample event of each service passes the real check", () => {
   const secret = randomBytes(32).toString("hex");
-  for (const provider of ["github", "stripe", "slack", "linear"] as Provider[])
+  for (const provider of ["github", "stripe", "slack", "linear", "sentry"] as Provider[])
     for (const event of SAMPLE_EVENTS[provider])
       it(`${provider}: ${event}`, async () => {
         const { why, ids } = await check({ provider, signing_secret: secret }, event);

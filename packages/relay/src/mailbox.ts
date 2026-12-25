@@ -46,8 +46,8 @@ import { RelayError, isYoung, limitsFromEnv, netFactor, parseRelayError, passFor
 import { EmailDesk, type EmailState } from "./email.ts";
 import { OrgDesk, codeColumns } from "./org.ts";
 import { again, codes, global, keys as addresses, names, nets as networks, stats } from "./shards.ts";
-import { FILE_SIGNING, HookPass, SIGNING_KINDS, answerMs, closedAnswer, helperAnswer, limitAnswer, noAnswer, outsideAnswer, type HookAnswer, type HookHeaders, type SigningKind } from "./hooks.ts";
-import { RANGE_KINDS, WIDE_AFTER, pauseMs, paused as pausedSentence, type Learned, type Verdict } from "./hook-gate.ts";
+import { FILE_SIGNING, HookPass, SIGNING_KINDS, answerMs, backMs, closedAnswer, helperAnswer, limitAnswer, noAnswer, outsideAnswer, type HookAnswer, type HookHeaders, type SigningKind } from "./hooks.ts";
+import { STRICT_KINDS, WIDE_AFTER, pauseMs, paused as pausedSentence, type Learned, type Verdict } from "./hook-gate.ts";
 import { ChatApps, type AddrInfo, type AppAuth, type LinkInfo, type ReadAnswer, type SendAnswer, type SharedSession } from "./chat-apps.ts";
 import { ALL, FILES, LESS_FOR_ONE, NEW_PEOPLE, STRANGERS, learn, levelNow, modeOf, sentence, stepNow, type Level, type Step } from "./month.ts";
 
@@ -1716,7 +1716,7 @@ export class MailboxBase extends DurableObject<Env> {
     const kind = row.signing as SigningKind;
     const name = row.name;
     // Does the service publish the networks of its webhooks (hook-ranges.ts), and is it the service's own server, not one of the person's?
-    const ranged = (RANGE_KINDS as string[]).includes(kind) && !row.any_network && this.limits.hookServiceNetworks !== 0;
+    const ranged = STRICT_KINDS.includes(kind) && !row.any_network && this.limits.hookServiceNetworks !== 0;
     const out = (a: HookAnswer, verdict: Verdict, more: Partial<Learned> = {}): HookResult => ({ ...a, learn: { kind, strict: ranged ? this.counterExp(`hookstrict:${name}`) : 0, verdict, ...more } });
     const refuse = (a: HookAnswer, more: Partial<Learned> = {}): HookResult => (this.hookCount("no", name), out(a, "refused", more));
     if (row.enabled !== 1) return out({ status: 410, body: { ok: false, error: "gone", message: "hook disabled" } }, "refused");
@@ -1783,16 +1783,18 @@ export class MailboxBase extends DurableObject<Env> {
     // 5. The open session.
     let sock = this.hookSocket(row.session);
     // A short break of the connection (no goodbye, some seconds ago): the helper is back in a moment, and the request waits for it.
-    if (!sock && this.brokeJustNow(row.session, now)) for (const end = now + Math.min(2000, this.limits.hookAnswerMs / 2); !sock && Date.now() < end; sock = this.hookSocket(row.session)) await new Promise((x) => setTimeout(x, 100));
+    if (!sock && this.brokeJustNow(row.session, now)) for (const end = now + backMs(kind, this.limits.hookAnswerMs); !sock && Date.now() < end; sock = this.hookSocket(row.session)) await new Promise((x) => setTimeout(x, 100));
     if (!sock) return out(closedAnswer(kind, this.closedFor(row.session, now)), "closed");
-    const passOn = (to: { ws: WebSocket }) => this.hookPass.pass(to.ws, randomToken(96), { hook: name, at: now, headers, file }, bytes, answerMs(kind, file !== null, this.limits.hookAnswerMs));
+    // (Sentry's second is counted from the start of the request; every other service leaves room for a wait before it.)
+    const waitMs = () => answerMs(kind, file !== null, this.limits.hookAnswerMs) - (kind === "sentry" ? Math.min(Date.now() - now, backMs(kind, this.limits.hookAnswerMs)) : 0);
+    const passOn = (to: { ws: WebSocket }) => this.hookPass.pass(to.ws, randomToken(96), { hook: name, at: now, headers, file }, bytes, waitMs());
     let got = await passOn(sock);
     // The helper lost its agent (the window closed, or the agent loads peerlink again): nothing was delivered. A newer helper of
     // the session (a reload) gets it, also one that comes in the next 2 seconds; else the service hears "closed".
     if (got?.r === "closed") {
       this.hookPass.agentGone(sock.ws);
       let next = this.hookSocket(row.session);
-      for (const end = Date.now() + Math.min(2000, this.limits.hookAnswerMs / 2); !next && Date.now() < end; next = this.hookSocket(row.session)) await new Promise((x) => setTimeout(x, 100));
+      for (const end = Date.now() + backMs(kind, this.limits.hookAnswerMs); !next && Date.now() < end; next = this.hookSocket(row.session)) await new Promise((x) => setTimeout(x, 100));
       if (!next) return out(closedAnswer(kind, 0), "closed");
       [sock, got] = [next, await passOn(next)];
       if (got?.r === "closed") {

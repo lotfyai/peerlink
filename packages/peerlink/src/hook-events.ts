@@ -247,10 +247,10 @@ export class HookEvents {
     const challenge = sent ? null : urlChallenge(parsed);
     if (challenge !== null) return { answer: { r: "challenge", challenge } };
     if (githubNoise(headers, parsed)) return { answer: { r: "ignored", message: "only finished checks and workflows are delivered" } };
-    const event = eventType(headers, parsed);
+    const event = eventType(headers, parsed, local.provider);
     const ids = await eventIds(local.provider, headers, parsed, body, local.ts_header ?? null);
     if (sent) return { event, ids, truncated: false, summary: JSON.stringify(quarantine({ ...sent.fields, file: sent.name, size: sent.bytes.length }), null, 1).slice(0, SUMMARY_BYTES), file: { name: sent.name, bytes: sent.bytes, sha256: sha256Hex(sent.bytes) } };
-    return { event, ids, file: null, ...summarizePayload(event, parsed, body, SUMMARY_BYTES, { allowText: local.allow_text === true, extraFields: Array.isArray(local.extra_fields) ? local.extra_fields.filter((x) => typeof x === "string") : [] }) };
+    return { event, ids, file: null, ...summarizePayload(event, parsed, body, SUMMARY_BYTES, { kind: local.provider, allowText: local.allow_text === true, extraFields: Array.isArray(local.extra_fields) ? local.extra_fields.filter((x) => typeof x === "string") : [] }) };
   }
 
   /** An event that peerlink's own sender sealed for this person (hook-sealed.ts): open it, then check its proof. */

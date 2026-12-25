@@ -66,7 +66,7 @@ Switch it off, with no change of code: `"LIMITS": "{\"mailsPerDay\": 0}"` in `wr
 2. In `packages/relay`, run `npx wrangler rollback <id from step 2>`. (Or in the dashboard: Workers > peerlink-relay > Deployments.)
 3. `curl -s https://relay.peerlink-cli.com/` prints the old version.
 
-The stored data does not go back, and secrets stay as they are. After a rollback to 0.2.5, webhooks made for GitLab, Slack or Linear answer 401 for every event, with no notice: tell their owners. A message can be lost if it was on its way at the moment of the rollback.
+The stored data does not go back, and secrets stay as they are. After a rollback to 0.2.5, webhooks made for GitLab, Slack or Linear answer 401 for every event, with no notice: tell their owners. A server before 0.3.13 does not know the kind `sentry`: a new Sentry webhook is refused ("this peerlink server is too old"), so deploy the relay before the package. A message can be lost if it was on its way at the moment of the rollback.
 
 ## The 0.3.0 deploy ("nothing stored"): one way, in this order
 

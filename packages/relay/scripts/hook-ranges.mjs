@@ -1,4 +1,4 @@
-// The networks from which GitHub, Stripe, GitLab.com and Linear send their webhooks, from each service's own published
+// The networks from which GitHub, Stripe, GitLab.com, Linear and Sentry send their webhooks, from each service's own published
 // list. It writes src/hook-ranges.ts, which the relay bundles: the relay itself never asks a service at run time.
 //
 //   node scripts/hook-ranges.mjs          (in packages/relay; then run the tests and deploy)
@@ -18,6 +18,8 @@ const SOURCES = {
   stripe: { url: "https://stripe.com/files/ips/ips_webhooks.json", page: "https://docs.stripe.com/ips#webhook-notifications", read: (j) => j.WEBHOOKS },
   // https://linear.app/docs/security ("all outbound traffic (webhooks, integrations, etc.)")
   linear: { url: "https://linear.app/.well-known/appspecific/app.linear.ips.json", page: "https://linear.app/docs/security", read: (j) => j.ips },
+  // https://docs.sentry.io/security-legal-pii/security/ip-ranges/ ("outbound requests": the three regions of sentry.io)
+  sentry: { url: "https://docs.sentry.io/api/ip-ranges/", page: "https://docs.sentry.io/security-legal-pii/security/ip-ranges/", read: (j) => Object.values(j.data.outbound_requests).flat() },
   // GitLab.com has no file: its page names two ranges ("Connections from webhooks or repository mirroring come from these IP addresses").
   gitlab: { url: null, page: "https://docs.gitlab.com/user/gitlab_com/#ip-range", read: () => ["34.74.90.64/28", "34.74.226.0/24"] },
 };

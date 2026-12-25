@@ -241,8 +241,8 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect(ran).toEqual(["peerlink webhook start stripe whsec_" + "TOPSECRET123"]);
     expect(await row(rows[0]!)).toEqual(['peer>● ✓ The webhook "stripe" is ready<link']);
     const { secret } = (await import("../../../plugin-anywhere/hooks/complete.mjs" as string)) as { secret: (w: string) => boolean };
-    for (const w of ["webhook start slack abc", "webhooks start linear abc", "webhook start gitlab abc", "webhook start gitlab-server abc", "email a@b.example", "4821 7730", "org s@example.com", "org gmail"]) expect(secret(w), w).toBe(true);
-    for (const w of ["webhook start github-actions sara/app", "webhook start github", "webhook start stripe", "webhook start", "webhook stop stripe", "webhook list", "org list", "org members", "org", "org all"]) expect(secret(w), w).toBe(false);
+    for (const w of ["webhook start slack abc", "webhooks start linear abc", "webhook start sentry abc", "webhook start gitlab abc", "webhook start gitlab-server abc", "email a@b.example", "4821 7730", "org s@example.com", "org gmail"]) expect(secret(w), w).toBe(true);
+    for (const w of ["webhook start github-actions sara/app", "webhook start github", "webhook start stripe", "webhook start sentry", "webhook start", "webhook stop stripe", "webhook list", "org list", "org members", "org", "org all"]) expect(secret(w), w).toBe(false);
   });
 
   it("SECURITY: nothing private is in a line that Claude Code runs or the model reads", async () => {

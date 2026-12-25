@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.13
+
+- **Sentry can wake a session: `/peer webhook start sentry`.** An internal integration of Sentry calls the webhook itself, with no program between. The signature is checked on your computer, with the integration's Client Secret. The first screen says where to find it, and Sentry's token in its place is refused with a clear line.
+- The agent sees which issue it is, the project, the level, the state and the link. The title and the culprit of an error stay out: a visitor of your app can choose their words. They show only with `allow_text`, marked as text from outside. This is also so for alerts, errors, comments, and for events that peerlink does not know.
+- A closed session: Sentry tries again after 5 and 10 minutes, so an event arrives when you open the session in that time. A new issue wakes the session one time, also when Sentry sends it again.
+- `/peer webhook test sentry` sends a sample event: `issue.created`, `issue.resolved` or `event_alert.triggered`.
+- A Sentry on your own server works in the same way.
+- Before, only a webhook of the kind "other" was possible for Sentry, and each call failed with "bad signature": Sentry signs the body alone, with no time.
+
 ## 0.3.12
 
 - **The last screen of setup has a line for a person who is alone:** "Nobody to invite yet? Try it alone", with `/peer message codex: hello` when both Claude Code and Codex are there, or `/peer message claude: hello` for two windows of Claude Code. No invite is needed, and these messages stay on the computer.

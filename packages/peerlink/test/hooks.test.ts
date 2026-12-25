@@ -200,7 +200,7 @@ describe("event URLs", () => {
 
   it("start and stop: a list of services, a list of this session's webhooks, and only of this session", async () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string; choose?: { options: Array<{ then: string }> } };
-    expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "gitlab-server", "slack", "linear", "other"].map((x) => `webhook start ${x}`));
+    expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "gitlab-server", "slack", "linear", "sentry", "other"].map((x) => `webhook start ${x}`));
     // GitLab.com: GitLab makes the signing token (GitLab's own advice for new webhooks); the server never sees it.
     expect((await run("webhook start gitlab")).say).toMatch(/^What is the signing token of your GitLab webhook\?\n\n {2}1 {2}In the GitLab project[\s\S]*Generate signing token[\s\S]*peerlink webhook start gitlab <the token>$/);
     const lab = await run(`webhook start gitlab whsec_${Buffer.from("a-gitlab-signing-key-0123456789").toString("base64")}`);
@@ -357,6 +357,7 @@ describe("what peerlink says about a closed session, for each service", () => {
       gitlab: 'A closed session gets nothing: the event is lost. To send it again: open the session, then select "Resend Request" at GitLab (possible for 2 days).',
       slack: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Slack tries again.",
       linear: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Linear tries again.",
+      sentry: "A closed session gets nothing. Sentry tries an event again after 5 and 10 minutes; if the session is still closed, the event is lost.",
       "github-actions": "A closed session gets nothing. The step tries for 1 minute, then the log of the run says that nothing was sent.",
       "hmac-sha256": "A closed session gets nothing: the sender hears 503, and nothing is saved. Send the event again when the session is open.",
     });
@@ -364,7 +365,7 @@ describe("what peerlink says about a closed session, for each service", () => {
     // The guide has the same facts, with a link to each service's own page.
     const guide = readFileSync(path.resolve(import.meta.dirname, "../../../docs/GUIDE.md"), "utf8");
     const part = guide.slice(guide.indexOf("### When the session is closed"), guide.indexOf("Good to know:"));
-    for (const link of ["https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries", "https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks", "https://docs.stripe.com/webhooks#automatic-retries", "https://support.stripe.com/questions/why-is-stripe-trying-to-reach-my-webhook-endpoints", "https://docs.gitlab.com/user/project/integrations/webhooks/", "https://docs.slack.dev/apis/events-api/", "https://linear.app/developers/webhooks"]) expect(part, link).toContain(link);
+    for (const link of ["https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries", "https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks", "https://docs.stripe.com/webhooks#automatic-retries", "https://support.stripe.com/questions/why-is-stripe-trying-to-reach-my-webhook-endpoints", "https://docs.gitlab.com/user/project/integrations/webhooks/", "https://docs.slack.dev/apis/events-api/", "https://linear.app/developers/webhooks", "https://docs.sentry.io/organization/integrations/integration-platform/webhooks/"]) expect(part, link).toContain(link);
     expect(guide).not.toMatch(/events wait at the server|waits 24 hours for it/);
   });
 });
