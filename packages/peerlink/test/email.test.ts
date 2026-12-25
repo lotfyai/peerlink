@@ -68,7 +68,7 @@ describe("peerlink email", () => {
     expect(await type("4821 7730")).toBe("✓ Your email s···@gmail.com is checked");
     expect(calls.at(-1)).toEqual(["email_code", { code: "48217730" }]);
     expect((await loadState()).email).toEqual({ hint: "s···@gmail.com" });
-    expect(await onDisk()).not.toMatch(/sara\.ali|4821/i);
+    expect(await onDisk()).not.toMatch(/sara\.ali|4821[ -]?7730|(?<![\w+/=-])4821(?![\w+/=-])/i);
     server = () => have;
     expect(await type("")).toBe("Your email s···@gmail.com is checked\n\n  Checked on 17 December 2026.\n  To remove it: peerlink email off");
   });

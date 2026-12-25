@@ -7,9 +7,12 @@ exports[`A1: setup from a global npm install, with npm's folder first on PATH > 
   ✓ Ready
 
     In your coding session, type:
-      /peer invite          connect with a person
-      /peer accept <link>   you got an invite link
-      /peer                 all commands, in a list
+      /peer invite                  connect with a person
+      /peer accept <link>           you got an invite link
+      /peer                         all commands, in a list
+
+    Nobody to invite yet? Try it alone:
+      /peer message claude: hello   from one window to another
 
     A session that is open already: open the same conversation again.
 
@@ -28,9 +31,12 @@ exports[`A1: setup from a global npm install, with npm's folder first on PATH > 
   ✓ Ready
 
     In your coding session, type:
-      /peer invite          connect with a person
-      /peer accept <link>   you got an invite link
-      /peer                 all commands, in a list
+      /peer invite                  connect with a person
+      /peer accept <link>           you got an invite link
+      /peer                         all commands, in a list
+
+    Nobody to invite yet? Try it alone:
+      /peer message claude: hello   from one window to another
 
     A session that is open already: open the same conversation again.
 
@@ -44,9 +50,12 @@ exports[`A2: an older launcher stands first on PATH > setup run from the new glo
   ✓ Ready
 
     In your coding session, type:
-      /peer invite          connect with a person
-      /peer accept <link>   you got an invite link
-      /peer                 all commands, in a list
+      /peer invite                  connect with a person
+      /peer accept <link>           you got an invite link
+      /peer                         all commands, in a list
+
+    Nobody to invite yet? Try it alone:
+      /peer message claude: hello   from one window to another
 
     A session that is open already: open the same conversation again.
 

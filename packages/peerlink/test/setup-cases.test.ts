@@ -104,6 +104,8 @@ describe("the setup screen in a terminal", () => {
     expect(r.out).toContain("✓ Ready\n");
     expect(r.out).toContain("In your coding session, type:");
     for (const c of ["/peer invite  ", "/peer accept <link>", "all commands, in a list", "$peerlink invite"]) expect(r.out).toContain(c);
+    // A person who is alone: the first message goes to their own second agent.
+    expect(r.out).toMatch(/Nobody to invite yet\? Try it alone:\n\s*\/peer message codex: hello +from one agent to the other/);
     // Nothing about how it works inside, and no agent's name: also not in the waiting line.
     expect(r.out).not.toMatch(/trust|Claude|Codex|OpenCode|Gemini|peerlink code/);
     expect((await read(path.join(env.PEERLINK_HOME, "install.json"))).agents.sort()).toEqual(["claude-code", "codex"]);

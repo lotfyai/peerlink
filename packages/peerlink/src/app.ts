@@ -231,7 +231,10 @@ export function noAgentSession(agent: string): string {
   const why = `peerlink is not on in ${name} yet\nYour own agent needs no invite.`;
   if (agent === "opencode") return `${why}\n1. In a terminal, in your project folder, run: peerlink ${agent}\n2. Then type this again here.`;
   if (agent === "antigravity") return `${why}\n1. Open Antigravity CLI (agy) in your project folder.\n2. Type there: peerlink status\n3. Then type this again here.`;
-  return `${why}\n1. Open ${name} in your project folder.\n2. Type there: peerlink status\n3. ${agent === "codex" ? "Start Codex again in that folder." : "Type there: /reload-plugins"}\n4. Then type this again here.`;
+  // (This line is typed in Codex, so it has the word of Codex: Codex refuses "/peer". Its session wakes up at once.)
+  if (agent === "codex") return `${why}\n1. Open ${name} in your project folder.\n2. Type there: $peerlink status\n3. Then type this again here.`;
+  // ("A new window": the person can type this in Claude Code itself, and then a second window is meant.)
+  return `${why}\n1. Open a new ${name} window in your project folder.\n2. Type there: peerlink status\n3. Type there: /reload-plugins\n4. Then type this again here.`;
 }
 
 const CLOSED_WINDOW = (name: string): string => `The window of "${name}" is closed, and its session ended with it, so nothing was sent.\nTo see your sessions: peerlink status`;

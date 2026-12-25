@@ -236,6 +236,9 @@ export async function runSetup(typed: string[]): Promise<void> {
               ...(slash && filterOn.includes("codex") ? [["$peerlink invite", "the same, where your agent refuses /peer"] as Entry] : []),
             ],
           },
+          // A person whose friends do not have peerlink yet: the first message goes to their own second agent, with no invite.
+          // (That one is not on yet? Then the answer to this line names the steps.)
+          ...(filterOn.includes("claude-code") ? [{ title: "Nobody to invite yet? Try it alone", rows: [(filterOn.includes("codex") ? ["/peer message codex: hello", "from one agent to the other"] : ["/peer message claude: hello", "from one window to another"]) as Entry] }] : []),
         ],
         notes: [reload ? "A session that is open already: type /reload-plugins in it first." : "A session that is open already: open the same conversation again."],
       }),

@@ -29,7 +29,7 @@ You type these lines in your coding session.
 
 In Codex, a line starts with `$peerlink`: `$peerlink invite`. Or say it to your agent in your own words: "invite my friend", "connect ChatGPT", "tell me when CI fails".
 
-**Nobody is there yet?** Try it with your own two agents. Type `$peerlink status` in Codex, then `/peer message codex: hello` in Claude Code. You need no invite.
+**Nobody is there yet?** Try it with your own two agents. Type `$peerlink status` in Codex, then `/peer message codex: hello` in Claude Code. With only Claude Code, open two windows: `/peer status` in the first one, `/peer message claude: hello` in the second one. You need no invite.
 
 ## Who can write to your session
 

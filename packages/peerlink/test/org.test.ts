@@ -94,6 +94,9 @@ beforeEach(async () => {
 const onDisk = async () => (await Promise.all((await fs.readdir(home)).filter((f) => f.endsWith(".json")).map((f) => fs.readFile(path.join(home, f), "utf8")))).join("\n");
 const member = () => updateState((s) => void (s.org = { domain: D, hint: `o···@${D}`, since: 1 }));
 
+/** The address, or the code "4821 7730" (whole, or its first half as a word of its own: a time in milliseconds can end with 4821). */
+const LEFT = /omar@|4821[ -]?7730|(?<![\w+/=-])4821(?![\w+/=-])/;
+
 describe("the one new line in setup", () => {
   it("ORG-001, setup: Enter keeps Individual. Nothing is sent, and there is no second question", async () => {
     const io = script([""]);
@@ -118,7 +121,7 @@ describe("the one new line in setup", () => {
     expect(leadingZeroBits(createHash("sha256").update(`${orgWork("pl-AAAA-AAAA", start.address, start.ts)}:${start.nonce}`).digest())).toBeGreaterThanOrEqual(4);
     expect((await loadState()).org).toEqual({ domain: D, hint: `o···@${D}`, since: expect.any(Number) });
     // ORG-118, no file has the address or the code.
-    expect(await onDisk()).not.toMatch(/omar@|4821/);
+    expect(await onDisk()).not.toMatch(LEFT);
   });
 
   it("ORG-003, setup: when the line is not shown: no terminal, a relay that sends no mail, an older relay, an account that is in an org", async () => {

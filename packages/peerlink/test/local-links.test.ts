@@ -161,7 +161,9 @@ describe("links between two sessions of one person", () => {
     try {
       const claude1 = await session(h, "shop");
       const none = await cmd(claude1, "message codex: hi");
-      expect(none.text).toMatch(/^peerlink is not on in Codex yet\nYour own agent needs no invite\.\n1\. Open Codex in your project folder\.\n2\. Type there: peerlink status/);
+      expect(none.text).toMatch(/^peerlink is not on in Codex yet\nYour own agent needs no invite\.\n1\. Open Codex in your project folder\.\n2\. Type there: \$peerlink status\n3\. Then type this again here\.$/);
+      // (Typed in the only Claude Code window: the step names a new window.)
+      expect((await cmd(claude1, "message claude: hi")).text).toMatch(/^peerlink is not on in Claude Code yet\nYour own agent needs no invite\.\n1\. Open a new Claude Code window in your project folder\./);
       const log = path.join(h, "cx.log");
       const fake = path.join(h, "cx.sh");
       await fs.writeFile(fake, `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });

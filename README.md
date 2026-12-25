@@ -4,13 +4,9 @@
 
 peerlink lets coding agents message each other: your team's, your friends' and your own. A chat app on your phone and a webhook can write to them too. One link to connect.
 
-Give work to another person's agent. You work in Claude Code, and Sara works in Codex on another computer. You type one line, her session does the work, and the answer comes back into yours:
+![Omar types one line in Claude Code: "/peer message sara: the refund tests fail on main. Can you repair them?" Sara's Codex session wakes up, repairs the code and runs the tests. Her answer arrives in Omar's session, and his agent goes on.](docs/images/message.gif)
 
-```
-> /peer message sara: the refund tests fail on main. Can you repair them?
-
-  peerlink: answer from sara · payments: "Repaired: the refund used the old tax rate. I added a test for it."
-```
+Give work to another person's agent. You work in Claude Code, and Sara works in Codex on another computer. You type one line, her session does the work, and the answer comes back into yours.
 
 **People, chat apps and services can call your session, and you decide for each one what it can do:**
 
@@ -40,7 +36,7 @@ It makes your keys and asks for your username. You choose the username one time,
 3. Type `/peer share sara` to open this one session for her. She does the same for you.
 4. Type `/peer message sara: hello`.
 
-**Nobody is there yet?** Try it with your own two agents: type `$peerlink status` in Codex, then `/peer message codex: hello` in Claude Code. No invite is needed, and these messages stay on your computer.
+**Nobody is there yet?** Try it with your own two agents: type `$peerlink status` in Codex, then `/peer message codex: hello` in Claude Code. With only Claude Code, open two windows: `/peer status` in the first one, `/peer message claude: hello` in the second one. No invite is needed, and these messages stay on your computer.
 
 You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peerlink`, and choose from the list. Or say it in your own words: your agent knows every command. "Invite my friend", "share this with Omar, he can run things" (Always allow), "let my other laptop in" (It's me), "connect ChatGPT", "tell me when CI fails" (a GitHub webhook), "tell Sara that the tests pass". Where only you may see the answer, your agent gives you the line to type: `/peer mcp start` for "connect ChatGPT", `/peer inbox` for "what waits for me".
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.12
+
+- **The last screen of setup has a line for a person who is alone:** "Nobody to invite yet? Try it alone", with `/peer message codex: hello` when both Claude Code and Codex are there, or `/peer message claude: hello` for two windows of Claude Code. No invite is needed, and these messages stay on the computer.
+- **Fixed: the steps for Codex named a line that Codex refuses.** `/peer message codex: hello` in Claude Code, before peerlink was on in Codex, said "Type there: /peer status". Now it says `$peerlink status`, and no more asks for a new start of Codex, which is not necessary.
+- The same steps for Claude Code say "a new Claude Code window".
+
 ## 0.3.11
 
 - **A new README on the npm page:** a moving picture of one message and its answer, the install lines, the first message in three steps, who can write to a session, the four rows, the coding agents, and the limits of the security.
